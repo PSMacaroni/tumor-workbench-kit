@@ -93,6 +93,9 @@ def refused(what: str, reason: str) -> Result:
 
 
 def check_size(data: bytes, limit: int = MAX_BYTES, what: str = "file") -> None:
+    """Raise ValueError unless ``data`` is the bytes of a file that is not empty or too large."""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        raise ValueError(f"the {what} must be given as bytes, not {type(data).__name__}")
     if not data:
         raise ValueError(f"the {what} is empty")
     if len(data) > limit:

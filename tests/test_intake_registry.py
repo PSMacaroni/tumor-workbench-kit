@@ -66,6 +66,9 @@ def test_helpers_at_the_boundary():
         check_size(b"")
     with pytest.raises(ValueError, match="too large"):
         check_size(b"a" * (MAX_BYTES + 1))
+    for not_bytes in ("text", 5, None, ["a"]):
+        with pytest.raises(ValueError):
+            check_size(not_bytes)
     r = refused("labs.csv", "no value column")
     assert r.entries == [] and r.rejected == [Rejected("labs.csv", "no value column")]
 
