@@ -1,4 +1,5 @@
 import io
+import time
 
 import pytest
 
@@ -42,6 +43,17 @@ def test_negated_and_hedged_sentences_state_nothing():
             "Stable disease.")
     read = imaging_report.read(text.encode(), date="2026-03-01").entries[0].details["read"]
     assert read["status"] == "stable" and read["new_sites"] == [] and len(read["set_aside"]) == 2
+
+
+@pytest.mark.parametrize("text", [
+    "Possible " + "progression and new hepatic lesions " * 1000,   # a 35,000-character clause
+    "New lesion in " + "a" * 400 + " liver",
+    "New" + " " * 800 + "x",
+])
+def test_crafted_text_returns_quickly(text):
+    start = time.perf_counter()
+    imaging_read(text)
+    assert time.perf_counter() - start < 1.0
 
 
 def test_a_report_is_one_imaging_entry():

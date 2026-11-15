@@ -198,6 +198,10 @@ def _maf(lines: list[str], panel: set[str] | None) -> tuple[str, list[dict]]:
             alt, depth = int(r["t_alt_count"]), int(r["t_depth"])
         except (KeyError, ValueError):
             alt = depth = None
+        if alt is not None and (depth == 0 or not 0 <= alt <= depth):
+            out.append({"row": n, "reason": f"read counts {alt} of {depth}: an allele fraction "
+                                            "needs 0 to depth alt reads and a depth above 0"})
+            continue
         # a MAF classifies the variant itself: map its protein-altering classes onto one
         # protein-altering consequence, so _pick applies the same panel and HGVSp checks
         row = _pick(n, [{"gene": gene, "hgvsp": r.get(hgvsp, ""), "canonical": True,

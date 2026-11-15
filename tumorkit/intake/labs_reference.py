@@ -31,7 +31,8 @@ ESMO_2011 = ("Cardoso et al., Ann Oncol 2011 (ESMO guideline for locally recurre
 STEWART_2005 = ("Stewart, N Engl J Med 2005, doi:10.1056/NEJMcp042806 (hypercalcemia associated "
                 "with cancer)")
 PAYNE_1973 = ("Payne et al., Br Med J 1973, doi:10.1136/bmj.4.5893.643: adjusted calcium = calcium "
-              "- albumin + 4.0 (mg/100 mL, g/100 mL)")
+              "− albumin + 4.0 (mg/100 mL, g/100 mL); after adjustment the 95% limits matched the "
+              "normal range")
 PETRELLI_2015 = ("Petrelli et al., Acta Oncol 2015, doi:10.3109/0284186X.2015.1043026: high serum "
                  "LDH and poorer survival in solid tumors (meta-analysis of 76 studies)")
 PALOMA_2 = ("Finn et al., N Engl J Med 2016 (PALOMA-2), doi:10.1056/NEJMoa1607303: grade 3-4 "
@@ -84,9 +85,8 @@ ANALYTES: dict[str, dict] = {
         {"female": (35.0, 104.0), "male": (40.0, 129.0)},
         _mayo("ALP", 8340, "females ≥17 years 35-104, males ≥19 years 40-129 U/L"),
         {"general": ("raised from bone (osteoblastic activity) or liver (biliary obstruction); "
-                     "GGT tells the two apart", f"{MAYO}, tests ALP (8340) and GGT (8677), "
-                                                "interpretation"),
-         "breast": ("among the metastatic work-up's blood tests", ESMO_2011)}),
+                     "GGT tells the two apart", f"{ESMO_2011}; {MAYO}, tests ALP (8340) and GGT "
+                                                "(8677), interpretation")}),
     "ALT": _row(ENZYME, ("alt", "alanine aminotransferase", "sgpt"),
                 {"female": (7.0, 45.0), "male": (7.0, 55.0)}, _mayo("ALT", 8362),
                 {"breast": ("hepatocellular injury: liver involvement or drug toxicity",
@@ -110,7 +110,8 @@ ANALYTES: dict[str, dict] = {
                                                                 "60-90 years 8.8-10.2 mg/dL: the "
                                                                 "18-59 band is used"),
                             {"general": ("hypercalcemia of malignancy, from bone metastases or "
-                                         "tumor PTHrP; read adjusted for albumin", STEWART_2005)}),
+                                         "tumor PTHrP; read adjusted for albumin",
+                                         f"{STEWART_2005}; {ESMO_2011}")}),
     "Phosphate": _row({"mg/dL": 1.0, "mmol/L": 3.097},  # 30.97 g/mol (as phosphorus)
                       ("phosphate", "phosphorus", "inorganic phosphate", "phos", "po4"),
                       (2.5, 4.5), _mayo("RFAMA", 113634, "phosphorus ≥18 years"),
@@ -212,12 +213,22 @@ def lab_entry(analyte: str, value, unit: str, *, low=None, high=None, date: str 
               source: str = "") -> Entry:
     """One lab entry. ``low`` and ``high`` are the report's own interval in the reported unit;
     without them the reference table's interval is used. Raises ValueError with the reason."""
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"the value {value!r} is not a number") from None
-    if not math.isfinite(number):
-        raise ValueError(f"the value {value!r} is not a number")
+    def finite(raw, what):
+        try:
+            x = float(raw)
+        except OverflowError:  # a huge integer
+            raise ValueError(f"the {what} is too large to be a lab value") from None
+        except (TypeError, ValueError):
+            x = math.nan
+        if not math.isfinite(x):
+            raise ValueError(f"the {what} {str(raw)[:40]!r} is not a finite number")
+        return x
+
+    number = finite(value, "value")
+    low = None if low is None else finite(low, "reference low")
+    high = None if high is None else finite(high, "reference high")
+    if low is not None and high is not None and low > high:
+        raise ValueError(f"the reference interval {low:g} to {high:g} runs backwards")
     if not str(analyte or "").strip():
         raise ValueError("no analyte name")
     # ponytail: conversions are a single factor (no offsets), so the interval scales the same way

@@ -12,6 +12,8 @@ from __future__ import annotations
 import csv
 import io
 import os
+import re
+from dataclasses import replace
 
 from tumorkit.intake import (
     Adapter,
@@ -31,6 +33,7 @@ COLUMNS = {"month": "month", "day": "day", "date": "date", "marker": "analyte", 
            "units": "unit", "reference limit": "limit", "reference": "limit", "limit": "limit",
            "upper limit": "limit", "reference interval": "limit", "reference range": "limit",
            "normal range": "limit", "range": "limit"}
+_THOUSANDS = re.compile(r"[+-]?[1-9]\d{0,2}(?:[.,]\d{3})+(?:[.,]\d+)?")
 EXAMPLE = b"""# Synthetic example, written by hand; not a real patient's results.
 date,analyte,value,unit,reference interval
 2026-01-05,CA 15-3,44,U/mL,<30
@@ -58,6 +61,17 @@ def reference_interval(text: str) -> tuple[float | None, float | None]:
         return float(t.lstrip(">≥=")), None
     lo, sep, hi = t.partition("-")
     return (float(lo), float(hi)) if sep and lo else (None, float(t))
+
+
+def _number(text: str, sep: str) -> str:
+    """A cell's number as Python spells it. A decimal comma is read only with a ``;`` or tab
+    separator. Raises ValueError when a separator could be a thousands one (6,500 or 250.000 or
+    1.234,5; 0,125 is a decimal by its leading zero)."""
+    t = text.strip()
+    if _THOUSANDS.fullmatch(t) and (sep != "," or "," in t):
+        raise ValueError(f"\"{t}\" could have a thousands separator or a decimal one: write it "
+                         "without a thousands separator (such as 6500 or 6.5)")
+    return t.replace(",", ".") if sep != "," and "." not in t else t
 
 
 def _header(text: str) -> tuple[str, str]:
@@ -106,22 +120,27 @@ def read(data, *, filename="", file=None) -> Result:
 
 def _row(r: dict, sep: str, file, units: dict, source: str, out: Result) -> str | None:
     """Adds the row's entry to ``out``, or returns why the row is refused."""
-    def number(s):
-        return s.replace(",", ".") if sep != "," else s
-
     name = " ".join(r.get("analyte", "").split())
     if not name:
         return "no analyte name"
-    value, unit = number(r.get("value", "")), r.get("unit", "")
+    raw, unit = r.get("value", ""), r.get("unit", "")
+    try:
+        value = _number(raw, sep)
+    except ValueError as err:
+        return f"value {err}"
     try:
         if not float(value) > 0:
             return f"value {value} is not above 0"
     except ValueError:
-        return f"value \"{r.get('value', '')}\" is not a number"
+        return f"value \"{raw}\" is not a number"
     low = high = None
     if r.get("limit"):
         try:
-            low, high = reference_interval(number(r["limit"]))
+            limit = re.sub(r"\d[\d.,]*", lambda m: _number(m.group(), sep), r["limit"])
+        except ValueError as err:
+            return f"reference {err}"
+        try:
+            low, high = reference_interval(limit)
         except ValueError:
             return (f"reference \"{r['limit']}\" is not a number or an interval (3.5-5.0, <30, "
                     ">60)")
@@ -130,6 +149,7 @@ def _row(r: dict, sep: str, file, units: dict, source: str, out: Result) -> str 
         e = lab_entry(name, value, unit, low=low, high=high, date=when, source=source)
     except ValueError as err:
         return str(err)
+    e = replace(e, details={**e.details, "reported": f"{raw} {unit}".strip()})  # as the file says
     if not e.details["known"]:  # not in the reference table: kept as reported, one unit per file
         if not unit:
             return f"{name} is not in the reference table, so it needs a unit"

@@ -7,6 +7,7 @@ MuFFLe++ ``read_text``, ``document_test`` and ``scanned_test``.
 from __future__ import annotations
 
 import io
+import itertools
 import os
 
 from tumorkit.intake import (
@@ -23,6 +24,7 @@ from tumorkit.model import IMPLEMENTED, QUEUED, Entry
 
 KEY = "document"
 MAX_CHARS = 200_000
+MAX_PAGES = 200
 NO_TEXT = "no text layer; needs a reader"
 EXAMPLE = b"""Synthetic example, written by hand; not a real patient's report.
 
@@ -50,7 +52,8 @@ def text_of(data: bytes, filename: str = "") -> tuple[str, int | None]:
             reader = PdfReader(io.BytesIO(data))
             encrypted = reader.is_encrypted
             pages = len(reader.pages)
-            text = "" if encrypted else "\n".join(p.extract_text() or "" for p in reader.pages)
+            text = "" if encrypted else "\n".join(
+                p.extract_text() or "" for p in itertools.islice(reader.pages, MAX_PAGES))
         except Exception as err:  # pypdf raises many kinds of error on a broken file
             raise ValueError(f"the PDF could not be read ({err})") from None
         if encrypted:
@@ -62,9 +65,21 @@ def text_of(data: bytes, filename: str = "") -> tuple[str, int | None]:
         text, pages = decode(data).strip(), None
         if not text:
             raise ValueError("the document is empty")
+    return check_chars(text), pages
+
+
+def check_chars(text: str) -> str:
+    """``text``, or ValueError when it is longer than ``MAX_CHARS``."""
     if len(text) > MAX_CHARS:
         raise ValueError(f"the document has {len(text):,} characters; the limit is {MAX_CHARS:,}")
-    return text, pages
+    return text
+
+
+def pages_note(pages: int | None) -> list[str]:
+    """The note for a PDF longer than ``MAX_PAGES``, which is read only that far."""
+    if pages and pages > MAX_PAGES:
+        return [f"the PDF has {pages} pages; only the first {MAX_PAGES} were read"]
+    return []
 
 
 def read(data, *, filename="", file=None, date=None, day=None, month=None, doc_type="report",
@@ -81,6 +96,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, doc_t
                 raise ValueError(f"the reader failed ({err})") from None
             if not text:
                 raise ValueError("the reader returned no text")
+            check_chars(text)
     except ValueError as err:
         return refused(filename, str(err))
     base = os.path.basename(filename)
@@ -97,7 +113,8 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, doc_t
         details={"doc_type": doc_type, "text": text, "facts": found, "pages": pages,
                  "attachment": "blob:0" if queued else None,
                  "queued_reason": NO_TEXT if queued else ""})
-    return Result(entries=[entry], blobs={"blob:0": data} if queued else {})
+    return Result(entries=[entry], blobs={"blob:0": data} if queued else {},
+                  notes=pages_note(pages))
 
 
 def _accepts(filename: str, head: bytes) -> bool:

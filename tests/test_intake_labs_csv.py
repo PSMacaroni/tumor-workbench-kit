@@ -1,3 +1,5 @@
+import codecs
+
 import pytest
 
 from tumorkit.intake import MAX_BYTES, ingest, labs_csv
@@ -7,11 +9,40 @@ from tumorkit.store import Store
 
 
 def test_a_spreadsheet_export_parses():          # Review Focus 2
-    data = ("﻿date;analyte;value;unit;reference interval\r\n"
-            "2026-01-05;CEA;3,6;ng/mL;<5\r\n\r\n").encode()
+    data = codecs.BOM_UTF8 + (b"date;analyte;value;unit;reference interval\r\n"
+                              b"2026-01-05;CEA;3,6;ng/mL;<5\r\n\r\n")
     r = labs_csv.read(data, filename="labs.csv")
     assert len(r.entries) == 1 and r.entries[0].details["value"] == 3.6 and r.rejected == []
     assert r.entries[0].details["high"] == 5.0 and r.entries[0].source == "labs_csv: labs.csv"
+    assert r.entries[0].details["reported"] == "3,6 ng/mL"   # as the file gave it
+
+
+def test_a_thousands_separator_is_refused_not_read_as_a_decimal():
+    tsv = (b"date\tanalyte\tvalue\tunit\n2026-01-05\tWBC\t6,500\tcells/uL\n"
+           b"2026-01-05\tCEA\t0,125\tng/mL\n")
+    r = labs_csv.read(tsv)
+    assert [e.details["value"] for e in r.entries] == [0.125]          # a leading zero: decimal
+    assert r.rejected[0].what == "row 2" and "thousands" in r.rejected[0].reason
+    semi = (b"date;analyte;value;unit;reference interval\n"
+            b"2026-01-05;Platelets;250.000;/uL;\n"
+            b"2026-01-05;Platelets;1.234,5;/uL;\n"
+            b"2026-01-05;Platelets;250;x10^9/L;150.000-400.000\n")
+    r = labs_csv.read(semi)
+    assert r.entries == [] and [x.what for x in r.rejected] == ["row 2", "row 3", "row 4"]
+    assert all("thousands" in x.reason for x in r.rejected)
+    quoted = b'date,analyte,value,unit\n2026-01-05,WBC,"6,500",cells/uL\n'
+    assert "thousands" in labs_csv.read(quoted).rejected[0].reason
+
+
+def test_a_non_finite_or_reversed_reference_is_refused():
+    data = (b"date,analyte,value,unit,reference interval\n"
+            b"2026-01-05,CEA,3.6,ng/mL,nan\n2026-01-05,CEA,3.6,ng/mL,>inf\n"
+            b"2026-01-05,CEA,3.6,ng/mL,5-3\n")
+    r = labs_csv.read(data)
+    reasons = [x.reason for x in r.rejected]
+    assert r.entries == [] and len(reasons) == 3
+    assert "not a finite number" in reasons[0] and "not a finite number" in reasons[1]
+    assert "runs backwards" in reasons[2]
 
 
 def test_tabs_take_decimal_commas_and_commas_do_not():
@@ -123,3 +154,17 @@ def test_the_reference_table_converts_and_cites():
     e = ref.lab_entry("CA 15-3", 44, "U/mL", date="2026-01-05")
     assert e.result == "44 U/mL (reference below 30)"
     assert e.details["ref_source"] == "reference table"
+    assert ref.ANALYTES["Calcium (total)"]["why"]["general"][1] == (
+        f"{ref.STEWART_2005}; {ref.ESMO_2011}")
+    assert ref.PAYNE_1973.endswith("after adjustment the 95% limits matched the normal range")
+
+
+def test_lab_entry_refuses_what_would_break_a_file():   # every route builds labs through it
+    for kw, words in (({"value": 10 ** 400}, "too large"),
+                      ({"high": float("nan")}, "not a finite number"),
+                      ({"low": float("inf")}, "not a finite number"),
+                      ({"low": 5, "high": 3}, "runs backwards"),
+                      ({"value": "high"}, "not a finite number")):
+        args = {"value": 3.6, **kw}
+        with pytest.raises(ValueError, match=words):
+            ref.lab_entry("CEA", args.pop("value"), "ng/mL", **args)

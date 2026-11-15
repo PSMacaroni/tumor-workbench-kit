@@ -10,8 +10,8 @@ import os
 import re
 
 from tumorkit.intake import Adapter, Result, refused, register, resolve_when
-from tumorkit.intake.document import text_of
-from tumorkit.intake.facts import clauses, stated
+from tumorkit.intake.document import pages_note, text_of
+from tumorkit.intake.facts import HEDGE, clauses, stated
 from tumorkit.model import Entry
 
 KEY = "imaging_report"
@@ -34,7 +34,8 @@ LESION = r"(?:lesions?|metasta(?:ses|sis|tic deposits?)|deposits?|nodules?|masse
 NEW_SITE = [  # "new 1.2 cm hepatic lesions"; "new (lytic) lesions in the right lobe of the liver"
     re.compile(rf"\bnew\s+((?:[\w.-]+\s+){{1,4}}?){LESION}\b", re.I),
     re.compile(rf"\bnew\s+(?:[\w.-]+\s+){{0,3}}?{LESION}\s+(?:in|within|involving)\s+"
-               r"((?:(?!and\b|with\b)[\w-]+\s*){1,6})", re.I)]
+               # each word taken whole ((?![\w-])), so a long word cannot be split many ways
+               r"((?:(?!and\b|with\b)[\w-]+(?![\w-])\s*){1,6})", re.I)]
 EXAMPLE = b"""Synthetic example, written by hand; not a real patient's report.
 
 CT chest, abdomen and pelvis with contrast.
@@ -50,9 +51,10 @@ def imaging_read(text: str, site_words: dict[str, str] = SITE_WORDS) -> dict:
     ``set_aside`` the negated and hedged clauses, ``{clause, why}``."""
     reads, sites, aside = set(), [], []
     for clause in clauses(text):
+        hedged = HEDGE.search(clause) is not None
         for read, rx in READS:
             for m in rx.finditer(clause):
-                why = stated(clause, m)
+                why = stated(clause, m, hedged)
                 if why:
                     aside.append({"clause": clause, "why": f"{why}: {m.group().lower()}"})
                 else:
@@ -61,7 +63,7 @@ def imaging_read(text: str, site_words: dict[str, str] = SITE_WORDS) -> dict:
             for m in rx.finditer(clause):
                 named = [s for w, s in site_words.items()
                          if re.search(rf"\b{w}\b", m.group(1), re.I)]
-                why = stated(clause, m)
+                why = stated(clause, m, hedged)
                 if named and why:
                     aside.append({"clause": clause, "why": f"{why}: {m.group().strip().lower()}"})
                 elif named:
@@ -75,7 +77,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, title
     """One imaging entry with the read the report states, or the reason the file is refused."""
     try:
         when = resolve_when(file, date=date, day=day, month=month)
-        text, _ = text_of(data, filename)
+        text, pages = text_of(data, filename)
     except ValueError as err:
         return refused(filename, str(err))
     if not text:
@@ -89,7 +91,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, title
         kind="imaging", name=title or "Imaging report", result=result, date=when,
         workbench="imaging", source=f"{KEY}: {base}" if base else KEY,
         details={"modality": None, "body_part": None, "description": title or None, "text": text,
-                 "read": r, "header": None, "attachment": None})])
+                 "read": r, "header": None, "attachment": None})], notes=pages_note(pages))
 
 
 def _accepts(filename: str, head: bytes) -> bool:

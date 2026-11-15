@@ -101,6 +101,11 @@ def test_a_maf_keeps_one_samples_variants_with_their_allele_fractions():
     assert (e.name, e.details["assay"], e.details["panel"]) == ("biopsy 2", "MAF file", None)
     assert [x.reason for x in r.rejected] == [
         "TP53 Silent: not protein-altering", "CDH1: no protein change (HGVSp) in the annotation"]
+    bad = variants.read(maf("PIK3CA\tMissense_Mutation\tp.H1047R\tSYNTHETIC-T1\t-1\t100",
+                            "ESR1\tMissense_Mutation\tp.Y537S\tSYNTHETIC-T1\t0\t0",
+                            "TP53\tMissense_Mutation\tp.R175H\tSYNTHETIC-T1\t60\t50"))
+    assert bad.entries[0].details["variants"] == [] and len(bad.rejected) == 3
+    assert all("allele fraction" in x.reason for x in bad.rejected)
     two = variants.read(maf("PIK3CA\tMissense_Mutation\tp.H1047R\tS1\t1\t2",
                             "TP53\tMissense_Mutation\tp.R175H\tS2\t1\t2"))
     assert two.entries == [] and "2 tumor samples" in two.rejected[0].reason

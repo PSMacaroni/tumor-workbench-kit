@@ -1,5 +1,8 @@
 import io
 import sys
+import time
+
+import pytest
 
 from tumorkit.intake import document, facts, ingest
 from tumorkit.model import QUEUED, new_file
@@ -73,12 +76,42 @@ def test_the_general_rules_read_stage_grade_and_nodes():
     assert named(facts.find(text, "colorectal")) == {
         "Grade": "2", "pT": "pT3", "pN": "pN1b", "Stage": "Stage IIIB",
         "Lymphovascular invasion": "present", "Lymph nodes examined": "22"}
+    assert named(facts.find("Diagnosed at stage II.")) == {"Stage": "Stage II"}
 
 
 def test_negated_and_hedged_sentences_state_no_fact():
     text = ("Tumor size possibly 2 cm. No evidence that margins are positive. "
             "HER2 positive is not seen. No lymphovascular invasion. ER positive?")
     assert named(facts.find(text, "breast")) == {"Lymphovascular invasion": "absent"}
+    # the negation window (80 characters) starts inside "piano": its tail "no" is not a "no"
+    text = "piano " + "w" * 76 + " margins are positive."
+    assert text.index("margins") - facts.WINDOW == 3
+    assert named(facts.find(text)) == {"Margins": "positive"}
+
+
+@pytest.mark.parametrize("text, absent, kept", [
+    ("ER negative, PR positive (40%).", "ER %", {"ER": "negative", "PR": "positive",
+                                                 "PR %": "40%"}),
+    ("Grade 3 neutropenia after cycle 2.", "Grade", {}),
+    ("Margins involved by invasive carcinoma: none.", "Margins", {}),
+    ("T Stage: 2.", "Stage", {}),
+])
+def test_the_rules_keep_the_muffle_guards(text, absent, kept):
+    got = named(facts.find(text, "breast"))
+    assert absent not in got and got == kept
+
+
+@pytest.mark.parametrize("text", [
+    "Margins" + " " * 800 + "x",
+    "AJCC stage" + " " * 800 + "x",
+    "Ki-67" + " " * 800 + "x",
+    "Lymphovascular invasion" + " " * 800 + "x",
+    "Possible " + "ER positive (90%) " * 2300,          # a 40,000-character hedged clause
+])
+def test_crafted_text_returns_quickly(text):
+    start = time.perf_counter()
+    facts.find(text, "breast")
+    assert time.perf_counter() - start < 1.0
 
 
 def test_a_scanned_pdf_is_queued_and_an_ocr_function_reads_it(tmp_path):
@@ -91,10 +124,25 @@ def test_a_scanned_pdf_is_queued_and_an_ocr_function_reads_it(tmp_path):
     s = Store(tmp_path)
     g, _ = ingest(s.new("First", "breast"), r, "scan", store=s)
     assert s.attachment(g.active[0].details["attachment"]) == scan
-    read = document.read(scan, cancer="breast", ocr=lambda data: "Ki-67: 30%. Grade 3.")
+    read = document.read(scan, cancer="breast", ocr=lambda data: "Ki-67: 30%. Histologic grade 3.")
     e = read.entries[0]
     assert e.status == "implemented" and named(e.details["facts"]) == {"Ki-67": "30%", "Grade": "3"}
     assert e.details["attachment"] is None and read.blobs == {}
+    long = document.read(scan, ocr=lambda data: "x" * (document.MAX_CHARS + 1))
+    assert long.entries == [] and "the limit is 200,000" in long.rejected[0].reason
+
+
+def test_a_long_pdf_is_read_to_200_pages_with_a_note():
+    from pypdf import PdfWriter
+
+    w, out = PdfWriter(), io.BytesIO()
+    for _ in range(document.MAX_PAGES + 1):
+        w.add_blank_page(612, 792)
+    w.write(out)
+    r = document.read(out.getvalue(), filename="long.pdf")
+    assert r.entries[0].details["pages"] == 201 and r.notes == [
+        "the PDF has 201 pages; only the first 200 were read"]
+    assert document.read(pdf(), filename="short.pdf").notes == []
 
 
 def test_a_failing_reader_is_refused_with_its_reason():
