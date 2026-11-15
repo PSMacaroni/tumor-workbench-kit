@@ -70,6 +70,13 @@ def test_helpers_at_the_boundary():
     assert r.entries == [] and r.rejected == [Rejected("labs.csv", "no value column")]
 
 
+def test_parse_json_refuses_what_it_cannot_read():
+    assert intake.parse_json(b'{"a": [1, 2]}') == {"a": [1, 2]}
+    for bad in (b"", b"{not json", b"[" * 100_000 + b"]" * 100_000):
+        with pytest.raises(ValueError):
+            intake.parse_json(bad)
+
+
 def test_register_and_detect(monkeypatch):
     monkeypatch.setattr(intake, "ROUTES", ("fake",))
     monkeypatch.setattr(intake, "ADAPTERS", {})

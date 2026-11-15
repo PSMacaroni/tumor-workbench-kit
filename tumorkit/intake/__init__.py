@@ -11,6 +11,7 @@ To add a route: write the module, add its name to ``ROUTES`` (docs/adding-a-rout
 from __future__ import annotations
 
 import importlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -105,6 +106,18 @@ def decode(data: bytes) -> str:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         return data.decode("latin-1")
+
+
+def parse_json(data: bytes, what: str = "file"):
+    """The JSON value in ``data``. Raises ValueError with the reason for an empty or oversized
+    input, for text that is not JSON, and for JSON nested too deeply to read."""
+    check_size(data, what=what)
+    try:
+        return json.loads(decode(data))
+    except RecursionError:
+        raise ValueError(f"the {what} is nested too deeply to read") from None
+    except ValueError as err:  # includes json.JSONDecodeError
+        raise ValueError(f"the {what} is not valid JSON ({err})") from None
 
 
 def parse_date(text) -> str | None:
