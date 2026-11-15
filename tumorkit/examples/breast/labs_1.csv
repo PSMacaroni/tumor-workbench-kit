@@ -1,0 +1,8 @@
+date,analyte,value,unit,reference interval
+2024-03-05,CA 15-3,18,U/mL,<30
+2024-03-05,CEA,2.1,ng/mL,<5
+2024-03-05,Alkaline phosphatase,78,U/L,35-104
+2024-03-05,ALT,22,U/L,7-45
+2024-03-05,Calcium,2.38,mmol/L,2.15-2.55
+2024-03-05,Hemoglobin,13.4,g/dL,12.0-15.5
+2024-03-05,Creatinine,68,umol/L,45-90

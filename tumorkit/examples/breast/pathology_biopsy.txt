@@ -1,0 +1,11 @@
+Synthetic example, written by hand; not a real patient's report.
+
+SURGICAL PATHOLOGY REPORT
+Specimen: left breast, core needle biopsy.
+Diagnosis: invasive ductal carcinoma, Nottingham grade 2 (tubules 3, nuclei 2, mitoses 1).
+Tumor size: 2.3 cm on imaging.
+Lymphovascular invasion: not identified.
+Estrogen receptor: positive (95%, Allred 8).
+Progesterone receptor: positive (60%).
+HER2: negative (IHC 1+).
+Ki-67: 18%.

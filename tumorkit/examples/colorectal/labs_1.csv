@@ -1,0 +1,6 @@
+date,analyte,value,unit,reference interval
+2025-08-19,CEA,31,ng/mL,<5
+2025-08-19,Hemoglobin,11.8,g/dL,13.5-17.5
+2025-10-21,CEA,9.6,ng/mL,<5
+2025-10-21,Hemoglobin,12.4,g/dL,13.5-17.5
+2025-10-21,Alkaline phosphatase,121,U/L,40-129

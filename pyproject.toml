@@ -20,6 +20,10 @@ dev = ["pytest>=8", "ruff>=0.6"]
 [tool.setuptools.packages.find]
 include = ["tumorkit*"]
 
+[tool.setuptools.package-data]
+# the synthetic stories ship with the package, so `python -m tumorkit.synthetic` works installed
+tumorkit = ["examples/*", "examples/*/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

@@ -1,0 +1,10 @@
+Synthetic example, written by hand; not a real patient's report.
+
+SURGICAL PATHOLOGY REPORT
+Specimen: left breast, lumpectomy, with sentinel lymph nodes.
+Diagnosis: invasive ductal carcinoma, Nottingham grade 3 (tubules 3, nuclei 3, mitoses 2).
+Tumor size: 2.6 cm.
+Margins: negative, closest margin 4 mm.
+Lymph nodes: 1 of 3 positive.
+Lymphovascular invasion: present.
+Pathologic stage: pT2 pN1a.

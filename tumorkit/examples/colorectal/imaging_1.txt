@@ -1,0 +1,7 @@
+Synthetic example, written by hand; not a real patient's report.
+
+CT CHEST, ABDOMEN AND PELVIS WITH CONTRAST
+Comparison: none.
+Findings: Circumferential mass of the sigmoid colon. Three hepatic lesions in segments 6 and 7,
+the largest 3.4 cm, consistent with liver metastases. No suspicious pulmonary nodule.
+Impression: Sigmoid colon mass with liver metastases.

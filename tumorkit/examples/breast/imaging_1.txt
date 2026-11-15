@@ -1,0 +1,7 @@
+Synthetic example, written by hand; not a real patient's report.
+
+CT CHEST, ABDOMEN AND PELVIS WITH CONTRAST
+Comparison: none.
+Findings: Postoperative changes in the left breast. No suspicious pulmonary nodule. The liver is
+normal. No evidence of metastatic disease in the bones.
+Impression: No evidence of recurrence. Stable disease.

@@ -1,0 +1,32 @@
+{
+  "synthetic": true,
+  "note": "Written by hand for the kit; not a real patient.",
+  "id": "SYN-CRC-001",
+  "title": "Synthetic patient: colorectal cancer with liver metastases",
+  "cancer": "colorectal",
+  "started": "2025-06-16T09:00:00+00:00",
+  "profile": {},
+  "steps": [
+    {"created": "2025-06-16T09:10:00+00:00", "route": "fhir", "file": "record.fhir.json",
+     "event": "Record received as a FHIR bundle"},
+    {"created": "2025-06-19T15:00:00+00:00", "route": "imaging_report", "file": "imaging_1.txt",
+     "event": "Staging CT report",
+     "options": {"date": "2025-06-18", "title": "CT chest, abdomen and pelvis"}},
+    {"created": "2025-07-02T10:00:00+00:00", "route": "variants", "file": "variants_1.maf",
+     "event": "Tumor sequencing",
+     "options": {"date": "2025-06-24", "sample": "SYN-CRC-001-T1"}},
+    {"created": "2025-10-22T08:00:00+00:00", "route": "labs_csv", "file": "labs_1.csv",
+     "event": "Blood tests during treatment"},
+    {"created": "2025-10-29T16:00:00+00:00", "route": "imaging_report", "file": "imaging_2.txt",
+     "event": "Response CT report",
+     "options": {"date": "2025-10-28", "title": "CT chest, abdomen and pelvis"}},
+    {"created": "2026-01-20T12:00:00+00:00", "route": "form", "form": "lab value",
+     "values": {"analyte": "CEA", "value": "6.2", "unit": "ng/mL", "date": "2026-01-20"},
+     "event": "CEA typed in from a phone call with the laboratory"},
+    {"created": "2026-02-04T10:00:00+00:00", "route": "imaging_report", "file": "imaging_3.txt",
+     "event": "Follow-up CT report",
+     "options": {"date": "2026-02-03", "title": "CT chest, abdomen and pelvis"}},
+    {"created": "2026-02-11T09:00:00+00:00", "route": "timeline_csv", "file": "timeline_1.csv",
+     "event": "Tumor board reviews recorded"}
+  ]
+}

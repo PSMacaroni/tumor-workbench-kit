@@ -1,0 +1,60 @@
+{
+  "resourceType": "Bundle",
+  "type": "collection",
+  "meta": {"tag": [{"display": "Synthetic example, written by hand; not a real patient's record"}]},
+  "entry": [
+    {"resource": {
+      "resourceType": "Patient",
+      "id": "syn-crc-001",
+      "name": [{"family": "Example", "given": ["Synthetic"]}],
+      "identifier": [{"system": "urn:example:synthetic", "value": "SYN-MRN-000001"}],
+      "telecom": [{"system": "phone", "value": "555-0100"}],
+      "address": [{"line": ["1 Example Street"], "city": "Nowhere"}],
+      "gender": "male",
+      "birthDate": "1957-04-09"}},
+    {"resource": {
+      "resourceType": "Condition",
+      "code": {"text": "Adenocarcinoma of the sigmoid colon with liver metastases"},
+      "stage": [{"summary": {"text": "Stage IVA"}}],
+      "onsetDateTime": "2025-06-12"}},
+    {"resource": {
+      "resourceType": "Procedure",
+      "code": {"text": "Colonoscopy with biopsy"},
+      "performedDateTime": "2025-06-10"}},
+    {"resource": {
+      "resourceType": "DiagnosticReport",
+      "code": {"text": "Surgical pathology report"},
+      "effectiveDateTime": "2025-06-12",
+      "conclusion": "Synthetic example, written by hand. Sigmoid colon, biopsy: moderately differentiated adenocarcinoma, grade 2. Mismatch repair proteins intact."}},
+    {"resource": {
+      "resourceType": "Observation",
+      "category": [{"coding": [{"code": "laboratory"}]}],
+      "code": {"text": "CEA"},
+      "effectiveDateTime": "2025-06-13T08:10:00Z",
+      "valueQuantity": {"value": 86, "unit": "ng/mL"},
+      "referenceRange": [{"high": {"value": 5}}]}},
+    {"resource": {
+      "resourceType": "Observation",
+      "category": [{"coding": [{"code": "laboratory"}]}],
+      "code": {"text": "Hemoglobin"},
+      "effectiveDateTime": "2025-06-13T08:10:00Z",
+      "valueQuantity": {"value": 11.2, "unit": "g/dL"},
+      "referenceRange": [{"low": {"value": 13.5}, "high": {"value": 17.5}}]}},
+    {"resource": {
+      "resourceType": "Observation",
+      "category": [{"coding": [{"code": "laboratory"}]}],
+      "code": {"text": "Alkaline phosphatase"},
+      "effectiveDateTime": "2025-06-13T08:10:00Z",
+      "valueQuantity": {"value": 168, "unit": "U/L"},
+      "referenceRange": [{"low": {"value": 40}, "high": {"value": 129}}]}},
+    {"resource": {
+      "resourceType": "MedicationStatement",
+      "medicationCodeableConcept": {"text": "FOLFOX with bevacizumab"},
+      "effectivePeriod": {"start": "2025-07-07"}}},
+    {"resource": {
+      "resourceType": "ImagingStudy",
+      "started": "2025-06-18",
+      "description": "CT chest, abdomen and pelvis",
+      "series": [{"modality": {"code": "CT"}}]}}
+  ]
+}

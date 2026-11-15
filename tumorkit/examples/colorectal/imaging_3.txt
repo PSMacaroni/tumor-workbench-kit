@@ -1,0 +1,6 @@
+Synthetic example, written by hand; not a real patient's report.
+
+CT CHEST, ABDOMEN AND PELVIS WITH CONTRAST
+Comparison: CT of 2025-10-28.
+Findings: The hepatic metastases are unchanged in size, the largest 1.8 cm. No new lesion.
+Impression: Stable disease.

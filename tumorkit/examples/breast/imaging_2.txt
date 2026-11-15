@@ -1,0 +1,7 @@
+Synthetic example, written by hand; not a real patient's report.
+
+CT CHEST, ABDOMEN AND PELVIS WITH CONTRAST
+Comparison: CT of 2025-09-16.
+Findings: New sclerotic lesions in the thoracic spine and the left iliac bone, consistent with
+bone metastases. The liver is normal. No suspicious pulmonary nodule.
+Impression: New bone metastases. Findings represent progression of disease.
