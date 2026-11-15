@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from tumorkit.intake import Adapter, Result, check_size, decode, refused, register
+from tumorkit.intake import Adapter, Result, parse_json, refused, register
 from tumorkit.model import Entry, PatientFile, add_version, new_file
 
 _STAMP = "2026-01-01T00:00:00+00:00"
@@ -19,15 +19,7 @@ EXAMPLE = json.dumps(add_version(
 def read(data, *, filename="", file=None) -> Result:
     """``Result.new_file`` from an exported file; a field that is wrong is refused by name."""
     try:
-        check_size(data)
-    except ValueError as err:
-        return refused(filename, str(err))
-    try:
-        doc = json.loads(decode(data))
-    except ValueError as err:  # json.JSONDecodeError
-        return refused(filename, f"not JSON ({err})")
-    try:
-        return Result(new_file=PatientFile.from_dict(doc))
+        return Result(new_file=PatientFile.from_dict(parse_json(data)))
     except ValueError as err:
         return refused(filename, str(err))
 

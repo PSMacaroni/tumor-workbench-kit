@@ -8,20 +8,46 @@ is left out of ``Entry.source`` too, because DICOM exports are often named after
 from __future__ import annotations
 
 import io
+import math
+import warnings
+from collections.abc import Sequence
 
-from tumorkit.intake import Adapter, Result, check_size, refused, register, resolve_when
+from tumorkit.intake import (
+    Adapter,
+    Result,
+    check_size,
+    parse_date,
+    refused,
+    register,
+    resolve_when,
+)
 from tumorkit.model import Entry
 
 TAGS = ("Modality", "StudyDate", "StudyDescription", "SeriesDescription", "BodyPartExamined",
         "Rows", "Columns", "NumberOfFrames", "SliceThickness", "PixelSpacing", "Manufacturer")
+WHAT = "DICOM file"  # refusals never echo the file's name
+_MAX_VALUES = 16
+
+
+def _scalar(value):
+    """A str, int or finite float as the built-in type (pydicom's DS and IS subclass them)."""
+    if isinstance(value, str):
+        return str(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return float(value)
+    return None
 
 
 def _plain(value):
-    """A header value as JSON types (pydicom's DS and IS are float and int subclasses)."""
-    for kind in (str, int, float):
-        if isinstance(value, kind):
-            return kind(value)
-    return [_plain(v) for v in value]  # a multi-valued field such as PixelSpacing
+    """A header value as JSON types: a scalar or a short list of scalars (PixelSpacing); None
+    for anything else, which is dropped (a bytes value is never turned into a list of ints)."""
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        items = [_scalar(v) for v in value][:_MAX_VALUES + 1]
+        ok = 0 < len(items) <= _MAX_VALUES and None not in items
+        return items if ok else None
+    return _scalar(value)
 
 
 def read(data, *, filename="", file=None, day=None, month=None) -> Result:
@@ -29,34 +55,42 @@ def read(data, *, filename="", file=None, day=None, month=None) -> Result:
     try:
         check_size(data)
     except ValueError as err:
-        return refused(filename, str(err))
+        return refused(WHAT, str(err))
     try:
         import pydicom
     except ImportError:
-        return refused(filename, "reading DICOM headers needs the pydicom package "
-                                 "(pip install pydicom)")
+        return refused(WHAT, "reading DICOM headers needs the pydicom package "
+                             "(pip install pydicom)")
     try:
-        ds = pydicom.dcmread(io.BytesIO(data), stop_before_pixels=True, specific_tags=list(TAGS))
-        header = {k: _plain(ds.get(k)) for k in TAGS if ds.get(k) not in (None, "")}
+        with warnings.catch_warnings():  # a bad value is dropped or noted here, not warned
+            warnings.simplefilter("ignore")
+            ds = pydicom.dcmread(io.BytesIO(data), stop_before_pixels=True,
+                                 specific_tags=list(TAGS))
+            header = {k: _plain(ds.get(k)) for k in TAGS}
     except Exception as err:  # pydicom raises many kinds on a broken or foreign file
-        return refused(filename, f"not a readable DICOM file ({type(err).__name__})")
-    offset = day not in (None, "") or month not in (None, "")
-    study = str(header.get("StudyDate", ""))
+        return refused(WHAT, f"not a readable DICOM file ({type(err).__name__})")
+    header = {k: v for k, v in header.items() if v not in (None, "")}
+    if not header:  # pydicom stops quietly at the end of a truncated file
+        return refused(WHAT, "none of the listed header fields could be read (a truncated "
+                             "file, or not an image)")
+    notes, study = [], str(header.get("StudyDate", ""))
+    iso = parse_date(f"{study[:4]}-{study[4:6]}-{study[6:]}") if len(study) == 8 else None
     try:
-        if offset:
+        if day not in (None, "") or month not in (None, ""):
             when = resolve_when(file, day=day, month=month)
             header.pop("StudyDate", None)  # the offset stands in for the calendar date
         else:
-            when = resolve_when(file, date=f"{study[:4]}-{study[4:6]}-{study[6:8]}"
-                                if len(study) == 8 else None)
+            if study and iso is None:
+                notes.append(f"the StudyDate {study!r} is not a date, so the entry has no date")
+            when = resolve_when(file, date=iso)
     except ValueError as err:
-        return refused(filename, str(err))
+        return refused(WHAT, str(err))
     modality = header.get("Modality")
     description = header.get("StudyDescription") or header.get("SeriesDescription")
     size = ""
     if "Rows" in header and "Columns" in header:
         size = f"{header['Rows']} x {header['Columns']} pixels"
-    return Result(entries=[Entry(
+    return Result(notes=notes, entries=[Entry(
         kind="imaging", name=description or f"{modality or 'DICOM'} study",
         result=", ".join(str(x) for x in (modality, header.get("BodyPartExamined"), size) if x),
         date=when, workbench="imaging", source="DICOM header",

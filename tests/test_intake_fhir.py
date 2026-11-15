@@ -105,3 +105,53 @@ def test_the_example_reads_cleanly():
     r = fhir.read(fhir.ADAPTER.example)
     assert r.entries and r.rejected == []
     assert fhir.ADAPTER.accepts("x.json", fhir.ADAPTER.example)
+    first = next(iter(json.loads(fhir.ADAPTER.example)))
+    assert first == "meta" and "Synthetic" in json.dumps(json.loads(fhir.ADAPTER.example)[first])
+
+
+def test_wrong_typed_and_out_of_range_fields_never_raise():
+    resources = [
+        {"resourceType": "DiagnosticReport", "conclusion": "Synthetic.", "presentedForm": 5},
+        {"resourceType": "DiagnosticReport", "presentedForm": "abc"},
+        {"resourceType": "Condition", "code": [], "stage": "x"},
+        {"resourceType": "Observation", "code": {"text": "Synthetic marker"},
+         "valueQuantity": {"value": 10 ** 400}},
+        {"resourceType": "Observation", "code": {"text": "Synthetic marker"},
+         "valueQuantity": {"value": 3.0}, "referenceRange": [{"high": {"value": float("nan")},
+                                                              "low": {"value": 10 ** 400}}]},
+        {"resourceType": "Observation", "code": {"text": "Synthetic marker"},
+         "valueQuantity": {"value": 7.77}}]
+    text = json.dumps({"resourceType": "Bundle", "entry": [{"resource": r} for r in resources]})
+    r = fhir.read(text.replace("7.77", "1e400").encode())  # 1e400 parses as infinity
+    assert [x.what for x in r.rejected] == ["DiagnosticReport 2", "Observation 4",
+                                            "Observation 6"]
+    report, condition, lab = r.entries
+    assert report.details["text"] == "Synthetic." and condition.name == "Condition"
+    assert (lab.details["value"], lab.details["low"], lab.details["high"]) == (3.0, None, None)
+    assert r.profile == {}
+
+
+def test_a_report_yields_the_facts_a_document_would():
+    report = {"resourceType": "DiagnosticReport", "conclusion": "Nottingham grade 2."}
+    r = read(report, file=new_file("P-1", "c", "breast"))
+    assert any(f["name"] == "Grade" for f in r.entries[0].details["facts"])
+
+
+def test_the_profile_comes_from_the_first_staged_condition():
+    bundle = {"resourceType": "Bundle", "entry": [
+        {"resource": {"resourceType": "Condition", "code": {"text": "Synthetic comorbidity"}}},
+        {"resource": {"resourceType": "Condition", "code": {"text": "Synthetic cancer"},
+                      "stage": [{"summary": {"text": "Stage II"}}]}},
+        {"resource": {"resourceType": "Condition", "code": {"text": "Synthetic later"},
+                      "stage": [{"summary": {"text": "Stage IV"}}]}}]}
+    r = read(bundle)
+    assert r.profile == {"diagnosis": "Synthetic cancer", "stage": "Stage II"}
+    assert len(r.entries) == 3 and any("Condition 2" in n for n in r.notes)
+    assert read(bundle["entry"][0]["resource"]).profile == {"diagnosis": "Synthetic comorbidity"}
+
+
+def test_a_medication_reference_is_refused_with_the_reason():
+    r = read({"resourceType": "MedicationAdministration",
+              "medicationReference": {"reference": "Medication/1"}})
+    assert r.rejected[0].reason == ("no medicationCodeableConcept; medicationReference is not "
+                                    "read yet")

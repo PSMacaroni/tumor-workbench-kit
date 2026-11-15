@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from datetime import date
 
@@ -16,8 +17,7 @@ from tumorkit.intake import (
     Adapter,
     Rejected,
     Result,
-    check_size,
-    decode,
+    parse_json,
     refused,
     register,
     resolve_when,
@@ -27,6 +27,7 @@ from tumorkit.intake.timeline_csv import treatment_entry
 from tumorkit.model import Entry
 
 TYPES = ("text", "number", "date", "choice", "long text")
+_THOUSANDS = re.compile(r"[-+]?\d+,\d{3}")
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,9 @@ def _value(field: Field, raw, file):
             raise ValueError(f"{field.label} is required")
         return None
     if field.type == "number":
+        if _THOUSANDS.fullmatch(text):
+            raise ValueError(f"{text!r} is ambiguous (a thousands separator or a decimal "
+                             "comma): write it with a point, or with no separator")
         try:
             number = float(text.replace(",", "."))
         except ValueError:
@@ -135,20 +139,17 @@ def _entry(name: str, v: dict) -> Entry:
                           "attachment": None, "queued_reason": ""})
 
 
-def read(data: dict | bytes, *, form: str, file=None, filename="") -> Result:
+def read(data: dict | bytes, *, form: str | None = None, file=None, filename="") -> Result:
     """The profile fields or the one entry a filled form gives; each bad field is refused with
     its label and the reason, and then nothing is accepted."""
-    if form not in FORMS:
-        return refused(form, f"no form called {form!r}; the forms are {', '.join(FORMS)}")
+    if not isinstance(form, str) or form not in FORMS:
+        *rest, last = FORMS
+        return refused("form", f"say which form: {', '.join(rest)} or {last}")
     if not isinstance(data, dict):
         try:
-            check_size(data)
+            data = parse_json(data)
         except ValueError as err:
             return refused(filename, str(err))
-        try:
-            data = json.loads(decode(data))
-        except ValueError as err:  # json.JSONDecodeError
-            return refused(filename, f"not JSON ({err})")
         if not isinstance(data, dict):
             return refused(filename, "not a filled form (expected a JSON object)")
     values, out = {}, Result()

@@ -9,11 +9,10 @@ from tumorkit.intake import dicom, ingest
 from tumorkit.model import new_file
 from tumorkit.store import Store
 
-pydicom = pytest.importorskip("pydicom")
-
 
 def dicom_bytes() -> bytes:
     """A small synthetic DICOM file whose header holds a made-up name, id and birth date."""
+    pydicom = pytest.importorskip("pydicom")
     ds = pydicom.Dataset()
     ds.PatientName = "Okonkwo^Adaeze"
     ds.PatientID = "MRN-778812"
@@ -54,13 +53,32 @@ def test_dicom_reads_the_listed_header_fields_only(tmp_path):
 
 def test_a_relative_file_needs_a_day_or_a_month():
     rel = new_file("T-1", "r", "colorectal", dates="relative")
-    assert dicom.read(dicom_bytes(), file=rel).entries == []
+    r = dicom.read(dicom_bytes(), file=rel, filename="okonkwo.dcm")
+    assert r.entries == [] and r.rejected[0].what == "DICOM file"
     e = dicom.read(dicom_bytes(), file=rel, day=10).entries[0]
     assert e.date == "2000-01-11" and "StudyDate" not in e.details["header"]
 
 
-def test_dicom_without_pydicom_says_what_to_install(monkeypatch):
+def test_a_bad_study_date_gives_an_undated_entry_and_a_note():
+    r = dicom.read(dicom_bytes().replace(b"20260214", b"20261399"))  # same length, not a date
+    assert r.entries[0].date is None and "StudyDate" in r.notes[0]
+
+
+def test_a_truncated_or_foreign_file_is_refused():
     data = dicom_bytes()
+    for broken in (data[:200], data[:300], b"\x00" * 128 + b"DICM" + b"\xff" * 40):
+        r = dicom.read(broken, filename="okonkwo.dcm")
+        assert r.entries == [] and [x.what for x in r.rejected] == ["DICOM file"]
+
+
+def test_header_values_that_are_not_plain_are_dropped():
+    assert dicom._plain(b"\x01\x02") is None and dicom._plain(float("nan")) is None
+    assert dicom._plain([0.5, 0.5]) == [0.5, 0.5] and dicom._plain(list(range(100))) is None
+    assert dicom._plain(["a", b"b"]) is None and dicom._plain(4) == 4
+
+
+def test_dicom_without_pydicom_says_what_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "pydicom", None)
-    r = dicom.read(data, filename="scan.dcm")
+    r = dicom.read(b"\x00" * 128 + b"DICM", filename="scan.dcm")
     assert r.entries == [] and "pydicom" in r.rejected[0].reason
+    assert r.rejected[0].what == "DICOM file"

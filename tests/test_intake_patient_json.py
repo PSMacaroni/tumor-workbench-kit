@@ -25,9 +25,12 @@ def test_wrong_empty_and_oversized_files_are_refused_not_raised():   # Review Fo
     png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
     routes = [(fhir.read, {}), (dicom.read, {}), (timeline_csv.read, {}),
               (patient_json.read, {}), (form.read, {"form": "event"}), (image.read, {})]
+    deep = b"[" * 100000 + b"]" * 100000   # valid JSON, nested past the recursion limit
     for read, kw in routes:
         wrong = b"Synthetic example, not an image" if read is image.read else png
-        for data in (b"", wrong, b"a" * (MAX_BYTES + 1)):
+        for data in (b"", wrong, b"a" * (MAX_BYTES + 1), deep):
             r = read(data, filename="x", **kw)
             assert r.entries == [] and r.rejected and r.new_file is None, read
         assert "too large" in read(b"a" * (MAX_BYTES + 1), **kw).rejected[0].reason
+    for read, kw in routes[:1] + routes[3:5]:   # the three JSON routes
+        assert "nested too deeply" in read(deep, **kw).rejected[0].reason

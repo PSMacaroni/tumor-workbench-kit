@@ -1,6 +1,6 @@
 import json
 
-from tumorkit.intake import form
+from tumorkit.intake import Rejected, form
 
 
 def test_form_validates_and_builds_entries():
@@ -54,5 +54,14 @@ def test_a_treatment_cannot_end_before_it_starts():
 def test_bytes_and_an_unknown_form():
     data = json.dumps({"name": "Synthetic event", "date": "2026-02-01"}).encode()
     assert form.read(data, form="event").entries[0].kind == "event"
-    assert "no form" in form.read({}, form="recipe").rejected[0].reason
     assert form.read(b"[1, 2]", form="event").rejected
+    which = "say which form: profile, lab value, treatment line, event or note"
+    for r in (form.read({}, form="recipe"), form.read({"name": "x"})):
+        assert r.entries == [] and r.rejected == [Rejected("form", which)]
+
+
+def test_a_comma_before_three_digits_is_ambiguous():
+    r = form.read({"analyte": "Synthetic marker", "value": "1,234"}, form="lab value")
+    assert r.entries == [] and "ambiguous" in r.rejected[0].reason
+    r = form.read({"analyte": "Synthetic marker", "value": "3,6"}, form="lab value")
+    assert r.entries[0].details["value"] == 3.6

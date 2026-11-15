@@ -1,8 +1,9 @@
 """Timeline CSV: treatment lines, procedures and events, one per row.
 
 Columns: ``date`` or ``day`` or ``month``; ``kind`` (treatment, procedure, event); ``name``;
-optional ``end date``, ``intent``, ``note``. A spreadsheet export reads as well: a byte-order
-mark, semicolons or tabs, CRLF and blank lines.
+optional ``end date`` or ``end day`` or ``end month``, ``intent``, ``note``. Lines starting with
+``#`` before the header are skipped. A spreadsheet export reads as well: a byte-order mark,
+semicolons or tabs, CRLF and blank lines.
 """
 
 from __future__ import annotations
@@ -24,7 +25,10 @@ from tumorkit.intake import (
 from tumorkit.model import Entry
 
 KINDS = ("treatment", "procedure", "event")
-EXAMPLE = (b"date,kind,name,end date,intent,note\n"
+COLUMNS = ("date", "day", "month", "kind", "name", "end date", "end day", "end month", "intent",
+           "note")
+EXAMPLE = (b"# Synthetic example, written by hand; not a real patient's record\n"
+           b"date,kind,name,end date,intent,note\n"
            b"2025-11-20,procedure,Surgery,,,synthetic example written by hand\n"
            b"2025-12-15,treatment,Chemotherapy,2026-04-30,adjuvant,synthetic example\n"
            b"2026-06-01,event,Clinic review,,,synthetic example\n")
@@ -56,7 +60,8 @@ def _entry(row: dict, file, source: str) -> Entry:
     when = resolve_when(file, date=row.get("date"), day=_number(row.get("day")),
                         month=_number(row.get("month")))
     if kind == "treatment":
-        end = resolve_when(file, date=row.get("end date"))
+        end = resolve_when(file, date=row.get("end date"), day=_number(row.get("end day")),
+                           month=_number(row.get("end month")))
         return treatment_entry(name, when, end, intent=row.get("intent", ""), note=note,
                                source=source)
     return Entry(kind=kind, name=name, result=note, date=when, source=source,
@@ -69,10 +74,13 @@ def read(data, *, filename="", file=None) -> Result:
         check_size(data)
     except ValueError as err:
         return refused(filename, str(err))
-    text = decode(data)
-    first = text.split("\n", 1)[0]
+    lines = decode(data).split("\n")
+    while lines and lines[0].lstrip().startswith("#"):  # comment lines before the header
+        lines.pop(0)
+    first = lines[0] if lines else ""
     try:
-        rows = list(csv.reader(io.StringIO(text), delimiter=max(",;\t", key=first.count)))
+        rows = list(csv.reader(io.StringIO("\n".join(lines)),
+                               delimiter=max(",;\t", key=first.count)))
     except csv.Error as err:
         return refused(filename, f"not a readable CSV ({err})")
     header = [h.strip().lower().replace("_", " ") for h in (rows[0] if rows else [])]
@@ -80,6 +88,10 @@ def read(data, *, filename="", file=None) -> Result:
         return refused(filename, "no kind or name column")
     source = f"timeline_csv: {os.path.basename(filename)}" if filename else "timeline_csv"
     out = Result()
+    unknown = [h for h in header if h and h not in COLUMNS]
+    if unknown:
+        out.notes.append(f"columns not read: {', '.join(unknown)} (the columns read are "
+                         f"{', '.join(COLUMNS)})")
     for n, cells in enumerate(rows[1:], start=2):  # the header is row 1
         if not any(c.strip() for c in cells):
             continue
@@ -88,12 +100,15 @@ def read(data, *, filename="", file=None) -> Result:
             out.entries.append(_entry(row, file, source))
         except ValueError as err:
             out.rejected.append(Rejected(f"row {n}", str(err)))
+    if not out.entries and not out.rejected:
+        return refused(filename, "the file has a header and no rows")
     return out
 
 
 def _accepts(name: str, head: bytes) -> bool:
-    return (name.lower().endswith((".csv", ".tsv", ".txt"))
-            and b"kind" in head.split(b"\n", 1)[0].lower())
+    header = next((line for line in head.split(b"\n") if not line.lstrip().startswith(b"#")),
+                  b"")
+    return name.lower().endswith((".csv", ".tsv", ".txt")) and b"kind" in header.lower()
 
 
 ADAPTER = register(Adapter(

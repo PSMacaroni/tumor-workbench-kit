@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 
 from tumorkit.intake import (
     Adapter,
     Rejected,
     Result,
-    check_size,
     decode,
+    facts,
+    parse_json,
     refused,
     register,
     resolve_when,
@@ -36,8 +38,8 @@ _EXAMPLE_RESOURCES = [
      "valueQuantity": {"value": 3.1, "unit": "ng/mL"}},
     {"resourceType": "MedicationStatement", "medicationCodeableConcept": {"text": "Chemotherapy"},
      "effectivePeriod": {"start": "2025-11-01", "end": "2026-03-31"}}]
-EXAMPLE = json.dumps({"resourceType": "Bundle", "id": "synthetic-example-written-by-hand",
-                      "type": "collection",
+EXAMPLE = json.dumps({"meta": {"tag": [{"display": "Synthetic example, written by hand"}]},
+                      "resourceType": "Bundle", "type": "collection",
                       "entry": [{"resource": r} for r in _EXAMPLE_RESOURCES]}, indent=1).encode()
 
 
@@ -61,7 +63,15 @@ def _concept(concept) -> str:
 
 
 def _number(value) -> float | None:
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A finite JSON number as a float; None for anything else (a bool, a string, NaN, an
+    integer too large for a float)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _when(value, file, what: str, notes: list) -> str | None:
@@ -87,12 +97,8 @@ def _read(kind: str, res: dict, file, what: str, out: Result) -> Entry | None:
         if year.isdigit():
             out.profile["birth_year"] = int(year)
         return None
-    if kind == "Condition":
+    if kind == "Condition":  # the profile fields are set by _profile_from_conditions
         diagnosis, stage = _concept(res.get("code")), _concept(_at(res, "stage", 0, "summary"))
-        if diagnosis:
-            out.profile["diagnosis"] = diagnosis
-        if stage:
-            out.profile["stage"] = stage
         return Entry(kind="event", name=diagnosis or "Condition", result=stage, source=source,
                      date=when(res.get("onsetDateTime"), res.get("recordedDate")),
                      details={"note": ""})
@@ -106,8 +112,8 @@ def _read(kind: str, res: dict, file, what: str, out: Result) -> Entry | None:
                          high=_number(_at(res, "referenceRange", 0, "high", "value")),
                          date=when(res.get("effectiveDateTime")))
     if kind == "DiagnosticReport":
-        parts = [_text(res.get("conclusion"))]
-        for form in res.get("presentedForm") or []:
+        parts, forms = [_text(res.get("conclusion"))], res.get("presentedForm")
+        for form in forms if isinstance(forms, list) else []:
             if _text(_at(form, "contentType")).startswith("text/plain"):
                 try:
                     raw = base64.b64decode(_text(_at(form, "data")), validate=True)
@@ -120,12 +126,16 @@ def _read(kind: str, res: dict, file, what: str, out: Result) -> Entry | None:
         return Entry(kind="document", name=_concept(res.get("code")) or "Diagnostic report",
                      result=text.splitlines()[0][:120], workbench="documents", source=source,
                      date=when(res.get("effectiveDateTime"), res.get("issued")),
-                     details={"doc_type": "report", "text": text, "facts": [], "pages": None,
+                     details={"doc_type": "report", "text": text, "pages": None,
+                              "facts": facts.find(text, file.cancer if file else None),
                               "attachment": None, "queued_reason": ""})
     if kind in MEDICATIONS:
+        name = _concept(res.get("medicationCodeableConcept"))
+        if not name and res.get("medicationReference") is not None:
+            raise ValueError("no medicationCodeableConcept; medicationReference is not read yet")
         start = when(_at(res, "effectivePeriod", "start"), res.get("effectiveDateTime"),
                      res.get("authoredOn"))
-        return treatment_entry(_concept(res.get("medicationCodeableConcept")), start,
+        return treatment_entry(name, start,
                                when(_at(res, "effectivePeriod", "end")), source=source)
     if kind == "Procedure":
         name = _concept(res.get("code"))
@@ -149,13 +159,9 @@ def _read(kind: str, res: dict, file, what: str, out: Result) -> Entry | None:
 def read(data, *, filename="", file=None) -> Result:
     """Profile fields and entries from a FHIR Bundle or a single resource."""
     try:
-        check_size(data)
+        doc = parse_json(data)
     except ValueError as err:
         return refused(filename, str(err))
-    try:
-        doc = json.loads(decode(data))
-    except ValueError as err:  # json.JSONDecodeError
-        return refused(filename, f"not JSON ({err})")
     if not _text(_at(doc, "resourceType")):
         return refused(filename, "not a FHIR resource (no resourceType)")
     if doc["resourceType"] == "Bundle":
@@ -179,7 +185,26 @@ def read(data, *, filename="", file=None) -> Result:
             continue
         if entry is not None:
             out.entries.append(entry)
+    _profile_from_conditions(items, out)
     return out
+
+
+def _profile_from_conditions(items: list, out: Result) -> None:
+    """Diagnosis and stage from the first Condition with a stage, else the first Condition."""
+    conditions = [(f"Condition {i}", _concept(r.get("code")),
+                   _concept(_at(r, "stage", 0, "summary")))
+                  for i, r in enumerate(items, start=1)
+                  if _text(_at(r, "resourceType")) == "Condition"]
+    if not conditions:
+        return
+    what, diagnosis, stage = next((c for c in conditions if c[2]), conditions[0])
+    if diagnosis:
+        out.profile["diagnosis"] = diagnosis
+    if stage:
+        out.profile["stage"] = stage
+    if len(conditions) > 1:
+        out.notes.append(f"{len(conditions)} Conditions: the diagnosis and stage in the profile "
+                         f"come from {what}")
 
 
 ADAPTER = register(Adapter(
