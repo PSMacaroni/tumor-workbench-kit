@@ -14,9 +14,10 @@ from tumorkit.model import (
     Finding,
     PatientFile,
     Source,
+    by_date,
+    count,
     show_date,
 )
-from tumorkit.timeline import by_date, count
 from tumorkit.workbench import Workbench, register
 
 
@@ -59,18 +60,24 @@ def series(file: PatientFile) -> dict[str, list[dict]]:
         d = e.details
         out.setdefault(d.get("analyte") or e.name, []).append({
             "date": e.date, "value": d["value"], "unit": d.get("unit", ""), "low": d.get("low"),
-            "high": d.get("high"), "ref_source": d.get("ref_source", ""), "entry_id": e.id,
+            "high": d.get("high"), "ref_source": d.get("ref_source", ""),
+            "ref_cite": d.get("ref_cite", ""), "entry_id": e.id,
             "flag": _flag(d["value"], d.get("low"), d.get("high"))})
     return out
 
 
 def _interval(p: dict) -> str:
+    """The interval and where it came from: the lab report's own, or the reference table's."""
     low, high = p["low"], p["high"]
     if low is None and high is None:
         return "no reference interval given"
     span = (f"{low:g} to {high:g}" if low is not None and high is not None
             else f"below {high:g}" if high is not None else f"above {low:g}")
-    return f"reference {span}" + (f", from {p['ref_source']}" if p["ref_source"] else "")
+    cite = f" ({p['ref_cite']})" if p["ref_cite"] else ""
+    where = {"the lab report": ", the lab report's own interval",
+             "reference table": f", from the reference table{cite}"}.get(
+        p["ref_source"], f", source not stated{cite}")
+    return f"reference {span}{where}"
 
 
 def _dated(points: list[dict]) -> list[dict]:
@@ -103,7 +110,9 @@ def findings(file: PatientFile) -> list[Finding]:
             f"labs:{analyte}:latest",
             f"{analyte} {p['value']:g} {p['unit']} on {show_date(file, p['date'])} "
             f"({p['flag']}; {_interval(p)}).",
-            OBSERVED, "labs", (p["entry_id"],), {"value": p["value"], "unit": p["unit"]}))
+            OBSERVED, "labs", (p["entry_id"],),
+            {"value": p["value"], "unit": p["unit"], "ref_source": p["ref_source"],
+             "ref_cite": p["ref_cite"]}))
     for analyte, _rule, before, after, pct in _rises(file):
         out.append(Finding(
             f"labs:{analyte}:rise",
@@ -120,7 +129,8 @@ def alerts(file: PatientFile) -> list[Alert]:
         f"{analyte} rose {pct:.0f} percent to {after['value']:g} {after['unit']} "
         f"({_interval(after)})",
         OBSERVED, rule.text(), rule.source, after["date"], "moderate",
-        f"One rise in one specimen; {rule.confirm}.", 2, ("labs", after["entry_id"]))
+        f"One rise in one specimen; {rule.confirm}.", 2, ("labs", after["entry_id"]),
+        f"labs:{analyte}:rise")
         for analyte, rule, _before, after, pct in _rises(file)]
 
 

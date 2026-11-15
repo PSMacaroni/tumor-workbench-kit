@@ -58,20 +58,48 @@ def test_diff_names_withdrawn_entries_and_profile_fields():
     assert [e.id for e in d["entries_withdrawn"]] == ["e0002"] and d["entries_added"] == []
     assert d["profile_changed"] == {"stage": {"before": None, "after": "II"}}
     assert [a.rule for a in d["alerts_cleared"]] and d["alerts_raised"] == []
-    back = timeline.diff(g, 3, 2)   # the roles swap, no special case
-    assert [e.id for e in back["entries_added"]] == [] and back["alerts_raised"]
+    assert timeline.diff(g, 3, 2) == d   # always forward in time, whatever the order given
 
 
-def test_a_change_is_weighed_against_its_stated_uncertainty(monkeypatch):
+def doc(day, grade):
+    return Entry(kind="pathology", name="pathology report", date=day, workbench="documents",
+                 details={"doc_type": "pathology report", "text": f"Grade {grade}.",
+                          "facts": [{"name": "grade", "value": grade,
+                                     "sentence": f"Grade {grade}."}],
+                          "pages": 1, "attachment": None, "queued_reason": ""})
+
+
+def test_an_alert_that_stays_raised_is_neither_raised_nor_cleared():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW),
+                    [doc("2026-01-12", "2"), doc("2026-02-03", "3")], "two reports", now=NOW)
+    g = add_version(f, [doc("2026-03-01", "3")], "a third report", now=NOW)
+    d = timeline.diff(g, 2, 3)
+    assert d["alerts_raised"] == [] and d["alerts_cleared"] == []
+    assert [x["after"].key for x in d["findings_changed"]] == ["doc:grade", "doc:grade:conflict"]
+
+
+def changed(monkeypatch, before, after):
+    """The one changed finding when a finding's detail goes from ``before`` to ``after``."""
     def fake(file):
-        value = {2: 1.0, 3: 1.5}[len(file.versions)]
-        return [Finding("risk", f"risk {value}", OBSERVED, detail={"value": value,
-                                                                  "uncertainty": 0.2})]
+        detail = {2: before, 3: after}[len(file.versions)]
+        return [Finding("risk", f"risk {detail}", OBSERVED, detail=detail)]
     monkeypatch.setattr(timeline, "all_findings", fake)
     monkeypatch.setattr(timeline, "all_alerts", lambda file: [])
     g = add_version(breast_file([28]), [ca153(2, 44)], now=NOW)
     [c] = timeline.diff(g, 2, 3)["findings_changed"]
+    return c
+
+
+def test_a_change_is_weighed_against_its_stated_uncertainty(monkeypatch):
+    c = changed(monkeypatch, {"value": 1.0, "uncertainty": 0.2}, {"value": 1.5,
+                                                                  "uncertainty": 0.2})
     assert c["delta"] == 0.5 and c["beyond_uncertainty"] is True
+    c = changed(monkeypatch, {"value": 1.0, "uncertainty": 0.6}, {"value": 1.5})
+    assert c["delta"] == 0.5 and c["beyond_uncertainty"] is False
+    c = changed(monkeypatch, {"value": 1.0}, {"value": 1.5})
+    assert c["delta"] == 0.5 and c["beyond_uncertainty"] is None
+    c = changed(monkeypatch, {"value": "grade 2"}, {"value": "grade 3", "uncertainty": 0.2})
+    assert c["delta"] is None and c["beyond_uncertainty"] is None
 
 
 def test_inline_marks_the_changed_words():

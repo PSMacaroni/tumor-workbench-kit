@@ -3,8 +3,16 @@ alert when a variant is seen for the first time after the first sample."""
 
 from __future__ import annotations
 
-from tumorkit.model import IMPLEMENTED, OBSERVED, Alert, Finding, PatientFile, show_date
-from tumorkit.timeline import by_date, count
+from tumorkit.model import (
+    IMPLEMENTED,
+    OBSERVED,
+    Alert,
+    Finding,
+    PatientFile,
+    by_date,
+    count,
+    show_date,
+)
 from tumorkit.workbench import Workbench, register
 
 FIRST_SEEN_LATER = "first seen after the first sequenced sample"
@@ -15,15 +23,18 @@ def _samples(file: PatientFile) -> list:
 
 
 def variants(file: PatientFile) -> list[dict]:
-    """Variants grouped by (gene, change) across samples in date order."""
+    """Variants grouped by (gene, change) across samples in date order. First and last seen come
+    from dated samples only; a variant seen only in undated ones has None for both."""
     out: dict[tuple, dict] = {}
     for e in _samples(file):
         for v in e.details.get("variants", []):
             row = out.setdefault((v["gene"], v["change"]), {
                 "gene": v["gene"], "change": v["change"], "consequence": v.get("consequence", ""),
-                "first_seen": e.date, "last_seen": e.date, "samples": [], "vafs": [],
+                "first_seen": None, "last_seen": None, "samples": [], "vafs": [],
                 "entry_ids": []})
-            row["last_seen"] = e.date
+            if e.date:
+                row["first_seen"] = row["first_seen"] or e.date
+                row["last_seen"] = e.date
             row["samples"].append(e.details.get("sample") or e.name)
             row["vafs"].append(v.get("vaf"))
             row["entry_ids"].append(e.id)
@@ -55,8 +66,8 @@ def alerts(file: PatientFile) -> list[Alert]:
     panel = first.details.get("panel")
     out = []
     for v in variants(file):
-        if v["entry_ids"][0] == first.id or v["first_seen"] is None:
-            continue   # in the first sample, or in an undated one that may not be later
+        if not (first.date and v["first_seen"] and v["first_seen"] > first.date):
+            continue   # seen on the first sample's date, or a date is missing
         missed = panel is not None and v["gene"] not in panel
         why = (f"The first sample's panel did not cover {v['gene']}, so it was not looked for "
                "there." if missed else
@@ -67,7 +78,7 @@ def alerts(file: PatientFile) -> list[Alert]:
             f"({show_date(file, v['first_seen'])}), not in the first sample "
             f"{first.details.get('sample') or first.name} ({show_date(file, first.date)})",
             OBSERVED, FIRST_SEEN_LATER, None, v["first_seen"], "weak" if missed else "moderate",
-            why, 3, ("sequencing", v["entry_ids"][0])))
+            why, 3, ("sequencing", v["entry_ids"][0]), f"seq:{v['gene']}:{v['change']}:new"))
     return out
 
 

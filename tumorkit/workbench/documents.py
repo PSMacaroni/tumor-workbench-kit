@@ -3,8 +3,17 @@ that two documents state differently."""
 
 from __future__ import annotations
 
-from tumorkit.model import IMPLEMENTED, OBSERVED, QUEUED, Alert, Finding, PatientFile, show_date
-from tumorkit.timeline import by_date, count
+from tumorkit.model import (
+    IMPLEMENTED,
+    OBSERVED,
+    QUEUED,
+    Alert,
+    Finding,
+    PatientFile,
+    by_date,
+    count,
+    show_date,
+)
 from tumorkit.workbench import Workbench, register
 
 KINDS = ("document", "pathology")
@@ -81,7 +90,7 @@ def alerts(file: PatientFile) -> list[Alert]:
             f"The documents disagree on {c['name']}: {_stated(file, c['values'])}",
             OBSERVED, CONFLICT, None, last["date"], "strong",
             "Each value is quoted from its document; which one holds needs a person to check.",
-            1, ("documents", last["entry_id"])))
+            1, ("documents", last["entry_id"]), f"doc:{c['name']}:conflict"))
     return out
 
 

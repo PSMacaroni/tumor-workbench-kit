@@ -1,7 +1,8 @@
 """The timeline of a file: its entries in date order, and what changed between two versions.
 
 The report at version ``n`` is every workbench run on ``file.at(n)``, so comparing two versions
-is running them twice and matching findings by ``key`` and alerts by ``(what, rule, opens)``.
+is running them twice and matching findings by ``key`` and alerts by ``key`` (or by
+``(what, rule, opens)`` for an alert without one).
 """
 
 from __future__ import annotations
@@ -10,15 +11,10 @@ import difflib
 import re
 
 from tumorkit import workbench
-from tumorkit.model import PatientFile, day_of
+from tumorkit.model import PatientFile, by_date, count, day_of
 
 TEST_KINDS = ("lab", "sequencing", "pathology", "imaging", "document")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(])")
-
-
-def by_date(entries) -> list:
-    """Entries ordered by date, undated last, ties by entry id."""
-    return sorted(entries, key=lambda e: (e.date is None, e.date or "", e.id))
 
 
 def lane(kind: str) -> str:
@@ -60,14 +56,20 @@ def _changed(before, after) -> dict:
     return {"before": before, "after": after, "delta": delta, "beyond_uncertainty": beyond}
 
 
+def _alert_id(x):
+    return x.key or (x.what, x.rule, x.opens)
+
+
 def diff(file: PatientFile, a: int, b: int) -> dict:
-    """What changed from version ``a`` to version ``b`` of a file."""
+    """What changed between two versions of a file, always forward in time: whatever order the
+    caller gives, ``"a"`` is the older version and ``"b"`` the newer."""
+    a, b = sorted((a, b))
     fa, fb = file.at(a), file.at(b)
     active_b, in_a = {e.id for e in fb.active}, {e.id for e in fa.entries}
     find_a = {f.key: f for f in all_findings(fa)}
     find_b = {f.key: f for f in all_findings(fb)}
-    alerts_a = {(x.what, x.rule, x.opens): x for x in all_alerts(fa)}
-    alerts_b = {(x.what, x.rule, x.opens): x for x in all_alerts(fb)}
+    alerts_a = {_alert_id(x): x for x in all_alerts(fa)}
+    alerts_b = {_alert_id(x): x for x in all_alerts(fb)}
     pa, pb = fa.profile, fb.profile
     return {
         "a": a, "b": b,
@@ -92,11 +94,6 @@ _SAID = (("entries_added", "entry", "entries", "added"),
          ("alerts_raised", "alert", "alerts", "raised"),
          ("alerts_cleared", "alert", "alerts", "cleared"),
          ("profile_changed", "profile field", "profile fields", "changed"))
-
-
-def count(n: int, one: str, many: str) -> str:
-    """``n`` with the word for one or for many: "1 study", "3 studies"."""
-    return f"{n} {one if n == 1 else many}"
 
 
 def summary_line(d: dict) -> str:

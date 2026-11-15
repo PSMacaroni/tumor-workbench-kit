@@ -3,11 +3,20 @@
 
 from __future__ import annotations
 
-from tumorkit.model import IMPLEMENTED, OBSERVED, Alert, Finding, PatientFile, show_date
-from tumorkit.timeline import by_date, count
+from tumorkit.model import (
+    IMPLEMENTED,
+    OBSERVED,
+    Alert,
+    Finding,
+    PatientFile,
+    by_date,
+    count,
+    show_date,
+)
 from tumorkit.workbench import Workbench, register
 
-PROGRESSION = "the newest report that states progression"
+PROGRESSION = "the newest report with a stated read states progression"
+READ = {"progression": "progression", "response": "response", "stable": "stable disease"}
 
 
 def studies(file: PatientFile) -> list[dict]:
@@ -22,9 +31,13 @@ def studies(file: PatientFile) -> list[dict]:
 
 
 def _what(file: PatientFile, s: dict) -> str:
-    study = " ".join(x for x in (s["modality"], s["body_part"]) if x) or "imaging"
-    sites = f"; new sites named: {', '.join(s['new_sites'])}" if s["new_sites"] else ""
-    return f"{study} of {show_date(file, s['date'])}: the report states {s['status']}{sites}"
+    """One sentence for a stated read: "CT chest of 2026-02-20: the report states progression;
+    new sites named: bone"."""
+    study = file.entry(s["entry_id"]).name.strip() or s["modality"] or "Imaging"
+    sites = (f"; new sites named: {', '.join(x.lower() for x in s['new_sites'])}"
+             if s["new_sites"] else "")
+    read = READ.get(s["status"], s["status"])
+    return f"{study} of {show_date(file, s['date'])}: the report states {read}{sites}"
 
 
 def findings(file: PatientFile) -> list[Finding]:
@@ -33,23 +46,30 @@ def findings(file: PatientFile) -> list[Finding]:
             for s in studies(file) if s["status"]]
 
 
+def _newest_read(file: PatientFile) -> dict | None:
+    """The newest study whose report states a read (dated ones before undated)."""
+    stated = [s for s in studies(file) if s["status"]]
+    return next((x for x in reversed(stated) if x["date"]), stated[-1]) if stated else None
+
+
 def alerts(file: PatientFile) -> list[Alert]:
-    shown = [s for s in studies(file) if s["status"] == "progression"]
-    if not shown:
+    """An alert when the newest report that states a read states progression; a later response
+    or stable disease clears it."""
+    s = _newest_read(file)
+    if s is None or s["status"] != "progression":
         return []
-    s = next((x for x in reversed(shown) if x["date"]), shown[-1])
-    return [Alert(_what(file, s), OBSERVED, PROGRESSION, None, s["date"], "moderate",
+    return [Alert(_what(file, s) + ".", OBSERVED, PROGRESSION, None, s["date"], "moderate",
                   "Read from the report's sentences by text rules, with negated and hedged "
                   "sentences set aside; the report itself is the record.",
-                  3, ("imaging", s["entry_id"]))]
+                  3, ("imaging", s["entry_id"]), "img:progression")]
 
 
 def summary(file: PatientFile) -> dict:
     rows = studies(file)
     if not rows:
         return {"headline": "No imaging", "lines": [], "count": 0}
-    read = [s for s in rows if s["status"]]
-    latest = f"latest stated read: {read[-1]['status']}" if read else "no stated read"
+    s = _newest_read(file)
+    latest = f"latest stated read: {READ.get(s['status'], s['status'])}" if s else "no stated read"
     return {"headline": f"{count(len(rows), 'study', 'studies')}, {latest}",
             "lines": [f.text for f in findings(file)], "count": len(rows)}
 
@@ -58,8 +78,8 @@ def methods() -> list[dict]:
     return [{"rule": "what each report states (progression, response or stable), negated and "
                      "hedged sentences set aside", "source": None, "status": IMPLEMENTED,
              "applies_to": "every cancer"},
-            {"rule": f"an alert from {PROGRESSION}", "source": None, "status": IMPLEMENTED,
-             "applies_to": "every cancer"}]
+            {"rule": f"an alert when {PROGRESSION}; a later response or stable disease clears it",
+             "source": None, "status": IMPLEMENTED, "applies_to": "every cancer"}]
 
 
 WORKBENCH = register(Workbench(

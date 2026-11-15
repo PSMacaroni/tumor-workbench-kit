@@ -33,6 +33,24 @@ def test_a_variant_first_seen_later_raises_an_alert():
     assert "ESR1 p.Y537S" in a.what and a.threshold is None and a.consequence == 3
     assert a.rule == "first seen after the first sequenced sample" and a.evidence == OBSERVED
     assert a.opens == ("sequencing", "e0001") and a.date == "2026-06-10"
+    assert a.key == "seq:ESR1:p.Y537S:new"
+
+
+def test_a_second_sample_on_the_first_date_raises_nothing():
+    f = add_version(new_file("P-0001", "Example", "breast", now=NOW), [
+        sample("tumor", "2026-01-10", [variant("PIK3CA", "p.H1047R", 0.31)]),
+        sample("plasma", "2026-01-10", [variant("ESR1", "p.Y537S", 0.05)])], "v", now=NOW)
+    assert sequencing.WORKBENCH.alerts(f) == []
+
+
+def test_an_undated_sample_does_not_move_first_or_last_seen():
+    f = add_version(two_samples(), [
+        sample("S3", None, [variant("PIK3CA", "p.H1047R", 0.2), variant("TP53", "p.R175H", 0.4)])],
+        "undated sample", now=NOW)
+    by = {v["gene"]: v for v in sequencing.variants(f)}
+    assert (by["PIK3CA"]["first_seen"], by["PIK3CA"]["last_seen"]) == ("2026-01-10", "2026-06-10")
+    assert (by["TP53"]["first_seen"], by["TP53"]["last_seen"]) == (None, None)
+    assert [a.key for a in sequencing.WORKBENCH.alerts(f)] == ["seq:ESR1:p.Y537S:new"]
 
 
 def test_variants_are_grouped_across_samples_in_date_order():

@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from tumorkit.model import LITERATURE, OBSERVED, Entry, add_version, new_file
 from tumorkit.workbench import labs
 
@@ -23,7 +25,7 @@ def test_the_egtm_rise_needs_25_percent_and_a_value_above_the_interval():
     a = labs.WORKBENCH.alerts(breast_file([28, 44]))[0]
     assert a.evidence == OBSERVED and a.threshold.kind == LITERATURE and "EGTM" in a.threshold.cite
     assert a.consequence == 2 and a.trust == "moderate" and "second specimen" in a.why_trust
-    assert a.opens == ("labs", "e0002")
+    assert a.opens == ("labs", "e0002") and a.key == "labs:CA 15-3:rise"
 
 
 def test_the_breast_rule_is_not_applied_to_another_cancer():
@@ -40,6 +42,28 @@ def test_series_flags_and_one_latest_finding_per_analyte():
     assert keys == ["labs:CA 15-3:latest", "labs:CA 15-3:rise"]
     latest = labs.WORKBENCH.findings(f)[0]
     assert latest.evidence == OBSERVED and latest.detail["value"] == 44
+    assert latest.detail["ref_source"] == "the lab report" and latest.detail["ref_cite"] == ""
+    assert "the lab report's own interval" in latest.text
+
+
+def test_an_interval_from_the_reference_table_names_its_source():
+    e = ca153(1, 44)
+    e = replace(e, details={**e.details, "ref_source": "reference table",
+                            "ref_cite": "Mayo Clinic Laboratories"})
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [e], "v", now=NOW)
+    [latest] = labs.WORKBENCH.findings(f)
+    assert latest.detail["ref_cite"] == "Mayo Clinic Laboratories"
+    assert "from the reference table (Mayo Clinic Laboratories)" in latest.text
+
+
+def test_an_undated_value_breaks_neither_the_series_nor_the_rise():
+    f = add_version(breast_file([28, 44]), [replace(ca153(3, 20), date=None)], "undated",
+                    now=NOW)
+    assert [p["date"] for p in labs.series(f)["CA 15-3"]] == ["2026-01-05", "2026-02-05", None]
+    [a] = labs.WORKBENCH.alerts(f)     # the rise still compares the two dated values
+    assert a.opens == ("labs", "e0002")
+    latest = labs.WORKBENCH.findings(f)[0]
+    assert latest.entry_ids == ("e0002",)
 
 
 def test_a_withdrawn_value_stops_counting():
