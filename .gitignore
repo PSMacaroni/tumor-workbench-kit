@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.egg-info/
+build/
+dist/
+.env
+# the demo app's patient files and attachments: never in the repo
+workspace/
+data/
+# scratch for the build session
+.superpowers/
