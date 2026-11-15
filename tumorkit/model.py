@@ -141,6 +141,8 @@ class Alert:
     why_trust: str = ""
     consequence: int = 2         # 3 changes the picture of the disease, 2 may change care, 1 a look
     opens: tuple = ("", "")      # (workbench key, entry id)
+    key: str = ""                # stable across versions, like Finding.key, so two reports can
+    #                              tell "still raised" from "cleared and raised again"
 
     def __post_init__(self):
         _evidence(self.evidence)
@@ -370,6 +372,19 @@ def add_version(file: PatientFile, entries=(), event: str = "", author: str = ""
     version = Version(len(file.versions) + 1, now or _now(), event, author,
                       tuple(e.id for e in new), withdraw, patch)
     return replace(file, entries=file.entries + tuple(new), versions=file.versions + (version,))
+
+
+def by_date(entries) -> list:
+    """Entries in date order, undated last, same-day ones in the order they were added."""
+    def order(e):
+        number = int(e.id[1:]) if re.fullmatch(r"e\d+", e.id) else 0
+        return (e.date is None, e.date or "", number, e.id)
+    return sorted(entries, key=order)
+
+
+def count(n: int, one: str, many: str) -> str:
+    """``n`` with the word for one or for many: "1 study", "3 studies"."""
+    return f"{n} {one if n == 1 else many}"
 
 
 def day_of(file: PatientFile, d: str | None) -> int | None:

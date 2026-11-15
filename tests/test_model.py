@@ -91,6 +91,21 @@ def test_labels_are_enforced():
     assert a.priority == pytest.approx(1.8)
 
 
+def test_by_date_orders_by_date_then_by_the_order_added():
+    from dataclasses import replace
+
+    from tumorkit.model import by_date, count
+    rows = [replace(lab("2026-01-05", 1), id="e10000"), replace(lab("2026-01-05", 2), id="e9999"),
+            replace(lab(None, 3), id="e0001"), replace(lab("2025-12-01", 4), id="e0002")]
+    assert [e.id for e in by_date(rows)] == ["e0002", "e9999", "e10000", "e0001"]
+    assert (count(1, "study", "studies"), count(3, "study", "studies")) == ("1 study", "3 studies")
+
+
+def test_an_alert_has_an_optional_stable_key():
+    assert Alert(what="w", evidence=OBSERVED, rule="r").key == ""
+    assert Alert(what="w", evidence=OBSERVED, rule="r", key="labs:CEA:rise").key == "labs:CEA:rise"
+
+
 def test_relative_files_show_days():
     f = new_file("T-1", "Relative", "Breast ", dates="relative", now=NOW)
     assert f.anchor == "2000-01-01" and f.cancer == "breast"
