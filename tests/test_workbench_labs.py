@@ -1,0 +1,55 @@
+from tumorkit.model import LITERATURE, OBSERVED, Entry, add_version, new_file
+from tumorkit.workbench import labs
+
+NOW = "2026-01-01T00:00:00+00:00"
+
+
+def ca153(month, v):   # one CA 15-3 value, interval below 30
+    return Entry(kind="lab", name="CA 15-3", date=f"2026-{month:02d}-05", workbench="labs",
+                 result=f"{v} U/mL",
+                 details={"analyte": "CA 15-3", "value": v, "unit": "U/mL", "low": None,
+                          "high": 30.0, "ref_source": "the lab report", "ref_cite": "",
+                          "known": True, "reported": f"{v} U/mL"})
+
+
+def breast_file(values, cancer="breast"):   # values a month apart, all in version 2
+    f = new_file("P-0001", "Example", cancer, now=NOW)
+    return add_version(f, [ca153(m, v) for m, v in enumerate(values, start=1)], "labs", now=NOW)
+
+
+def test_the_egtm_rise_needs_25_percent_and_a_value_above_the_interval():
+    assert [a.what for a in labs.WORKBENCH.alerts(breast_file([20, 24]))] == []  # +20 percent
+    assert [a.what for a in labs.WORKBENCH.alerts(breast_file([20, 26]))] == []  # +30, below 30
+    a = labs.WORKBENCH.alerts(breast_file([28, 44]))[0]
+    assert a.evidence == OBSERVED and a.threshold.kind == LITERATURE and "EGTM" in a.threshold.cite
+    assert a.consequence == 2 and a.trust == "moderate" and "second specimen" in a.why_trust
+    assert a.opens == ("labs", "e0002")
+
+
+def test_the_breast_rule_is_not_applied_to_another_cancer():
+    assert labs.WORKBENCH.alerts(breast_file([28, 44], cancer="colorectal")) == []
+    assert [f.key for f in labs.WORKBENCH.findings(breast_file([28, 44], "colorectal"))] == [
+        "labs:CA 15-3:latest"]
+
+
+def test_series_flags_and_one_latest_finding_per_analyte():
+    f = breast_file([20, 44])
+    points = labs.series(f)["CA 15-3"]
+    assert [p["flag"] for p in points] == ["in range", "high"]
+    keys = [x.key for x in labs.WORKBENCH.findings(f)]
+    assert keys == ["labs:CA 15-3:latest", "labs:CA 15-3:rise"]
+    latest = labs.WORKBENCH.findings(f)[0]
+    assert latest.evidence == OBSERVED and latest.detail["value"] == 44
+
+
+def test_a_withdrawn_value_stops_counting():
+    f = breast_file([28, 44])
+    g = add_version(f, withdraw=["e0002"], event="wrong specimen", now=NOW)
+    assert labs.WORKBENCH.alerts(g) == [] and len(labs.series(g)["CA 15-3"]) == 1
+
+
+def test_there_is_exactly_one_rule_and_the_workbench_is_registered():
+    assert len(labs.RULES) == 1 and labs.RULES[0].pct == 25.0
+    assert labs.WORKBENCH.page == "app.views.labs:render" and labs.WORKBENCH.status == "implemented"
+    cites = [m["source"].cite for m in labs.WORKBENCH.methods() if m["source"]]
+    assert len(cites) == 1 and "EGTM" in cites[0]
