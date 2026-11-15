@@ -1,0 +1,97 @@
+"""Patient files on disk: one JSON file per patient under a folder, attachments beside them.
+
+ponytail: one writer. A save rewrites the whole file and there is no lock, which is right for one
+person on one machine. Two writers need a lock file or SQLite.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+
+from tumorkit.model import PatientFile, new_file
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_ATTACHMENT = re.compile(
+    r"attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[0-9a-f]{16}(\.[a-z0-9]{1,8})?")
+_AUTO = re.compile(r"P-(\d+)")
+
+
+class Store:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, file_id: str) -> Path:
+        # a file id becomes a file name, so it is checked before it touches the disk
+        if not isinstance(file_id, str) or not _ID.fullmatch(file_id):
+            raise ValueError(
+                f"{file_id!r} is not a file id (letters, digits, dot, dash, underscore)")
+        return self.root / f"{file_id}.json"
+
+    def ids(self) -> list[str]:
+        """Every file in the folder, readable or not (see ``problems``)."""
+        return sorted(p.stem for p in self.root.glob("*.json"))
+
+    def load(self, file_id: str) -> PatientFile:
+        path = self._path(file_id)
+        if not path.exists():
+            raise KeyError(file_id)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as err:
+            raise ValueError(f"{path.name} is not valid JSON ({err})") from None
+        file = PatientFile.from_dict(data)
+        if file.id != file_id:
+            raise ValueError(f"id: the file says {file.id!r} but is saved as {path.name}")
+        return file
+
+    def save(self, file: PatientFile) -> None:
+        path = self._path(file.id)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(file.to_dict(), indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)  # the old file stays whole if the write is interrupted
+
+    def new(self, title: str, cancer: str, kind: str = "local", profile: dict | None = None,
+            dates: str = "calendar", anchor: str | None = None, author: str = "") -> PatientFile:
+        """A saved new file under the next free id, P-0001, P-0002, ..."""
+        taken = [int(m.group(1)) for m in map(_AUTO.fullmatch, self.ids()) if m]
+        file = new_file(f"P-{max(taken, default=0) + 1:04d}", title, cancer, kind=kind, dates=dates,
+                        anchor=anchor, profile=profile, author=author)
+        self.save(file)
+        return file
+
+    def attach(self, file_id: str, name: str, data: bytes) -> str:
+        """Keep ``data`` beside the file and return its path relative to the store. The stored
+        name is the content's hash plus the extension of ``name``, never ``name`` itself."""
+        self._path(file_id)
+        ext = re.sub(r"[^a-z0-9]", "", Path(name).suffix.lower())[:8]
+        digest = hashlib.sha256(data).hexdigest()[:16]
+        rel = f"attachments/{file_id}/{digest}" + (f".{ext}" if ext else "")
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return rel
+
+    def attachment(self, rel: str) -> bytes:
+        if not isinstance(rel, str) or not _ATTACHMENT.fullmatch(rel):
+            raise ValueError(f"{rel!r} is not an attachment path")
+        return (self.root / rel).read_bytes()
+
+    def delete(self, file_id: str) -> None:
+        self._path(file_id).unlink(missing_ok=True)
+        shutil.rmtree(self.root / "attachments" / file_id, ignore_errors=True)
+
+    def problems(self) -> dict[str, str]:
+        """File id to the reason it cannot be read, for every file that cannot."""
+        out = {}
+        for file_id in self.ids():
+            try:
+                self.load(file_id)
+            except (ValueError, KeyError) as err:
+                out[file_id] = str(err)
+        return out

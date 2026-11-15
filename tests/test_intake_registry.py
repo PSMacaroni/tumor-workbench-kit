@@ -1,0 +1,85 @@
+import codecs
+
+import pytest
+
+from tumorkit import intake
+from tumorkit.intake import (
+    MAX_BYTES,
+    Adapter,
+    Rejected,
+    Result,
+    check_size,
+    decode,
+    ingest,
+    parse_date,
+    refused,
+    resolve_when,
+)
+from tumorkit.intake.labs_reference import lab_entry
+from tumorkit.model import QUEUED, Entry, new_file
+from tumorkit.store import Store
+
+
+def test_ingest_adds_a_version_and_refuses_what_is_already_there(tmp_path):
+    s = Store(tmp_path)
+    f = s.new("First", "breast")
+    r = Result(entries=[lab_entry("CEA", 3.6, "ng/mL", date="2026-01-05", source="typed")],
+               profile={"stage": "II"})
+    g, dup = ingest(f, r, "one value")
+    assert len(g.active) == 1 and g.profile["stage"] == "II" and dup == []
+    h, dup = ingest(g, r, "again")
+    assert h == g and dup[0].reason == "already in the file"
+
+
+def test_ingest_stores_blobs(tmp_path):
+    s = Store(tmp_path)
+    f = s.new("First", "breast")
+    e = Entry(kind="document", name="scan", status=QUEUED, details={"attachment": "blob:0"})
+    g, _ = ingest(f, Result(entries=[e], blobs={"blob:0": b"%PDF-1.7 abc"}), "scan", store=s)
+    rel = g.active[0].details["attachment"]
+    assert rel.endswith(".pdf") and s.attachment(rel) == b"%PDF-1.7 abc"
+    h, _ = ingest(f, Result(entries=[e], blobs={"blob:0": b"abc"}), "scan")  # no store: not kept
+    assert h.active[0].details["attachment"] is None
+
+
+def test_resolve_when_follows_the_dates_rule():
+    cal = new_file("P-1", "c", "breast")
+    rel = new_file("T-1", "r", "breast", dates="relative")
+    anchored = new_file("P-2", "c", "breast", anchor="2026-01-01")
+    assert resolve_when(cal, date="2026-03-14") == "2026-03-14"
+    assert resolve_when(rel, month=4) == "2000-05-02"  # 4 * 30.4375 = 121.75, so 122 days
+    assert resolve_when(rel, day="120") == "2000-04-30"
+    assert resolve_when(anchored, day=10) == "2026-01-11"
+    assert resolve_when(cal) is None
+    assert resolve_when(None, date="2026-03-14T10:00:00Z") == "2026-03-14"
+    for file, kw in ((cal, {"day": 120}), (rel, {"date": "2026-03-14"}), (None, {"month": 2}),
+                     (cal, {"date": "14/03/2026"}), (rel, {"day": "soon"})):
+        with pytest.raises(ValueError):
+            resolve_when(file, **kw)
+
+
+def test_helpers_at_the_boundary():
+    assert parse_date(" 2026-03-14 ") == "2026-03-14" and parse_date("2026-02-30") is None
+    assert parse_date("March 2026") is None and parse_date("") is None
+    assert decode(codecs.BOM_UTF8 + b"a;b") == "a;b" and decode(b"caf\xe9") == "caf\xe9"
+    with pytest.raises(ValueError, match="empty"):
+        check_size(b"")
+    with pytest.raises(ValueError, match="too large"):
+        check_size(b"a" * (MAX_BYTES + 1))
+    r = refused("labs.csv", "no value column")
+    assert r.entries == [] and r.rejected == [Rejected("labs.csv", "no value column")]
+
+
+def test_register_and_detect(monkeypatch):
+    monkeypatch.setattr(intake, "ROUTES", ("fake",))
+    monkeypatch.setattr(intake, "ADAPTERS", {})
+    monkeypatch.setattr(intake, "load_all", lambda: intake.ADAPTERS)
+
+    def boom(name, head):
+        raise RuntimeError("accepts must never break detect")
+
+    a = intake.register(Adapter("fake", "Fake", lambda name, head: name.endswith(".fake"),
+                                lambda d, **k: Result()))
+    assert intake.detect("x.fake", b"abc") == ["fake"] and intake.detect("x.csv", b"abc") == []
+    monkeypatch.setattr(intake, "ADAPTERS", {"fake": Adapter("fake", "Fake", boom, a.read)})
+    assert intake.detect("x.fake", b"abc") == []
