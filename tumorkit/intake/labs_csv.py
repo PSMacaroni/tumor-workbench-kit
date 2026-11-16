@@ -83,6 +83,9 @@ def _header(text: str) -> tuple[str, str]:
     return "".join(lines[start:]), sep
 
 
+number, header = _number, _header  # public: the other CSV routes read cells the same way
+
+
 def read(data, *, filename="", file=None) -> Result:
     """The rows of a lab CSV as lab entries; refused rows say their row (the header is row 1)."""
     try:

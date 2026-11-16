@@ -413,6 +413,9 @@ def _whole_signed(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+finite, whole = _finite, _whole  # public: routes and workbenches check numbers with these
+
+
 def _list(d: dict, key: str, need) -> list:
     """``d[key]`` when it is a list (or tuple) of at most ``LIST_CAPS[key]`` items, ``[]`` when
     absent; refused when anything else."""
