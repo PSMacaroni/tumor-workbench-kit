@@ -16,6 +16,7 @@ from tumorkit.model import (
     PatientFile,
     add_version,
     by_date,
+    day_of,
 )
 from tumorkit.store import Store
 
@@ -23,6 +24,12 @@ from tumorkit.store import Store
 @pytest.fixture(scope="module")
 def sixty():
     return sc.build(60)
+
+
+@pytest.fixture(scope="module")
+def seeds():
+    """300 patients over five seeds, for the checks that rounding or a rare draw could break."""
+    return [f for seed in range(5) for f in sc.build(60, seed=seed)]
 
 
 def _dump(files):
@@ -59,7 +66,8 @@ def test_every_file_loads_and_says_it_is_synthetic(sixty):
         assert PatientFile.from_dict(json.loads(json.dumps(f.to_dict()))) == f
         assert f.kind == "synthetic" and f.title.startswith("Synthetic patient")
         assert f.dates == "relative" and f.anchor == RELATIVE_ANCHOR
-        assert f.id.startswith("SYNC-") and f.profile["archetype"] in sc.ARCHETYPES
+        assert f.id.startswith("SYNC-") and f.profile["synthetic_course"] in sc.ARCHETYPES
+        assert "archetype" not in f.profile
         assert [v.created for v in f.versions] == sorted(v.created for v in f.versions)
         assert len(f.versions) >= 6
     assert sixty[0].id == "SYNC-BREAST-001" and sixty[0].title == "Synthetic patient breast 1"
@@ -131,10 +139,35 @@ def test_lesion_ids_are_stable_across_scans(sixty):
         assert all(x["role"] != "new" for x in scans[0].details["lesions"])
 
 
-def test_target_sums_stay_clear_of_the_recist_cut_offs(sixty):
+def test_lesion_states_and_the_limits_on_targets(seeds):
+    for f in seeds:
+        scans = _of(f, "imaging")
+        for s in scans:
+            for x in s.details["lesions"]:
+                assert x["state"] in sc.LESION_STATES
+                if x["role"] == "target":
+                    assert (x["mm"] is None) == (x["state"] == "not evaluable")
+        targets = [x for x in scans[0].details["lesions"] if x["role"] == "target"]
+        organs = Counter("lymph node" if x["node"] else x["site"] for x in targets)
+        assert 1 <= len(targets) <= 4 and max(organs.values()) <= 2, f.id  # nodes: one organ
+
+
+def test_every_line_has_a_whole_scan_at_most_21_days_before_it_starts(seeds):
+    for f in seeds:
+        scans = _of(f, "imaging")
+        for t in _of(f, "treatment"):
+            start = day_of(f, t.date)
+            assert any(0 <= start - day_of(f, s.date) <= 21 and all(
+                x["mm"] is not None for x in s.details["lesions"] if x["role"] == "target")
+                for s in scans), (f.id, t.name)
+    assert any(t.details.get("stopped_for") == "toxicity" for f in seeds
+               for t in _of(f, "treatment"))  # the switch the rule guards is in the sample
+
+
+def test_target_sums_stay_clear_of_the_recist_cut_offs(seeds):
     """A growth scan is at least 20% and 5 mm over the smallest sum since baseline or the last
-    growth; any other scan is not; a stable patient never falls 30%."""
-    for f in sixty:
+    growth (whole mm, as recorded); any other scan is not; a stable patient never falls 30%."""
+    for f in seeds:
         low = base = None
         for s in _of(f, "imaging"):
             mm = [x["mm"] for x in s.details["lesions"] if x["role"] == "target"]
@@ -146,7 +179,7 @@ def test_target_sums_stay_clear_of_the_recist_cut_offs(sixty):
                 continue
             grew = total >= 1.2 * low and total >= low + 5
             assert grew == (s.details["read"]["status"] == "progression"), f.id
-            if f.profile["archetype"] == "stable for long":
+            if f.profile[sc.COURSE] == "stable for long":
                 assert total > 0.7 * base
             low = total if grew else min(low, total)
 
@@ -176,9 +209,9 @@ def test_the_marker_rises_before_the_scan_that_shows_growth(sixty):
 
 
 def test_the_archetypes_read_as_their_names(sixty):
-    assert set(Counter(f.profile["archetype"] for f in sixty)) == set(sc.ARCHETYPES)
+    assert set(Counter(f.profile[sc.COURSE] for f in sixty)) == set(sc.ARCHETYPES)
     for f in sixty:
-        a, progressed = f.profile["archetype"], len(_events(f, "progression"))
+        a, progressed = f.profile[sc.COURSE], len(_events(f, "progression"))
         if a in ("stable for long", "responds and stays"):
             assert progressed == 0 and _events(f, "last contact")
         elif a == "progresses early":
@@ -215,7 +248,8 @@ def test_each_cancer_occurs_when_asked_for(sixty):
     lambda: sc.patient("melanoma", 1), lambda: sc.patient("breast", 0),
     lambda: sc.patient("breast", True), lambda: sc.build(-1), lambda: sc.build(2.5),
     lambda: sc.build(3, cancers="breast"), lambda: sc.build(3, cancers=[]),
-    lambda: sc.build(3, cancers=[None])])
+    lambda: sc.build(3, cancers=[None]),
+    lambda: sc.build(3, cancers={"breast", "lung"})])
 def test_bad_arguments_are_refused_with_a_reason(call):
     with pytest.raises(ValueError):
         call()

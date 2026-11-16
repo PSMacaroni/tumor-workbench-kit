@@ -10,10 +10,12 @@ progression, and death or last contact. The numbers are drawn at random from ran
 so that one record reads one way (the marker rises before the scan that shows growth, a new line
 starts after the last one stopped, death comes after the last scan). It is not a model of
 disease and not a source of statistics. Per-cancer word lists are data in
-``tumorkit/examples/cohort/<cancer>.json``. The same seed always gives the same files.
+``tumorkit/examples/cohort/<cancer>.json``. The same seed gives the same files on the same Python
+version.
 
 Every file says it is synthetic: ``kind`` is "synthetic", the title starts "Synthetic patient",
-the dates are relative, and the profile's ``archetype`` names the course that was played.
+the dates are relative, and the profile's ``synthetic_course`` names the archetype the generator
+played (its label, not a clinical field).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import date, timedelta
 from functools import cache
+from itertools import pairwise
 from pathlib import Path
 
 from tumorkit.intake.imaging_report import SITE_WORDS, imaging_read
@@ -36,6 +39,9 @@ DATA = Path(__file__).resolve().parent / "examples" / "cohort"
 CANCERS = tuple(sorted(p.stem for p in DATA.glob("*.json")))
 ARCHETYPES = ("responds then progresses", "stable for long", "progresses early",
               "responds and stays")
+COURSE = "synthetic_course"  # the profile key that names the archetype played
+LESION_STATES = ("measured", "too small", "absent", "not evaluable", "present",
+                 "unequivocal progression")  # the words every part of the kit uses
 AUTHOR = SOURCE = "synthetic cohort"
 SCAN = "CT chest, abdomen and pelvis"
 # ponytail: ranges for drawing made-up values only, not reference intervals (lab_entry adds those)
@@ -54,8 +60,8 @@ def _cancers(cancers) -> tuple:
     """The cancers asked for, lower case, each once, in the order given; ValueError otherwise."""
     if cancers is None:
         return CANCERS
-    if isinstance(cancers, str) or not isinstance(cancers, (list, tuple, set)):
-        raise ValueError("cancers: a list of names, or None for all")
+    if not isinstance(cancers, (list, tuple)):  # a set has no fixed order, so no fixed ids
+        raise ValueError("cancers: a list or tuple of names, or None for all")
     out = []
     for c in cancers:
         name = c.strip().lower() if isinstance(c, str) else c
@@ -81,7 +87,8 @@ def _script(rng: random.Random, archetype: str, base: float) -> tuple[list, str]
     """The course: lines as (scans, why it stopped or None, treated), each scan (burden as a
     fraction of the baseline target sum, progression, new lesion); and the outcome. The ranges
     keep each archetype clear of the RECIST 1.1 cut-offs (a 30% fall, a 20% and 5 mm rise over
-    the smallest sum), so one record reads one way."""
+    the smallest sum), with room for rounding each lesion to whole mm, so one record reads one
+    way."""
     low = [1.0]  # the smallest burden since baseline or the last progression
 
     def level(x):
@@ -89,7 +96,7 @@ def _script(rng: random.Random, archetype: str, base: float) -> tuple[list, str]
         return (x, False, False)
 
     def grows(new):
-        x = max(low[0] * rng.uniform(1.3, 1.5), low[0] + 8 / base)
+        x = max(low[0] * rng.uniform(1.4, 1.5), low[0] + 10 / base)
         low[0] = x
         return (x, True, new)
 
@@ -125,9 +132,15 @@ def _script(rng: random.Random, archetype: str, base: float) -> tuple[list, str]
 
 
 def _lesions(rng: random.Random, sites: list) -> tuple[list, list]:
-    """Baseline targets (at most two per organ) with their size in mm, and non-targets."""
+    """Baseline targets with their size in mm, at most two per organ (the lymph nodes together
+    count as one organ, as in RECIST 1.1), and non-targets."""
     measurable = [s for s in sites if s["measurable"]]
-    picks = rng.sample(measurable * 2, rng.randint(1, min(4, 2 * len(measurable))))
+    k, picks, per = rng.randint(1, 4), [], {}
+    for s in rng.sample(measurable * 2, 2 * len(measurable)):  # every site twice, shuffled
+        organ = "lymph node" if s["node"] else s["site"]
+        if len(picks) < k and per.get(organ, 0) < 2:
+            picks.append(s)
+            per[organ] = per.get(organ, 0) + 1
     targets = [{"id": f"L{i}", "site": s["site"], "node": s["node"],
                 "base": rng.randint(15, 28) if s["node"] else rng.randint(12, 45)}
                for i, s in enumerate(picks, 1)]
@@ -196,7 +209,7 @@ def patient(cancer: str, index: int, seed: int = 0) -> PatientFile:
     marker_base = (known[1] if known and known[1] else marker["high"]) * rng.uniform(2, 12)
     lines, outcome = _script(rng, archetype, sum(t["base"] for t in targets))
     profile = {"sex": rng.choice(data["sex"]), "diagnosis": rng.choice(data["diagnosis"]),
-               "stage": data["stage"], "archetype": archetype}
+               "stage": data["stage"], COURSE: archetype}
 
     # when each scan, treatment start and stop happens
     base_day = rng.randint(3, 14)
@@ -214,16 +227,24 @@ def patient(cancer: str, index: int, seed: int = 0) -> PatientFile:
             scans.append({"day": day, "f": f, "pd": pd, "new": new, "line": n if treated else None})
         if stop is None:
             break
-        end = day if stop in ("progression", "completed") else day + rng.randint(3, 10)
+        # every next line starts at most 21 days after a scan, its baseline for response
+        if stop == "toxicity":
+            gap = rng.randint(3, 7)
+            end, start = day + gap, day + rng.randint(gap + 3, 21)
+        else:
+            end = day
+            start = day if stop == "completed" else day + rng.randint(7, 21)
         stops.append((end, treatments[-1], stop))
-        start = end + (0 if stop == "completed" else rng.randint(7, 21) if stop == "progression"
-                       else rng.randint(14, 28))
     last_scan = scans[-1]["day"]
     end_day = last_scan + (rng.randint(30, 120) if outcome == "death" else rng.randint(14, 60))
-    quiet = [s for s in scans[1:-1] if not s["pd"]]  # follow-up scans that may go missing
+    # kept whole and never dropped: the baseline before each line, and the scan before a growth
+    # (the smallest sum the growth is measured against)
+    kept = {max(s["day"] for s in scans if s["day"] <= t[0]) for t in treatments}
+    kept |= {a["day"] for a, b in pairwise(scans) if b["pd"]}
+    quiet = [s for s in scans[1:-1] if not s["pd"] and s["day"] not in kept]
     dropped = rng.choice(quiet)["day"] if missing_scan and quiet else None
-    measured = [s for s in scans[1:] if not s["pd"] and s["day"] != dropped]
-    blank = rng.choice(measured) if unmeasured and measured else None  # a target not measured
+    measured = [s for s in scans[1:] if not s["pd"] and s["day"] not in kept | {dropped}]
+    blank = rng.choice(measured) if unmeasured and measured else None  # a target not evaluable
 
     items = defaultdict(list)  # day -> entries, or ("stop", name, start date, reason)
     items[0].append(_event(0, f"Diagnosis: {profile['diagnosis'][0].lower()}"
@@ -285,7 +306,7 @@ def patient(cancer: str, index: int, seed: int = 0) -> PatientFile:
                     "mm": max(0, round(t["base"] * s["f"])), "state": "measured"}
                    for t in targets]
         if s is blank:
-            lesions[0].update(mm=None, state="not measured")
+            lesions[0].update(mm=None, state="not evaluable")
         lesions += [{"id": o["id"], "site": o["site"], "role": "non-target", "node": o["node"],
                      "mm": None, "state": "present"} for o in others]
         lesions += [dict(x) for x in found]
@@ -379,7 +400,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         written = write(Store(args.folder), args.n, cancers=cancers, seed=args.seed)
     except OSError as err:
-        parser.error(f"cannot write to {args.folder[:40]!r}: {err.strerror}")
+        parser.error(f"cannot write to {args.folder[:40]!r}: {err.strerror or str(err)[:40]}")
     print(f"wrote {count(len(written), 'synthetic patient', 'synthetic patients')} to "
           f"{args.folder}; kept {args.n - len(written)} already there")
 

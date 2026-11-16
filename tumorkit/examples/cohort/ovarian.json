@@ -5,7 +5,7 @@
   "sex": ["female"],
   "stage": "IV",
   "marker": {"analyte": "CA-125", "unit": "U/mL", "high": 35.0},
-  "regimens": [["Carboplatin", "Paclitaxel"], ["Olaparib"], ["Pegylated liposomal doxorubicin"],
+  "regimens": [["Carboplatin", "Paclitaxel"], ["Pegylated liposomal doxorubicin"],
                ["Gemcitabine", "Carboplatin"], ["Bevacizumab", "Paclitaxel"]],
   "variants": [
     {"gene": "TP53", "change": "p.R175H", "consequence": "missense_variant"},

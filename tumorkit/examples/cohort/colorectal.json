@@ -7,7 +7,7 @@
   "marker": {"analyte": "CEA", "unit": "ng/mL", "high": 3.0},
   "regimens": [["Fluorouracil", "Leucovorin", "Oxaliplatin"],
                ["Fluorouracil", "Leucovorin", "Irinotecan"], ["Capecitabine", "Oxaliplatin"],
-               ["Regorafenib"], ["Cetuximab", "Irinotecan"]],
+               ["Regorafenib"]],
   "variants": [
     {"gene": "KRAS", "change": "p.G12D", "consequence": "missense_variant"},
     {"gene": "KRAS", "change": "p.G13D", "consequence": "missense_variant"},

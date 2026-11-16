@@ -5,8 +5,8 @@
   "sex": ["female"],
   "stage": "IV",
   "marker": {"analyte": "CA 15-3", "unit": "U/mL", "high": 30.0},
-  "regimens": [["Letrozole", "Palbociclib"], ["Fulvestrant"], ["Capecitabine"], ["Paclitaxel"],
-               ["Eribulin"], ["Anastrozole", "Ribociclib"]],
+  "regimens": [["Capecitabine"], ["Paclitaxel"], ["Eribulin"], ["Docetaxel"],
+               ["Gemcitabine", "Carboplatin"], ["Vinorelbine"]],
   "variants": [
     {"gene": "PIK3CA", "change": "p.H1047R", "consequence": "missense_variant"},
     {"gene": "PIK3CA", "change": "p.E545K", "consequence": "missense_variant"},

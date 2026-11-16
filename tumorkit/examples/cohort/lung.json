@@ -5,8 +5,8 @@
   "sex": ["female", "male"],
   "stage": "IV",
   "marker": {"analyte": "CEA", "unit": "ng/mL", "high": 3.0},
-  "regimens": [["Carboplatin", "Pemetrexed"], ["Osimertinib"], ["Docetaxel"], ["Pembrolizumab"],
-               ["Carboplatin", "Paclitaxel"]],
+  "regimens": [["Carboplatin", "Paclitaxel"], ["Docetaxel"], ["Cisplatin", "Gemcitabine"],
+               ["Cisplatin", "Vinorelbine"]],
   "variants": [
     {"gene": "EGFR", "change": "p.L858R", "consequence": "missense_variant"},
     {"gene": "EGFR", "change": "p.T790M", "consequence": "missense_variant"},

@@ -17,8 +17,10 @@ sequencing, progression and death or last contact, some of them with layers miss
 from ranges chosen for one purpose only: that each record reads one way and its parts agree with
 each other. No range comes from data about patients. Drug, gene and variant names are real words
 used as labels, picked from each list at random: nothing in a file or a list states a frequency,
-an indication, a treatment sequence or an outcome. A survival curve drawn on these files describes
-the generator, not a disease.
+an indication, a treatment sequence or an outcome. Drug names have no pairing to the file's
+variants or histology, and the lists hold no drug restricted to a biomarker or a histology, so a
+regimen never sits beside a variant or a diagnosis that would rule it out. A survival curve drawn
+on these files describes the generator, not a disease.
 
 ## How a file says it is synthetic
 
@@ -28,8 +30,9 @@ the generator, not a disease.
   (`model.RELATIVE_ANCHOR`), and the app shows them as "day 120".
 - Every entry's `source` is `synthetic cohort`, every version's author too, and each event's note
   starts with "Synthetic".
-- The profile's `archetype` names the course the generator played, so a test or a view can check
-  what the file should show.
+- The profile's `synthetic_course` (`synthetic_cohort.COURSE`) names the archetype the generator
+  played, so a test can check what the file should show. It is the generator's label, not a
+  clinical or outcome field, and its name says so.
 - Each word list starts with a field `synthetic` that says it is made up for demonstrations and is
   not a statistic about real patients (`tests/test_synthetic.py` checks every file under
   `tumorkit/examples/`).
@@ -54,8 +57,9 @@ python -m tumorkit.synthetic_cohort --help
 takes the cancers in turn, so `build(6, cancers=["lung", "prostate"])` gives lung 1, prostate 1,
 lung 2 and so on. `write` and the command line keep a file already in the folder under the same
 id (with whatever was imported or withdrawn in it); `write(..., overwrite=True)` writes it again.
-The same seed gives byte-identical JSON; another seed gives other patients. 200 patients take well
-under a second.
+On the same Python version, the same seed gives byte-identical JSON (the `random` module promises
+no more across versions); another seed gives other patients. 200 patients take a few seconds at
+most. `cancers` is a list or a tuple: a set has no fixed order, so it would not give fixed ids.
 
 ## A course
 
@@ -78,25 +82,32 @@ The course follows one of four archetypes (`ARCHETYPES`), chosen by the seed:
 What agrees with what:
 
 - A scan that shows growth has an event of type `progression` on the same day, and its target sum
-  is drawn 30 to 50% (and at least 8 mm) over the smallest sum since baseline or the last
-  progression; a stable stretch stays clear of the RECIST 1.1 cut-offs (a 30% fall, a 20% and
-  5 mm rise), so the response engine reads it one way. A test checks the recorded sums, after
-  rounding to whole millimetres, against the 20% and 5 mm rise. The report text, at most two sentences,
-  states the same read, and `details.read` is what `imaging_report.imaging_read` makes of it.
+  is drawn 40 to 50% (and at least 10 mm) over the smallest sum since baseline or the last
+  progression, a margin that survives rounding each lesion to whole millimetres; a stable stretch
+  stays clear of the RECIST 1.1 cut-offs (a 30% fall, a 20% and 5 mm rise), so the response
+  engine reads it one way. A test checks the recorded sums against the 20% and 5 mm rise over
+  five seeds. The scan just before a growth is never dropped or left unmeasured, since the
+  growth is measured against it. The report text, at most two sentences, states the same read,
+  and `details.read` is what `imaging_report.imaging_read` makes of it.
 - The cancer's marker follows the target sum, and a month before a scan that shows growth it is
   already higher than the value before.
 - A new line starts after the previous one stopped (for progression or toxicity); its `line`
-  counts from 1. Nothing is recorded after a death, and the death comes after the last scan.
+  counts from 1. Every line starts at most 21 days after a scan with every target measured (its
+  baseline for the response engine), and that scan is never dropped or left unmeasured. Nothing
+  is recorded after a death, and the death comes after the last scan.
 - A lesion keeps its id from scan to scan (`L1`, `L2`, ...); a new lesion gets the next id, role
-  `new`, and stays in the later scans. At most two targets per organ; nodes are measured by their
-  short axis.
+  `new`, and stays in the later scans. At most four targets and two per organ, the lymph nodes
+  together counting as one organ, as in RECIST 1.1; nodes are measured by their short axis.
+- A lesion's `state` is one of the kit's words (`synthetic_cohort.LESION_STATES`): "measured" for a
+  target, "not evaluable" for a target with no measurement at a scan, "present" for a non-target
+  or a new lesion.
 - Every lab entry is built by `labs_reference.lab_entry`, so it has its unit and an interval: the
   reference table's when it has the analyte, otherwise the made-up lab report's own interval from
   the word list (for PSA and CA-125 today).
 
 Layers left out on purpose, because real records are incomplete and every workbench must cope:
 no sequencing (about one patient in four), a single marker value, a missing follow-up scan, a
-target lesion not measured at one scan, and a record that does not state the line of therapy
+target lesion not evaluable at one scan, and a record that does not state the line of therapy
 (about one in five). About half of the patients who progress have a plasma sample at the first
 progression with one more variant.
 
