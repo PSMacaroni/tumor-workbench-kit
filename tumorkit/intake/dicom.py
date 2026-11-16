@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import io
 import math
-import warnings
 from collections.abc import Sequence
 
 from tumorkit.intake import (
@@ -62,29 +61,31 @@ def read(data, *, filename="", file=None, day=None, month=None) -> Result:
         return refused(WHAT, "reading DICOM headers needs the pydicom package "
                              "(pip install pydicom)")
     try:
-        with warnings.catch_warnings():  # a bad value is dropped or noted here, not warned
-            warnings.simplefilter("ignore")
-            ds = pydicom.dcmread(io.BytesIO(data), stop_before_pixels=True,
-                                 specific_tags=list(TAGS))
-            header = {k: _plain(ds.get(k)) for k in TAGS}
+        ds = pydicom.dcmread(io.BytesIO(data), stop_before_pixels=True, specific_tags=list(TAGS))
+        header = {k: _plain(ds.get(k)) for k in TAGS}
     except Exception as err:  # pydicom raises many kinds on a broken or foreign file
         return refused(WHAT, f"not a readable DICOM file ({type(err).__name__})")
     header = {k: v for k, v in header.items() if v not in (None, "")}
     if not header:  # pydicom stops quietly at the end of a truncated file
         return refused(WHAT, "none of the listed header fields could be read (a truncated "
                              "file, or not an image)")
-    notes, study = [], str(header.get("StudyDate", ""))
+    relative = file is not None and file.dates == "relative"
+    notes, study = [], str(header.pop("StudyDate", ""))
     iso = parse_date(f"{study[:4]}-{study[4:6]}-{study[6:]}") if len(study) == 8 else None
     try:
         if day not in (None, "") or month not in (None, ""):
             when = resolve_when(file, day=day, month=month)
-            header.pop("StudyDate", None)  # the offset stands in for the calendar date
+        elif relative:
+            raise ValueError("this file counts days from a start point: give a day or a month "
+                             "for the study")
         else:
             if study and iso is None:
-                notes.append(f"the StudyDate {study!r} is not a date, so the entry has no date")
+                notes.append("the study date could not be read, so the entry has no date")
             when = resolve_when(file, date=iso)
     except ValueError as err:
         return refused(WHAT, str(err))
+    if iso and not relative:  # a relative file never keeps a calendar date
+        header["StudyDate"] = iso
     modality = header.get("Modality")
     description = header.get("StudyDescription") or header.get("SeriesDescription")
     size = ""

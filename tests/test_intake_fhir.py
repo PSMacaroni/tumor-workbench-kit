@@ -120,15 +120,18 @@ def test_wrong_typed_and_out_of_range_fields_never_raise():
          "valueQuantity": {"value": 3.0}, "referenceRange": [{"high": {"value": float("nan")},
                                                               "low": {"value": 10 ** 400}}]},
         {"resourceType": "Observation", "code": {"text": "Synthetic marker"},
-         "valueQuantity": {"value": 7.77}}]
+         "valueQuantity": {"value": 7.77}},
+        {"resourceType": "x" * 50}, {"resourceType": "Bad <type>"}]
     text = json.dumps({"resourceType": "Bundle", "entry": [{"resource": r} for r in resources]})
     r = fhir.read(text.replace("7.77", "1e400").encode())  # 1e400 parses as infinity
     assert [x.what for x in r.rejected] == ["DiagnosticReport 2", "Observation 4",
-                                            "Observation 6"]
+                                            "Observation 6", "resource 7", "resource 8"]
     report, condition, lab = r.entries
     assert report.details["text"] == "Synthetic." and condition.name == "Condition"
     assert (lab.details["value"], lab.details["low"], lab.details["high"]) == (3.0, None, None)
     assert r.profile == {}
+    assert r.notes == ["Observation 5: the record's own reference range for Synthetic marker "
+                       "could not be read (a bound is not a finite number)"]
 
 
 def test_a_report_yields_the_facts_a_document_would():

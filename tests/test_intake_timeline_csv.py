@@ -1,3 +1,6 @@
+import codecs
+import time
+
 from tumorkit.intake import ingest, timeline_csv
 from tumorkit.model import new_file
 from tumorkit.store import Store
@@ -49,6 +52,7 @@ def test_comments_end_offsets_unknown_columns_and_no_rows():
     example = timeline_csv.ADAPTER.example
     assert example.startswith(b"# Synthetic example, written by hand")
     assert timeline_csv.ADAPTER.accepts("timeline.csv", example)
+    assert timeline_csv.ADAPTER.accepts("timeline.csv", codecs.BOM_UTF8 + example)
     rel = new_file("T-1", "r", "breast", dates="relative")
     data = b"# synthetic\nday,kind,name,end day\n10,treatment,Synthetic regimen,40\n"
     e = timeline_csv.read(data, file=rel).entries[0]
@@ -56,3 +60,11 @@ def test_comments_end_offsets_unknown_columns_and_no_rows():
     r = timeline_csv.read(b"start date,kind,name,end-date\n2026-01-01,event,Synthetic,x\n")
     assert len(r.entries) == 1 and "start date" in r.notes[0] and "end-date" in r.notes[0]
     assert "no rows" in timeline_csv.read(b"date,kind,name\n\n").rejected[0].reason
+
+
+def test_many_comment_lines_are_skipped_quickly():
+    data = b"#\n" * 200_000 + b"date,kind,name\n2026-01-01,event,Synthetic event\n"
+    started = time.perf_counter()
+    r = timeline_csv.read(data)
+    assert time.perf_counter() - started < 0.5
+    assert [e.name for e in r.entries] == ["Synthetic event"] and r.rejected == []

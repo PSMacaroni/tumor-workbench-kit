@@ -63,5 +63,6 @@ def test_bytes_and_an_unknown_form():
 def test_a_comma_before_three_digits_is_ambiguous():
     r = form.read({"analyte": "Synthetic marker", "value": "1,234"}, form="lab value")
     assert r.entries == [] and "ambiguous" in r.rejected[0].reason
-    r = form.read({"analyte": "Synthetic marker", "value": "3,6"}, form="lab value")
-    assert r.entries[0].details["value"] == 3.6
+    for typed, value in (("3,6", 3.6), ("0,125", 0.125)):
+        r = form.read({"analyte": "Synthetic marker", "value": typed}, form="lab value")
+        assert r.entries[0].details["value"] == value

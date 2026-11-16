@@ -30,6 +30,7 @@ from tumorkit.model import Entry
 NOT_READ = "resource type not read yet"
 MEDICATIONS = ("MedicationStatement", "MedicationRequest", "MedicationAdministration")
 _PARTIAL = re.compile(r"\d{4}(-\d{2})?")
+_NAME = re.compile(r"[A-Za-z]{1,40}")  # a resource type short enough to name in a refusal
 _EXAMPLE_RESOURCES = [
     {"resourceType": "Patient", "gender": "female", "birthDate": "1970"},
     {"resourceType": "Condition", "code": {"text": "Synthetic diagnosis"},
@@ -107,10 +108,14 @@ def _read(kind: str, res: dict, file, what: str, out: Result) -> Entry | None:
         if value is None:
             raise ValueError("no numeric value (valueQuantity)")
         unit = _text(_at(res, "valueQuantity", "unit")) or _text(_at(res, "valueQuantity", "code"))
-        return lab_entry(_concept(res.get("code")), value, unit, source=source,
-                         low=_number(_at(res, "referenceRange", 0, "low", "value")),
-                         high=_number(_at(res, "referenceRange", 0, "high", "value")),
-                         date=when(res.get("effectiveDateTime")))
+        raw = [_at(res, "referenceRange", 0, b, "value") for b in ("low", "high")]
+        low, high = (_number(r) for r in raw)
+        entry = lab_entry(_concept(res.get("code")), value, unit, low=low, high=high,
+                          date=when(res.get("effectiveDateTime")), source=source)
+        if any(r is not None and _number(r) is None for r in raw):
+            out.notes.append(f"{what}: the record's own reference range for {entry.name} could "
+                             "not be read (a bound is not a finite number)")
+        return entry
     if kind == "DiagnosticReport":
         parts, forms = [_text(res.get("conclusion"))], res.get("presentedForm")
         for form in forms if isinstance(forms, list) else []:
@@ -174,7 +179,7 @@ def read(data, *, filename="", file=None) -> Result:
     out = Result()
     for i, res in enumerate(items, start=1):
         kind = _text(_at(res, "resourceType"))
-        what = f"{kind or 'entry'} {i}"
+        what = f"{kind} {i}" if _NAME.fullmatch(kind) else f"resource {i}"  # never echo junk
         if not kind:
             out.rejected.append(Rejected(what, "no resource"))
             continue

@@ -27,7 +27,7 @@ from tumorkit.intake.timeline_csv import treatment_entry
 from tumorkit.model import Entry
 
 TYPES = ("text", "number", "date", "choice", "long text")
-_THOUSANDS = re.compile(r"[-+]?\d+,\d{3}")
+_THOUSANDS = re.compile(r"[-+]?\d*[1-9]\d*,\d{3}")  # "1,234" is ambiguous; "0,125" is not
 
 
 @dataclass(frozen=True)

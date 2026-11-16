@@ -2,6 +2,7 @@ import dataclasses
 import io
 import json
 import sys
+import warnings
 
 import pytest
 
@@ -10,7 +11,7 @@ from tumorkit.model import new_file
 from tumorkit.store import Store
 
 
-def dicom_bytes() -> bytes:
+def dicom_bytes(study_date: str = "20260214") -> bytes:
     """A small synthetic DICOM file whose header holds a made-up name, id and birth date."""
     pydicom = pytest.importorskip("pydicom")
     ds = pydicom.Dataset()
@@ -18,7 +19,9 @@ def dicom_bytes() -> bytes:
     ds.PatientID = "MRN-778812"
     ds.PatientBirthDate = "19610723"
     ds.Modality = "MR"
-    ds.StudyDate = "20260214"
+    with warnings.catch_warnings():  # a bad date is the point of some tests
+        warnings.simplefilter("ignore")
+        ds.StudyDate = study_date
     ds.StudyDescription = "MRI liver"
     ds.Rows = 4
     ds.Columns = 4
@@ -60,14 +63,31 @@ def test_a_relative_file_needs_a_day_or_a_month():
 
 
 def test_a_bad_study_date_gives_an_undated_entry_and_a_note():
-    r = dicom.read(dicom_bytes().replace(b"20260214", b"20261399"))  # same length, not a date
-    assert r.entries[0].date is None and "StudyDate" in r.notes[0]
+    for bad in ("20261399", "2026-02-14"):
+        r = dicom.read(dicom_bytes(bad))
+        e = r.entries[0]
+        assert e.date is None and r.notes == [
+            "the study date could not be read, so the entry has no date"]
+        assert "StudyDate" not in e.details["header"]
+
+
+def test_a_relative_file_never_keeps_the_study_date():
+    rel = new_file("T-1", "r", "colorectal", dates="relative")
+    for study_date in ("20261399", "2026-02-14", "20260214"):
+        data = dicom_bytes(study_date)
+        refused = dicom.read(data, file=rel)
+        e = dicom.read(data, file=rel, month=2).entries[0]
+        assert refused.entries == [] and "day or a month" in refused.rejected[0].reason
+        assert e.date == "2000-03-02" and "StudyDate" not in e.details["header"]
 
 
 def test_a_truncated_or_foreign_file_is_refused():
     data = dicom_bytes()
-    for broken in (data[:200], data[:300], b"\x00" * 128 + b"DICM" + b"\xff" * 40):
-        r = dicom.read(broken, filename="okonkwo.dcm")
+    junk = b"\x00" * 128 + b"DICM" + b"\xff" * 40
+    with pytest.warns(UserWarning, match="End of file"):  # pydicom's own warning, let through
+        results = [dicom.read(junk, filename="okonkwo.dcm")]
+    results += [dicom.read(broken, filename="okonkwo.dcm") for broken in (data[:200], data[:300])]
+    for r in results:
         assert r.entries == [] and [x.what for x in r.rejected] == ["DICOM file"]
 
 

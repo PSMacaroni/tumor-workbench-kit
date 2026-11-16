@@ -8,6 +8,7 @@ semicolons or tabs, CRLF and blank lines.
 
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 import os
@@ -75,8 +76,9 @@ def read(data, *, filename="", file=None) -> Result:
     except ValueError as err:
         return refused(filename, str(err))
     lines = decode(data).split("\n")
-    while lines and lines[0].lstrip().startswith("#"):  # comment lines before the header
-        lines.pop(0)
+    start = next((i for i, line in enumerate(lines) if not line.lstrip().startswith("#")),
+                 len(lines))
+    lines = lines[start:]  # comment lines before the header
     first = lines[0] if lines else ""
     try:
         rows = list(csv.reader(io.StringIO("\n".join(lines)),
@@ -106,8 +108,8 @@ def read(data, *, filename="", file=None) -> Result:
 
 
 def _accepts(name: str, head: bytes) -> bool:
-    header = next((line for line in head.split(b"\n") if not line.lstrip().startswith(b"#")),
-                  b"")
+    lines = head.removeprefix(codecs.BOM_UTF8).split(b"\n")
+    header = next((line for line in lines if not line.lstrip().startswith(b"#")), b"")
     return name.lower().endswith((".csv", ".tsv", ".txt")) and b"kind" in header.lower()
 
 
