@@ -36,7 +36,7 @@ def _chart(file, data: dict) -> None:
                                                     color="#1f2937").encode(
             x=alt.X("end_day:Q" if relative else "end:T"), y=alt.Y("label:N", sort=order)))
     if data["marks"]:
-        marks = pd.DataFrame([{**m, "line": m["line"] or "Off treatment",
+        marks = pd.DataFrame([{**m, "line": m["on_line"] or "Off treatment",
                                "x": m["day"] if relative else m["date"]}
                               for m in data["marks"]])
         layers.append(alt.Chart(marks).mark_point(filled=True, size=90, color="#b45309").encode(
@@ -45,13 +45,16 @@ def _chart(file, data: dict) -> None:
                             scale=alt.Scale(domain=list(SHAPES), range=list(SHAPES.values()))),
             tooltip=["kind", "date", "label"]))
     st.altair_chart(alt.layer(*layers), width="stretch")
-    st.caption("A bar is a line of therapy, coloured by its drugs; a triangle at its end means it "
-               "is ongoing, drawn to the file's last dated entry. Marks: events with a type, "
-               "response time points and raised marker alerts.")
+    st.caption("A bar is a line of therapy, coloured by its drugs. A triangle at its end means no "
+               "stop date is recorded: the bar is drawn to the file's last dated entry, so the "
+               "true time on treatment may be shorter or longer. Marks: events with a type, "
+               "response time points and raised marker alerts. A response mark's course number "
+               "is the response workbench's own (a course breaks at progression or at a higher "
+               "stated line), so it can differ from the line numbers here.")
 
 
 def _day(file, d) -> str:
-    return ui.code(show_date(file, d)) if d and d != treatment.ONGOING else ui.esc(d or "")
+    return ui.code(show_date(file, d)) if d and d != treatment.NO_STOP else ui.esc(d or "")
 
 
 def render(file, store) -> None:
@@ -77,10 +80,13 @@ def render(file, store) -> None:
                "Start": _day(file, x["start"]), "End": _day(file, x["end"]),
                "Stopped for": ui.esc(", ".join(x["stopped_for"])),
                "Courses": " ".join(ui.code(c["id"]) for c in x["courses"]),
-               "Why": ui.esc("; ".join(x["reasons"]))} for x in lines])
+               "Drugs from": ui.esc(", ".join(x["drugs_from"])),
+               "Why": ui.esc("; ".join(x["reasons"])),
+               "Uncertainty": ui.esc(x["uncertainty_note"])} for x in lines])
     st.markdown("#### Time on treatment")
     ui.table([{"Line": ui.esc(r["label"]), "Days on treatment": "" if r["days_on_treatment"] is
-               None else f"{r['days_on_treatment']}" + (" (ongoing)" if r["ongoing"] else ""),
+               None else f"{r['days_on_treatment']}" + (" (no stop date recorded)" if r["ongoing"]
+                                                  else ""),
                "Days to next treatment": "open" if r["days_to_next"] is None else
                f"{r['days_to_next']} (to {ui.esc(r['next'])})",
                "Courses": " ".join(ui.code(i) for i in r["course_ids"]),

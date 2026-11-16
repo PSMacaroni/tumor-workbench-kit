@@ -4,17 +4,23 @@ on hand-written synthetic files."""
 from dataclasses import replace
 from datetime import date, timedelta
 
+import pytest
+
 from tumorkit import workbench
 from tumorkit.model import (
+    IMPLEMENTED,
     INFERENCE,
     LITERATURE,
     OBSERVED,
     PLACEHOLDER,
     Entry,
+    Finding,
     add_version,
     new_file,
 )
-from tumorkit.workbench import treatment
+from tumorkit.workbench import Workbench, treatment
+
+NO_STOP = "no stop date recorded"
 
 NOW = "2026-01-01T00:00:00+00:00"
 DAY0 = date(2025, 1, 1)
@@ -50,9 +56,11 @@ def test_a_course_from_each_entry():
              tx("Regimen X", 100, drugs=[" Letrozole ", "PALBOCICLIB", "letrozole"]))
     a, b = treatment.courses(f)
     assert a == {"id": "e0001", "name": "Carboplatin + Paclitaxel/ Pembrolizumab, ",
-                 "drugs": ["carboplatin", "paclitaxel", "pembrolizumab"], "start": day(0),
-                 "end": day(90), "intent": "palliative", "line": 1, "stopped_for": "progression"}
-    assert b["drugs"] == ["letrozole", "palbociclib"] and b["end"] == "ongoing"
+                 "drugs": ["carboplatin", "paclitaxel", "pembrolizumab"],
+                 "drugs_from": "recognised in the name", "start": day(0), "end": day(90),
+                 "intent": "palliative", "line": 1, "stopped_for": "progression"}
+    assert b["drugs"] == ["letrozole", "palbociclib"] and b["drugs_from"] == "stated"
+    assert b["end"] == NO_STOP
     assert b["line"] is None and b["stopped_for"] is None and b["intent"] == ""
 
 
@@ -63,7 +71,7 @@ def test_stated_lines_are_kept_as_they_are():
     assert [(x["number"], x["how"], x["evidence"]) for x in ls] == [
         (1, "stated in the record", OBSERVED), (2, "stated in the record", OBSERVED)]
     assert [c["id"] for c in ls[0]["courses"]] == ["e0001", "e0003"]
-    assert ls[0]["end"] == "ongoing" and ls[0]["note"] == ""
+    assert ls[0]["end"] == NO_STOP and ls[0]["note"] == ""
 
 
 def test_a_drug_added_inside_the_window_stays_in_the_line():
@@ -117,8 +125,15 @@ def test_the_nsclc_rule_is_applied_only_to_nsclc():
     gap = (tx("A", 0, 30), tx("A", 180))
     assert numbers(make(*gap, cancer="non-small cell lung cancer")) == [(1, ["a"])]
     assert numbers(make(*gap, cancer="breast")) == [(1, ["a"]), (2, ["a"])]
-    assert treatment.lines(make(*gap, cancer="nsclc"))[0]["how"] == \
-        "reconstructed by Meng 2021, NSCLC"
+    x = treatment.lines(make(*gap, cancer="nsclc"))[0]
+    assert x["how"] == "reconstructed by Meng 2021, metastatic NSCLC"
+    # every line the published rule decided names what of the paper is not applied
+    not_applied = "drug substitutions, maintenance drugs and gap exceptions"
+    assert not_applied in x["uncertainty_note"] and not_applied in x["reasons"][-1]
+    assert not_applied in treatment.findings(make(*gap, cancer="nsclc"))[0].detail[
+        "uncertainty_note"]
+    assert treatment.DEFAULT.not_applied == ""
+    assert not any("not applied" in r for r in treatment.lines(make(*gap))[0]["reasons"])
 
 
 def test_mixed_stated_and_unstated():
@@ -149,7 +164,55 @@ def test_durations_ended_ongoing_and_open():
     assert (two["days_on_treatment"], two["days_to_next"]) == (100, 200)
     assert three["ongoing"] and three["days_on_treatment"] == 100   # to the last dated entry
     assert three["days_to_next"] is None and three["next"] == "open"
-    assert f"measured to the file's last dated entry ({day(400)})" in three["reasons"][0]
+    assert three["reasons"] == [
+        f"100 days to {day(400)}, the file's last dated entry; no stop date is recorded, so the "
+        "true time on treatment may be shorter or longer"]
+
+
+def test_no_stop_date_is_not_shown_as_ongoing():
+    f = make(tx("A", 0), tx("B", 200))
+    one, two = treatment.lines(f)
+    assert one["end"] == NO_STOP and two["end"] == NO_STOP
+    row = treatment.durations(f)[0]
+    assert row["ongoing"] and row["days_on_treatment"] == 200
+    assert row["reasons"][-1] == (f"Line 2 began on {day(200)}; this line's stop is not "
+                                  "recorded")
+    found = treatment.findings(f)
+    assert found[0].text.endswith(f"from {day(0)}, no stop date recorded.")
+    assert found[-1].text.startswith("Latest line with no stop date recorded: Line 2")
+    assert treatment.summary(f)["headline"] == ("2 lines of therapy, Line 2 with no stop date "
+                                                "recorded")
+    said = " ".join(x.text for x in found) + " ".join(treatment.summary(f)["lines"])
+    assert "ongoing" not in said
+
+
+def test_drug_names_from_the_kit_list_before_a_split():
+    f = make(tx("Carboplatin AUC5 / Paclitaxel 175 mg/m2", 0, 90), tx("Letrozole", 120, 200),
+             tx("Letrozole 2.5 mg", 210), tx("trastuzumab/hyaluronidase", 400),
+             tx("Carboplatin and paclitaxel", 700))
+    cs = treatment.courses(f)
+    assert [c["drugs"] for c in cs] == [["carboplatin", "paclitaxel"], ["letrozole"],
+                                        ["letrozole"], ["trastuzumab"],
+                                        ["carboplatin", "paclitaxel"]]
+    assert {c["drugs_from"] for c in cs} == {"recognised in the name"}
+    # a dose in the name is not a new drug: letrozole 2.5 mg stays in letrozole's line
+    assert numbers(f) == [(1, ["carboplatin", "paclitaxel"]), (2, ["letrozole"]),
+                          (3, ["trastuzumab"]), (4, ["carboplatin", "paclitaxel"])]
+
+
+def test_a_name_the_list_does_not_know_is_split_and_cleaned():
+    [c] = treatment.courses(make(tx("Drugx 2.5 mg and Drugy / m2, 5 units + AUC", 0)))
+    assert c["drugs"] == ["drugx", "drugy"] and c["drugs_from"] == "split from the name"
+    f = make(tx("Studydrug", 0, 30), tx("Otherdrug", 60))
+    assert "set details.drugs to state them" in treatment.lines(f)[1]["reasons"][0]
+    stated = make(tx("Studydrug", 0, 30, drugs=["studydrug"]), tx("X", 60, drugs=["otherdrug"]))
+    assert "details.drugs" not in treatment.lines(stated)[1]["reasons"][0]
+
+
+def test_finding_texts_cut_each_drug_name_to_40_characters():
+    long = "z" * 60
+    text = treatment.findings(make(tx("X", 0, 30, drugs=[long, "b"])))[0].text
+    assert "z" * 40 + ", b" in text and "z" * 41 not in text
 
 
 def test_a_course_without_a_start_date_is_listed_and_left_out():
@@ -187,7 +250,7 @@ def test_swimmer_with_events_and_a_marker_alert():
              event(190, "Phone call"), ca153(100, 28), ca153(150, 44), event(-30, "Biopsy",
                                                                              type="diagnosis"))
     marks = treatment.swimmer(f)["marks"]
-    assert [(m["kind"], m["date"], m["line"]) for m in marks] == [
+    assert [(m["kind"], m["date"], m["on_line"]) for m in marks] == [
         ("event", day(-30), ""), ("marker", day(150), "Line 1"), ("event", day(180), "Line 1")]
     assert marks[0]["label"] == "diagnosis: Biopsy" and marks[1]["entry_ids"] == ["e0006"]
     assert "CA 15-3 rose" in marks[1]["label"]
@@ -196,23 +259,37 @@ def test_swimmer_with_events_and_a_marker_alert():
     assert treatment.swimmer(other)["marks"] == []
 
 
-def test_swimmer_reads_response_time_points_when_that_workbench_is_registered():
-    from tumorkit.workbench import response  # noqa: F401  registers it
+@pytest.fixture
+def response_registered(monkeypatch):
+    """A response workbench in the registry for one test, restored after it: its findings are
+    shaped as the response workbench's (``response:<date>`` keys, the response and the course in
+    ``detail``), one per scan, read from the scan's note."""
+    def findings(file):
+        return [Finding(f"response:{e.date}", "time point", OBSERVED, "response", (e.id,),
+                        {"value": e.details["value"], "course": e.details["course"]})
+                for e in file.active if e.kind == "imaging"] + [
+            Finding("response:best:1", "best", OBSERVED, "response", (), {"value": "PR"})]
+    monkeypatch.setitem(workbench.REGISTRY, "response", Workbench(
+        "response", "Response", (), IMPLEMENTED, lambda f: {}, findings, lambda f: []))
 
-    def scan(n, mm):
-        return Entry(kind="imaging", name="CT chest", date=day(n),
-                     details={"modality": "CT",
-                              "lesions": [{"id": "T1", "role": "target", "mm": mm}]})
-    f = make(tx("A", 0), scan(-5, 50), scan(60, 20), dates="relative")
+
+def scan(n, value, course=1):
+    return Entry(kind="imaging", name="CT chest", date=day(n),
+                 details={"modality": "CT", "value": value, "course": course})
+
+
+def test_swimmer_reads_response_time_points_when_that_workbench_is_registered(
+        response_registered):
+    f = make(tx("A", 0), scan(60, "PR"), dates="relative")
     [m] = treatment.swimmer(f)["marks"]
-    assert m["kind"] == "response" and m["label"] == "response PR" and m["line"] == "Line 1"
-    assert m["entry_ids"][0] == "e0003" and m["day"] == treatment.swimmer(f)["bars"][0][
+    assert m["kind"] == "response" and m["label"] == "response PR" and m["on_line"] == "Line 1"
+    assert m["entry_ids"] == ["e0002"] and m["day"] == treatment.swimmer(f)["bars"][0][
         "start_day"] + 60
     # a second line after progression is the response workbench's course 2
-    g = make(tx("A", 0, 80), scan(-5, 50), scan(60, 70), tx("B", 90), scan(85, 70),
-             scan(150, 20), dates="relative")
+    g = make(tx("A", 0, 80), scan(60, "PD"), tx("B", 90), scan(85, "PD"), scan(150, "PR", 2),
+             dates="relative")
     marks = treatment.swimmer(g)["marks"]
-    assert [(m["label"], m["line"]) for m in marks] == [
+    assert [(m["label"], m["on_line"]) for m in marks] == [
         ("response PD", "Line 1"), ("response PD", ""),       # day 85: off treatment
         ("response PR (response course 2)", "Line 2")]
 
@@ -234,8 +311,9 @@ def test_hand_edited_odd_details_do_not_crash():
            replace(f.entries[2], details={"type": ["progression"]})]
     g = replace(f, entries=tuple(odd))
     assert treatment.courses(g)[0] == {"id": "e0001", "name": "A", "drugs": ["a"],
-                                       "start": day(0), "end": day(30), "intent": "",
-                                       "line": None, "stopped_for": None}
+                                       "drugs_from": "split from the name", "start": day(0),
+                                       "end": day(30), "intent": "", "line": None,
+                                       "stopped_for": None}
     assert treatment.courses(g)[1]["drugs"] == []
     for fn in (treatment.lines, treatment.durations, treatment.swimmer, treatment.findings,
                treatment.summary):
@@ -259,16 +337,17 @@ def test_the_workbench_contract():
                              "for progression.")
     assert found[0].detail["value"] == 90 and "uncertainty_note" not in found[0].detail
     assert "window and gap" in found[1].detail["uncertainty_note"]
-    assert found[2].text.startswith("Current line: Line 2")
+    assert found[2].text.startswith("Latest line with no stop date recorded: Line 2")
     assert wb.alerts(f) == []
-    assert wb.summary(f)["headline"] == "2 lines of therapy, Line 2 ongoing"
+    assert wb.summary(f)["headline"] == "2 lines of therapy, Line 2 with no stop date recorded"
     assert wb.summary(make(event(0, "x")))["headline"] == "No treatment recorded"
     ended = wb.findings(make(tx("A", 0, 90)))
-    assert ended[-1].text.startswith("No line is ongoing; the latest to end is Line 1")
+    assert ended[-1].text.startswith("Every line has a stop date; the latest to end is Line 1")
     rows = wb.methods()
     assert [r["source"] for r in rows[1:-1]] == [r.source for r in treatment.RULES]
     assert rows[-2]["applies_to"] == "every cancer without a rule of its own"
-    assert "nsclc" in rows[1]["applies_to"]
+    assert "nsclc" in rows[1]["applies_to"] and "metastatic" in rows[1]["applies_to"]
+    assert "a file named just lung gets the default rule" in rows[1]["applies_to"]
 
 
 def test_no_wording_suggests_a_treatment():

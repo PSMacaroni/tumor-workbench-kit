@@ -43,7 +43,8 @@ def test_the_swimmer_the_lines_the_durations_and_the_rules(tmp_path, monkeypatch
     for said in ("Lines of therapy", "Time on treatment", "stated in the record",
                  "reconstructed by default rule (placeholder)", "carboplatin, paclitaxel",
                  "progression", "not placed in a line", "Meng W et al.", "not validated",
-                 "(ongoing)"):
+                 "(no stop date recorded)", "another published rule can draw it otherwise",
+                 "the response workbench's own"):
         assert said in page, said
     assert "recommend" not in page.lower()
 

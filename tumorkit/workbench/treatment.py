@@ -8,6 +8,9 @@ rule's window after a line starts belong to that line; a drug outside the line s
 a gap without treatment longer than the rule's gap, starts a new line. The published rules come
 from one cancer each and their gaps differ, so a rule applies only to the cancers its paper
 covers and every other cancer gets one default rule whose numbers are placeholders.
+
+A course without an end date has no stop date recorded. That is not an observation that it goes
+on: it is measured to the file's last dated entry and every text says the stop is not recorded.
 """
 
 from __future__ import annotations
@@ -37,7 +40,11 @@ from tumorkit.model import (
 from tumorkit.workbench import Workbench, register
 
 STATED = "stated in the record"
-ONGOING = "ongoing"
+NO_STOP = "no stop date recorded"
+DRUGS_STATED, DRUGS_RECOGNISED, DRUGS_SPLIT = (
+    "stated", "recognised in the name", "split from the name")
+# bare unit tokens a split name leaves behind ("175 mg/m2" splits on "/")
+UNITS = {"mg", "g", "mcg", "ug", "kg", "m2", "ml", "l", "iu", "unit", "units", "auc", "x"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,7 @@ class LineRule:
     gap_days: int     # more days than this without treatment start a new line
     cancers: tuple
     source: Source
+    not_applied: str = ""  # parts of the paper's algorithm this rule does not apply
 
     def text(self) -> str:
         return (f"a drug started within {self.window_days} days of a line's start belongs to it; "
@@ -57,7 +65,7 @@ class LineRule:
 
 
 RULES = (
-    LineRule("Meng 2021, NSCLC", 28, 180,
+    LineRule("Meng 2021, metastatic NSCLC", 28, 180,
              ("non-small cell lung cancer", "non-small cell lung", "nsclc"),
              Source(LITERATURE,
                     "Meng W et al. An automated line-of-therapy algorithm for adults with "
@@ -65,7 +73,9 @@ RULES = (
                     "chart review. JMIR Med Inform 2021;9(10):e29017, doi:10.2196/29017 (the "
                     "refined algorithm: a regimen window of 28 days after the first drug, a gap "
                     "in therapy of 180 days; read 2026-11-16). The paper's substitution, "
-                    "maintenance and gap exceptions are not applied here.")),
+                    "maintenance and gap exceptions are not applied here."),
+             "the paper's drug substitutions, maintenance drugs and gap exceptions for some "
+             "drug classes"),
     LineRule("default rule (placeholder)", 28, 120, (),
              Source(PLACEHOLDER,
                     "a 28-day window and a 120-day gap for every cancer without a verified rule "
@@ -74,7 +84,7 @@ RULES = (
                     "Saf 2024; 180 days in Meng W et al., JMIR Med Inform 2021)")),
 )
 DEFAULT = next(r for r in RULES if not r.cancers)
-_SPLIT = re.compile(r"[+/,]")
+_SPLIT = re.compile(r"[+/,]|\band\b", re.IGNORECASE)
 
 
 def _plain(name: str) -> str:
@@ -88,26 +98,50 @@ def rule_for(cancer: str) -> LineRule:
     return next((r for r in RULES if name in {_plain(c) for c in r.cancers}), DEFAULT)
 
 
-def _drugs(name: str, given) -> list[str]:
-    """``given`` (details.drugs) when it names a drug, else ``name`` split on +, / and ","; lower
-    case, stripped, each once."""
-    def clean(names):
-        return list(dict.fromkeys(n.strip().lower() for n in names
-                                  if isinstance(n, str) and n.strip()))
-    out = clean(given) if isinstance(given, (list, tuple)) else []
-    return out or clean(_SPLIT.split(name if isinstance(name, str) else ""))
+def _split(name: str) -> list[str]:
+    """A course name split on +, /, "," and "and", each part cut before its first word that
+    starts with a digit (a dose), keeping parts that start with a letter and are not a bare
+    unit."""
+    out = []
+    for part in _SPLIT.split(name):
+        words = []
+        for w in part.split():
+            if w[0].isdigit():
+                break
+            words.append(w)
+        token = " ".join(words).lower()
+        if token and token[0].isalpha() and token not in UNITS:
+            out.append(token)
+    return list(dict.fromkeys(out))
+
+
+def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
+    """(the drugs, how they were got): ``given`` (details.drugs) when it names a drug, else the
+    drug names the kit's list recognises in ``name``, else ``name`` split."""
+    from tumorkit.drugs import agents  # the shared list of drug names
+
+    stated = (list(dict.fromkeys(n.strip().lower() for n in given
+                                 if isinstance(n, str) and n.strip()))
+              if isinstance(given, (list, tuple)) else [])
+    if stated:
+        return stated, DRUGS_STATED
+    name = name if isinstance(name, str) else ""
+    found = agents(name, cancer)
+    return (found, DRUGS_RECOGNISED) if found else (_split(name), DRUGS_SPLIT)
 
 
 def courses(file: PatientFile) -> list[dict]:
-    """Each active treatment entry as a course, in date order (undated last)."""
+    """Each active treatment entry as a course, in date order (undated last). ``drugs_from``
+    says how its drugs were got: stated, recognised in the name, or split from the name."""
     out = []
     for e in by_date(x for x in file.active if x.kind == "treatment"):
         d = e.details if isinstance(e.details, dict) else {}
         line, stop, intent = d.get("line"), d.get("stopped_for"), d.get("intent")
+        drugs, drugs_from = _drugs(e.name, d.get("drugs"), file.cancer)
         out.append({
-            "id": e.id, "name": e.name, "drugs": _drugs(e.name, d.get("drugs")),
+            "id": e.id, "name": e.name, "drugs": drugs, "drugs_from": drugs_from,
             "start": e.date if is_date(e.date) else None,
-            "end": e.end_date if is_date(e.end_date) else ONGOING,
+            "end": e.end_date if is_date(e.end_date) else NO_STOP,
             "intent": intent.strip() if isinstance(intent, str) else "",
             "line": line if isinstance(line, int) and not isinstance(line, bool) and line >= 1
             else None,
@@ -120,11 +154,11 @@ def _days(a: str, b: str) -> int:
 
 
 def _end(line: dict):
-    """The line's end from its dated courses: a date, "ongoing", or None without one."""
+    """The line's end from its dated courses: a date, NO_STOP, or None without one."""
     ends = [c["end"] for c in line["courses"] if c["start"]]
     if not ends:
         return None
-    return ONGOING if ONGOING in ends else max(ends)
+    return NO_STOP if NO_STOP in ends else max(ends)
 
 
 def _new_line_because(line: dict, c: dict, rule: LineRule) -> str:
@@ -134,10 +168,12 @@ def _new_line_because(line: dict, c: dict, rule: LineRule) -> str:
         return ""
     new = [d for d in c["drugs"] if d not in line["drugs"]]
     if new:
+        split = (" (the drug names were split from the course name; set details.drugs to state "
+                 "them)" if c["drugs_from"] == DRUGS_SPLIT else "")
         return (f"{', '.join(new)[:40]} started {since} days after the line's start, beyond the "
-                f"{rule.window_days}-day window")
+                f"{rule.window_days}-day window{split}")
     end = _end(line)
-    gap = 0 if end == ONGOING else _days(end, c["start"])
+    gap = 0 if end == NO_STOP else _days(end, c["start"])
     if gap > rule.gap_days:
         return f"{gap} days without treatment since {end}, more than the rule's {rule.gap_days}"
     return ""
@@ -150,7 +186,7 @@ def _line(number, how: str, first: dict) -> dict:
 
 def lines(file: PatientFile) -> list[dict]:
     """The lines of therapy in order of their start (undated last): number (None when the
-    record's own numbers leave no room for it), drugs, start, end or "ongoing", the courses in
+    record's own numbers leave no room for it), drugs, start, end or NO_STOP, the courses in
     it, how it was decided and its evidence label."""
     cs = courses(file)
     rule = rule_for(file.cancer)
@@ -201,12 +237,22 @@ def lines(file: PatientFile) -> list[dict]:
         x["label"] = _label(x)
         x["evidence"] = OBSERVED if x["how"] == STATED else INFERENCE
         x["rule"] = "" if x["how"] == STATED else rule.name
+        x["uncertainty_note"] = "" if x["how"] == STATED else _uncertainty(rule)
+        if x["how"] != STATED and rule.not_applied:
+            x["reasons"].append(f"not applied from {rule.name}: {rule.not_applied}")
+        x["drugs_from"] = list(dict.fromkeys(c["drugs_from"] for c in x["courses"]))
         x["end"] = _end(x)
         x["stopped_for"] = list(dict.fromkeys(c["stopped_for"] for c in x["courses"]
                                               if c["stopped_for"]))
         x["note"] = note
         del x["placed"]
     return out
+
+
+def _uncertainty(rule: LineRule) -> str:
+    out = (f"where the line begins and ends depends on the window and gap of {rule.name}; "
+           "another published rule can draw it otherwise")
+    return out + (f"; not applied here: {rule.not_applied}" if rule.not_applied else "")
 
 
 def _label(x: dict) -> str:
@@ -232,7 +278,7 @@ def _durations(file: PatientFile, ls: list[dict]) -> list[dict]:
     out = []
     for x in ls:
         row = {"line": x["number"], "label": x["label"], "start": x["start"], "end": x["end"],
-               "ongoing": x["end"] == ONGOING, "days_on_treatment": None, "days_to_next": None,
+               "ongoing": x["end"] == NO_STOP, "days_on_treatment": None, "days_to_next": None,
                "next": "open", "course_ids": [c["id"] for c in x["courses"]], "reasons": []}
         undated = [c["id"] for c in x["courses"] if not c["start"]]
         if undated:
@@ -243,14 +289,20 @@ def _durations(file: PatientFile, ls: list[dict]) -> list[dict]:
             row["reasons"].append("no course in this line has a start date")
         else:
             to = last if row["ongoing"] else x["end"]
-            row["days_on_treatment"] = _days(x["start"], to)
+            row["days_on_treatment"] = n = _days(x["start"], to)
             if row["ongoing"]:
-                row["reasons"].append(f"ongoing: measured to the file's last dated entry ({to})")
+                row["reasons"].append(
+                    f"{n} days to {show_date(file, to)}, the file's last dated entry; no stop date "
+                    "is recorded, so the true time on treatment may be shorter or longer")
             k = dated.index(x)
             if k + 1 < len(dated):
                 after = dated[k + 1]
                 row["days_to_next"] = _days(x["start"], after["start"])
                 row["next"] = after["label"]
+                if row["ongoing"]:
+                    row["reasons"].append(f"{after['label']} began on "
+                                          f"{show_date(file, after['start'])}; this line's stop "
+                                          "is not recorded")
         out.append(row)
     for c in _unplaced(file):
         out.append({"line": None, "label": f"Course {c['name'][:40]}", "start": None,
@@ -263,8 +315,9 @@ def _durations(file: PatientFile, ls: list[dict]) -> list[dict]:
 
 def durations(file: PatientFile) -> list[dict]:
     """Per line: days on treatment, and days from its start to the next line's start ("open"
-    when there is none). An ongoing line is measured to the file's last dated entry. A course
-    with no start date is listed with the reason it is left out of the arithmetic."""
+    when there is none). A line with no stop date recorded is measured to the file's last dated
+    entry and says so (``ongoing`` is true). A course with no start date is listed with the
+    reason it is left out of the arithmetic."""
     return _durations(file, lines(file))
 
 
@@ -294,9 +347,10 @@ def _marks(file: PatientFile) -> list[dict]:
 
 
 def swimmer(file: PatientFile) -> dict:
-    """Plain data for a swimmer chart of this patient: ``bars`` (the dated lines, an ongoing one
-    drawn to the file's last dated entry) and ``marks`` (typed events, response time points and
-    raised marker alerts), each with its date, day, label and the entry ids behind it."""
+    """Plain data for a swimmer chart of this patient: ``bars`` (the dated lines, one with no
+    stop date recorded drawn to the file's last dated entry) and ``marks`` (typed events,
+    response time points and raised marker alerts), each with its date, day, label, the entry
+    ids behind it and ``on_line``, the label of the bar running at its date."""
     ls = lines(file)
     last = _last_date(file)
     bars = []
@@ -304,10 +358,10 @@ def swimmer(file: PatientFile) -> dict:
     for x, row in zip(ls, _durations(file, ls), strict=False):
         if not x["start"]:
             continue
-        end = last if x["end"] == ONGOING else x["end"]
+        end = last if x["end"] == NO_STOP else x["end"]
         bars.append({"line": x["number"], "label": x["label"], "start": x["start"], "end": end,
                      "start_day": day_of(file, x["start"]), "end_day": day_of(file, end),
-                     "ongoing": x["end"] == ONGOING, "drugs": x["drugs"], "how": x["how"],
+                     "ongoing": x["end"] == NO_STOP, "drugs": x["drugs"], "how": x["how"],
                      "evidence": x["evidence"], "stopped_for": x["stopped_for"],
                      "days_on_treatment": row["days_on_treatment"],
                      "entry_ids": [c["id"] for c in x["courses"]]})
@@ -315,7 +369,7 @@ def swimmer(file: PatientFile) -> dict:
     for m in marks:
         m["day"] = day_of(file, m["date"])
         on = [b for b in bars if b["start"] <= m["date"] <= b["end"]]
-        m["line"] = max(on, key=lambda b: b["start"])["label"] if on else ""
+        m["on_line"] = max(on, key=lambda b: b["start"])["label"] if on else ""
     return {"bars": bars, "marks": marks}
 
 
@@ -328,22 +382,24 @@ def _key(x: dict) -> str:
 def _span(file: PatientFile, x: dict) -> str:
     if not x["start"]:
         return "no start date"
-    end = x["end"] if x["end"] == ONGOING else show_date(file, x["end"])
-    return f"{show_date(file, x['start'])} to {end}"
+    if x["end"] == NO_STOP:
+        return f"from {show_date(file, x['start'])}, {NO_STOP}"
+    return f"{show_date(file, x['start'])} to {show_date(file, x['end'])}"
+
+
+def _names(x: dict) -> str:
+    return ", ".join(d[:40] for d in x["drugs"]) or "no drug named"
 
 
 def _text(file: PatientFile, x: dict) -> str:
     stop = f"; stopped for {', '.join(x['stopped_for'])}" if x["stopped_for"] else ""
-    drugs = ", ".join(x["drugs"]) or "no drug named"
-    return f"{x['label']} ({x['how']}): {drugs}, {_span(file, x)}{stop}."
+    return f"{x['label']} ({x['how']}): {_names(x)}, {_span(file, x)}{stop}."
 
 
 def _detail(x: dict, row: dict) -> dict:
     out = {"value": row["days_on_treatment"], "unit": "days on treatment", "how": x["how"]}
-    if x["evidence"] == INFERENCE:
-        out["uncertainty_note"] = (f"where the line begins and ends depends on the window and "
-                                   f"gap of {x['rule']}; another published rule can draw it "
-                                   "otherwise")
+    if x["uncertainty_note"]:
+        out["uncertainty_note"] = x["uncertainty_note"]
     return out
 
 
@@ -354,15 +410,14 @@ def findings(file: PatientFile) -> list[Finding]:
                    tuple(c["id"] for c in x["courses"]), _detail(x, r))
            for x, r in zip(ls, rows, strict=False)]  # the lines, not unplaced
     dated = [x for x in ls if x["start"]]
-    on = [x for x in dated if x["end"] == ONGOING]
+    on = [x for x in dated if x["end"] == NO_STOP]
     if on:
         x = max(on, key=lambda y: y["start"])
-        drugs = ", ".join(x["drugs"]) or "no drug named"
-        text = (f"Current line: {x['label']} ({x['how']}), {drugs}, ongoing since "
-                f"{show_date(file, x['start'])}.")
+        text = (f"Latest line with no stop date recorded: {x['label']} ({x['how']}), "
+                f"{_names(x)}, since {show_date(file, x['start'])}.")
     elif dated:
         x = max(dated, key=lambda y: y["end"])
-        text = (f"No line is ongoing; the latest to end is {x['label']} ({x['how']}), on "
+        text = (f"Every line has a stop date; the latest to end is {x['label']} ({x['how']}), on "
                 f"{show_date(file, x['end'])}.")
     else:
         return out
@@ -381,8 +436,9 @@ def summary(file: PatientFile) -> dict:
     if not cs:
         return {"headline": "No treatment recorded", "lines": [], "count": 0}
     ls = lines(file)
-    on = [x for x in ls if x["start"] and x["end"] == ONGOING]
-    now = f", {max(on, key=lambda y: y['start'])['label']} ongoing" if on else ", none ongoing"
+    on = [x for x in ls if x["start"] and x["end"] == NO_STOP]
+    now = (f", {max(on, key=lambda y: y['start'])['label']} with no stop date recorded" if on
+           else ", every line with a stop date")
     unplaced = _unplaced(file)
     notes = [ls[0]["note"]] if ls and ls[0]["note"] else []
     if unplaced:
@@ -392,16 +448,23 @@ def summary(file: PatientFile) -> dict:
             "lines": [f.text for f in findings(file)] + notes, "count": len(cs)}
 
 
+def _applies_to(r: LineRule) -> str:
+    if not r.cancers:
+        return "every cancer without a rule of its own"
+    return ("metastatic non-small cell lung cancer, the paper's population (files whose cancer is "
+            f"named {', '.join(r.cancers)}; a file named just lung gets the default rule)")
+
+
 def methods() -> list[dict]:
     rows = [{"rule": "a line the record states is kept as stated", "source": None,
              "status": IMPLEMENTED, "applies_to": "every cancer"}]
     for r in RULES:
         rows.append({"rule": f"{r.name}: {r.text()}", "source": r.source, "status": IMPLEMENTED,
-                     "applies_to": ", ".join(r.cancers) if r.cancers else
-                     "every cancer without a rule of its own"})
-    rows.append({"rule": "time on treatment: a line's start to its end, an ongoing line to the "
-                         "file's last dated entry; time to next treatment: a line's start to the "
-                         "next line's start, open when there is none",
+                     "applies_to": _applies_to(r)})
+    rows.append({"rule": "time on treatment: a line's start to its end; a line with no stop date "
+                         "recorded to the file's last dated entry, said so; time to next "
+                         "treatment: a line's start to the next line's start, open when there is "
+                         "none",
                  "source": None, "status": IMPLEMENTED, "applies_to": "every cancer"})
     return rows
 

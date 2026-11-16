@@ -8,20 +8,34 @@ patient's course. It never says what to give next.
 ## What it reads
 
 Treatment entries (`kind="treatment"`): `name` (a drug or a regimen), `date` (start),
-`end_date` (stop; none means ongoing), and from `details`: `drugs` (a list of names), `line`
+`end_date` (stop), and from `details`: `drugs` (a list of names), `line`
 (a whole number from 1, as the record states it), `stopped_for` (one of `model.STOP_REASONS`)
 and `intent`. Events with a `details.type` (one of `model.EVENT_TYPES`) become marks on the
 swimmer. A value of the wrong type is read as not stated, so a hand-edited file does not break
 a screen.
 
+No end date means **no stop date recorded**, not that the treatment goes on: the contract says
+only that an end date is the stop. Such a line is measured to the file's last dated entry and
+every text says so ("N days to <date>, the file's last dated entry; no stop date is recorded, so
+the true time on treatment may be shorter or longer"; when a later line starts, "Line 2 began on
+<date>; this line's stop is not recorded"). The data keeps a boolean `ongoing` for it.
+
+Where a course's drugs come from (`drugs_from`): `details.drugs` when it names one ("stated");
+else the drug names the kit's shared list (`tumorkit.drugs.agents`) recognises in the course's
+name ("recognised in the name"), so a dose ("Letrozole 2.5 mg") or a dosing note ("AUC5",
+"175 mg/m2") is not a drug; else the name split on `+`, `/`, `,` and the word "and", each part cut
+before its first word that starts with a digit, keeping parts that start with a letter and are
+not a bare unit ("split from the name"). A new line started by a drug from a split name says so
+in its reason and asks to set `details.drugs`.
+
 ## The functions
 
 | Function | Returns |
 |---|---|
-| `courses(file)` | each active treatment entry: name, drugs (from `details.drugs`, else the name split on `+`, `/` and `,`; lower case, each once), start, end or "ongoing", intent, the stated line, why it stopped, the entry id |
-| `lines(file)` | the lines in order of their start: number, label, drugs, start, end or "ongoing", the courses in it, how it was decided, its evidence label, the reasons for each placement, and a note when only some courses state a line |
+| `courses(file)` | each active treatment entry: name, drugs and `drugs_from` (above), start, end or "no stop date recorded", intent, the stated line, why it stopped, the entry id |
+| `lines(file)` | the lines in order of their start: number, label, drugs, start, end or "no stop date recorded", the courses in it, how it was decided, its evidence label, the reasons for each placement, its `uncertainty_note`, and a note when only some courses state a line |
 | `durations(file)` | per line: days on treatment, days to the next line's start (or "open"), and why a course was left out of the arithmetic |
-| `swimmer(file)` | `bars` (the dated lines) and `marks` (typed events, response time points, raised marker alerts), each with date, day, label and entry ids |
+| `swimmer(file)` | `bars` (the dated lines) and `marks` (typed events, response time points, raised marker alerts), each with date, day, label, entry ids and `on_line` (the bar running at its date) |
 | `rule_for(cancer)` | the `LineRule` applied to a file of that cancer |
 
 ## How a line is decided
@@ -46,13 +60,15 @@ a screen.
 
 | Rule | Window | Gap | Cancers | Source |
 |---|---|---|---|---|
-| Meng 2021, NSCLC | 28 days | 180 days | `non-small cell lung cancer`, `non-small cell lung`, `nsclc` (hyphens and case ignored) | Meng W et al. JMIR Med Inform 2021;9(10):e29017, doi:10.2196/29017, the refined algorithm; read in full text (PMC8548977) on 2026-11-16 |
+| Meng 2021, metastatic NSCLC | 28 days | 180 days | metastatic non-small cell lung cancer, the paper's population: files whose cancer is named `non-small cell lung cancer`, `non-small cell lung` or `nsclc` (hyphens and case ignored); a file named just `lung` gets the default rule | Meng W et al. JMIR Med Inform 2021;9(10):e29017, doi:10.2196/29017, the refined algorithm; read in full text (PMC8548977) on 2026-11-16 |
 | default rule (placeholder) | 28 days | 120 days | every other cancer | placeholder, not validated for any cancer |
 
 What the Meng rule leaves out here: the paper's substitutions (cisplatin and carboplatin,
 paclitaxel and albumin-bound paclitaxel), continuation and switch maintenance drugs, and the gap
-exceptions for tyrosine kinase inhibitors. The rule's source says so, and every reconstructed
-line carries an `uncertainty_note`.
+exceptions for tyrosine kinase inhibitors. `LineRule.not_applied` holds that text; it is in the
+rule's source, in the `uncertainty_note` and in the reasons of every line the rule decided. The
+default rule has nothing to leave out (`not_applied` is empty); its lines still carry the note
+that another rule can draw them otherwise.
 
 Checked and not shipped: Grady CB et al., Pharmacoepidemiol Drug Saf 2024;33(12):e70049,
 doi:10.1002/pds.70049 (metastatic NSCLC; read in full text, PMC11588435, on 2026-11-16): a
@@ -64,19 +80,21 @@ Innovations in Pharmacy 2025; a 45-day example, PharmaSUG 2024) were not read an
 
 ## Durations
 
-Time on treatment runs from a line's start to its end. An ongoing line is measured to the
-file's last dated entry (any start or end) and marked ongoing. Time to next treatment runs from
+Time on treatment runs from a line's start to its end. A line with no stop date recorded is
+measured to the file's last dated entry (any start or end), with the wording above. Time to next treatment runs from
 a line's start to the next line's start; the last line's is open. These are plain arithmetic on
 the recorded dates; censoring and death belong to the outcomes module.
 
 ## The swimmer
 
-One bar per dated line, coloured by its drugs; an ongoing bar ends at the file's last dated
-entry with a triangle. Marks sit on the line running at their date ("Off treatment" otherwise):
+One bar per dated line, coloured by its drugs; a bar with no stop date recorded ends at the
+file's last dated entry with a triangle, and the caption says its true length may differ. Marks sit on the line running at their date ("Off treatment" otherwise):
 
 - events whose `details.type` is one of `EVENT_TYPES`;
 - the response workbench's time points (its findings keyed `response:<date>`, with the response
-  course when it is past the first), when that workbench is registered;
+  course when it is past the first), when that workbench is registered. The response course is
+  that workbench's own numbering (a course breaks at progression or at a higher stated line), so
+  it can differ from the line numbers here; the caption says so;
 - the labs workbench's raised rise alerts (keys `labs:<analyte>:rise:<rule>`), when registered.
 
 Other workbenches are read inside `swimmer` through `workbench.load_all()` and the registry, and
@@ -88,7 +106,10 @@ skipped when absent.
 |---|---|---|
 | `treatment:line:<n>` | observed when stated, model inference when a rule placed any course | the line, its drugs, dates and why it stopped; `detail.value` is the days on treatment |
 | `treatment:line:unnumbered:<entry id>` | model inference | a reconstructed line the record's numbers leave no room for |
-| `treatment:current` | as the line | the latest ongoing line, else the latest to end |
+| `treatment:current` | as the line | the latest line with no stop date recorded, else the latest to end |
+
+Finding texts cut each drug name to 40 characters. The page shows each line's uncertainty
+note in the lines table (the findings table at the bottom shows texts, not `detail`).
 
 No alerts. `methods()` lists the stated-line rule, each `LineRule` with its source and cancers,
 and the duration arithmetic.
