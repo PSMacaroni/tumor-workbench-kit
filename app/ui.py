@@ -84,21 +84,31 @@ def button(label: str, key: str, current: bool = False, where=st, **query) -> No
                  kwargs=query)
 
 
+ACROSS = ("cohort", "review")  # pages over every file; with a file open they show its part
+LABELS = {"file": "File", "timeline": "Timeline", "import": "Import", "note": "Case note",
+          "cohort": "Similar patients", "review": "Review", "methods": "Methods and sources"}
+
+
 def views() -> tuple:
-    """A file's views: the file, one per registered workbench, the timeline and import."""
-    return ("file", *workbench.load_all(), "timeline", "import")
+    """A file's views: the file, one per registered workbench, the case note, the timeline,
+    import, and the file's part of the pages that look across files."""
+    return ("file", *workbench.load_all(), "note", "timeline", "import", *ACROSS)
 
 
 def label_of(view: str) -> str:
     wb = workbench.load_all().get(view)
-    return wb.title if wb else {"file": "File", "timeline": "Timeline", "import": "Import",
-                                "methods": "Methods and sources"}.get(view, view)
+    return wb.title if wb else LABELS.get(view, view)
 
 
 def sidebar(file, view: str) -> None:
     """The same navigation on every screen."""
     bar = st.sidebar
-    button("All patients", "nav-patients", current=file is None and view != "methods", where=bar)
+    button("All patients", "nav-patients",
+           current=file is None and view not in ("methods", *ACROSS), where=bar)
+    button("Cohort", "nav-all-cohort", current=file is None and view == "cohort", where=bar,
+           view="cohort")
+    button("Review marks", "nav-all-review", current=file is None and view == "review",
+           where=bar, view="review")
     if file is not None:
         bar.markdown(f"**{code(file.id)}** {synthetic_chip(file)}")
         for v in views():
