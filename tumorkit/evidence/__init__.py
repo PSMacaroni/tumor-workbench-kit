@@ -1,0 +1,258 @@
+"""Evidence: what public knowledge sources say about what a file holds, saved in the file.
+
+Each connector (``civic``, ``trials``, ``vep``, ``pubmed``) asks one public service and returns a
+``Lookup`` of entries of kind ``evidence``: reference material looked up for the file, with no
+date, versioned like everything else, so it can be shown offline. Every item is a lead from the
+literature for clinician review, never a recommendation.
+
+What leaves the machine is only derived terms (a variant's gene and change, the file's cancer):
+``queries`` builds them and nothing else from the file. ``fetch_json`` is the one place that
+touches the network; every connector takes ``fetch=`` so tests pass a fake, and ``cache=`` so a
+service is not asked twice. A lookup never raises: a network error, a timeout, a bad answer or a
+rate limit comes back in ``Lookup.error``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, replace
+from datetime import date
+from pathlib import Path
+
+from tumorkit import __version__, intake
+from tumorkit.model import IMPLEMENTED, Entry, PatientFile
+
+MAX_ANSWER = 5_000_000  # bytes; an answer larger than this is refused, not read
+_GENE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,19}")
+_CHANGE = re.compile(r"([cgnp]\.)?[A-Za-z0-9*_>+=-]{1,40}")
+_CANCER = re.compile(r"[a-z][a-z' -]{0,59}")
+_SUBSTITUTION = re.compile(r"p\.([A-Z])(\d{1,5})([A-Z*])")
+THREE = {"A": "Ala", "R": "Arg", "N": "Asn", "D": "Asp", "C": "Cys", "Q": "Gln", "E": "Glu",
+         "G": "Gly", "H": "His", "I": "Ile", "L": "Leu", "K": "Lys", "M": "Met", "F": "Phe",
+         "P": "Pro", "S": "Ser", "T": "Thr", "W": "Trp", "Y": "Tyr", "V": "Val", "*": "Ter"}
+
+
+class BadAnswer(ValueError):
+    """An answer that is not JSON, or too large to read. The message is the kit's own text."""
+
+
+@dataclass(frozen=True)
+class Lookup:
+    items: tuple = ()   # Entry objects of kind "evidence"
+    notes: tuple = ()   # things the person should know
+    error: str = ""     # empty when the lookup worked
+
+
+def fetch_json(url: str, *, data=None, headers=None, timeout: float = 20):
+    """The JSON answer of a public service: GET, or POST of ``data`` as JSON. Sends a
+    ``tumorkit/<version>`` User-Agent and nothing else about the machine or the person; keeps
+    no cookies. Raises on a network error, an HTTP error, or an answer that is not JSON."""
+    if not url.startswith("https://"):
+        raise ValueError("only https addresses are fetched")
+    body = None if data is None else json.dumps(data).encode()
+    sent = {"User-Agent": f"tumorkit/{__version__}", "Accept": "application/json"}
+    if body is not None:
+        sent["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=body, headers={**sent, **(headers or {})})
+    with urllib.request.urlopen(request, timeout=timeout) as answer:
+        raw = answer.read(MAX_ANSWER + 1)
+    if len(raw) > MAX_ANSWER:
+        raise BadAnswer(f"the answer is larger than {MAX_ANSWER // 1_000_000} MB")
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise BadAnswer("the answer is not JSON (an error page or a bot check)") from None
+
+
+class Cache:
+    """Answers kept as JSON files named by a hash of the request, so a demo runs offline and a
+    service is not asked twice. ponytail: no expiry; delete the folder to ask again."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+
+    def _path(self, key: str) -> Path:
+        return self.folder / (hashlib.sha256(key.encode()).hexdigest()[:32] + ".json")
+
+    def get(self, key: str):
+        """The value kept for ``key``, or None."""
+        try:
+            return json.loads(self._path(key).read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return None
+
+    def put(self, key: str, value) -> None:
+        """Keep ``value``; a cache that cannot be written is skipped, never an error."""
+        path = self._path(key)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(value), encoding="utf-8")
+            os.replace(tmp, path)
+        except (OSError, TypeError, ValueError):
+            pass
+
+
+def reason(err: BaseException) -> str:
+    """Why a request failed, in the kit's own words (no outside text is quoted)."""
+    if isinstance(err, urllib.error.HTTPError):
+        if err.code == 429:
+            return "rate limited (HTTP 429); try again later"
+        return f"the service answered HTTP {err.code}"
+    if isinstance(err, TimeoutError) or (isinstance(err, urllib.error.URLError)
+                                         and isinstance(err.reason, TimeoutError)):
+        return "the request timed out"
+    if isinstance(err, OSError):
+        return "the service could not be reached (no network?)"
+    if isinstance(err, BadAnswer):
+        return str(err)
+    if isinstance(err, ValueError):
+        return "the answer could not be read"
+    return f"the request failed ({type(err).__name__})"
+
+
+def ask(fetch, cache, url: str, data=None, today: str | None = None,
+        timeout: float | None = None) -> tuple:
+    """``(answer, fetched, error)`` for one request: from the cache when it holds the request,
+    else from ``fetch``. ``fetched`` is the day the answer came from the service; ``timeout``,
+    when given, is passed on to ``fetch`` for a service that is slow to answer."""
+    key = url if data is None else url + "\n" + json.dumps(data, sort_keys=True)
+    hit = cache.get(key) if cache is not None else None
+    if isinstance(hit, dict) and "answer" in hit and isinstance(hit.get("fetched"), str):
+        return hit["answer"], hit["fetched"], ""
+    try:
+        answer = (fetch(url, data=data) if timeout is None
+                  else fetch(url, data=data, timeout=timeout))
+    except Exception as err:  # noqa: BLE001  a lookup never raises
+        return None, "", reason(err)
+    fetched = today or date.today().isoformat()
+    refused = isinstance(answer, dict) and (answer.get("error") or answer.get("errors"))
+    if cache is not None and not refused:  # a refusal (a rate limit) is asked again next time
+        cache.put(key, {"fetched": fetched, "answer": answer})
+    return answer, fetched, ""
+
+
+def cut(text, n: int) -> str:
+    """Outside text as one line of at most ``n`` characters; "" for anything not text."""
+    if not isinstance(text, str):
+        return ""
+    one = " ".join(text.split())
+    return one if len(one) <= n else one[:n - 1].rstrip() + "…"
+
+
+def item(about: dict, source: str, ref: str, statement: str, *, result: str = "",
+         fetched: str = "", url: str = "", level: str = "", on: dict | None = None,
+         **extra) -> Entry:
+    """An evidence entry. ``on`` is what it is about: gene, change, cancer, drug (empty ones are
+    left out); ``extra`` holds the source's own fields."""
+    details = {"source": source, "ref": ref, "statement": statement, "url": url,
+               "level": level, "about": {k: v for k, v in (on or {}).items() if v},
+               "fetched": fetched, "license": about["license"], **extra}
+    return Entry(kind="evidence", name=f"{about['name']} {ref}", result=result,
+                 workbench="evidence", status=IMPLEMENTED, details=details,
+                 source=about["name"])
+
+
+def hgvs(gene: str, change: str) -> str | None:
+    """``"BRAF", "p.V600E"`` -> ``"BRAF:p.Val600Glu"`` for one amino-acid substitution; None
+    otherwise (a frameshift or a splice change needs its genomic position)."""
+    m = _SUBSTITUTION.fullmatch(change)
+    if not m or m.group(1) == "*":
+        return None
+    return f"{gene}:p.{THREE[m.group(1)]}{m.group(2)}{THREE[m.group(3)]}"
+
+
+def variants(file: PatientFile) -> list[tuple]:
+    """Each distinct sequenced (gene, change) of the active entries, in the order first seen.
+    Names that do not look like a gene symbol and a change are left out, so free text typed
+    into a hand-edited file never leaves the machine."""
+    out = []
+    for e in file.active:
+        found = e.details.get("variants") if e.kind == "sequencing" else None
+        for v in found if isinstance(found, list) else []:
+            if not isinstance(v, dict):
+                continue
+            gene, change = v.get("gene"), v.get("change")
+            if (isinstance(gene, str) and isinstance(change, str) and _GENE.fullmatch(gene)
+                    and _CHANGE.fullmatch(change) and (gene, change) not in out):
+                out.append((gene, change))
+    return out
+
+
+def queries(file: PatientFile) -> list[dict]:
+    """The lookups a file suggests, each ``{"source", "args", "why", "about"}``, built only from
+    each distinct sequenced variant's gene and change and the file's cancer: never the file's
+    id, title, dates, free text, facts or attachments. ``about`` is what the items found are
+    filed under. A variant's trials come before the cancer's, so a trial found by both is filed
+    under the variant."""
+    cancer = file.cancer if _CANCER.fullmatch(file.cancer) else ""
+    out = []
+    for gene, change in variants(file):
+        short = change.removeprefix("p.")
+        why, on = f"{gene} {change} was sequenced", {"gene": gene, "change": change}
+        out.append({"source": "civic", "args": {"gene": gene, "change": change,
+                                                 "cancer": cancer},
+                    "why": why, "about": {**on, "cancer": cancer}})
+        if cancer:
+            out.append({"source": "trials", "args": {"cancer": cancer,
+                                                      "terms": [f"{gene} {short}"],
+                                                      "status": ["RECRUITING"]},
+                        "why": why, "about": {**on, "cancer": cancer}})
+        name = hgvs(gene, change)
+        if name:
+            out.append({"source": "vep", "args": {"hgvs": name}, "why": why, "about": on})
+        out.append({"source": "pubmed",
+                    "args": {"terms": [t for t in (gene, short, cancer) if t]},
+                    "why": why, "about": {**on, "cancer": cancer}})
+    if cancer:
+        out.append({"source": "trials", "args": {"cancer": cancer, "terms": [],
+                                                  "status": ["RECRUITING"]},
+                    "why": "the file's cancer", "about": {"cancer": cancer}})
+    return out
+
+
+def collect(file: PatientFile, sources=("civic", "trials"), *, fetch=fetch_json, cache=None,
+            today: str | None = None) -> intake.Result:
+    """The evidence the file's queries find, as a ``Result`` for ``intake.ingest`` (one
+    version). An item the file already holds (the same source and ref) is refused with the
+    reason, and so is a lookup that failed."""
+    result = intake.Result()
+    held = {(e.details.get("source"), e.details.get("ref"))
+            for e in file.active if e.kind == "evidence"}
+    seen, twice = set(), 0
+    for name in sources:
+        if name not in SOURCES:
+            result.rejected.append(intake.Rejected(f"source {str(name)[:40]}",
+                                                   "not a known source"))
+    for query in queries(file):
+        if query["source"] not in sources or query["source"] not in SOURCES:
+            continue
+        module = SOURCES[query["source"]]
+        found = module.run(**query["args"], fetch=fetch, cache=cache, today=today)
+        label = f"{module.ABOUT['name']} for {query['why']}"
+        if found.error:
+            result.rejected.append(intake.Rejected(label, found.error))
+        result.notes.extend(f"{label}: {note}" for note in found.notes)
+        for e in found.items:
+            key = (e.details["source"], e.details["ref"])
+            if key in held:
+                result.rejected.append(intake.Rejected(e.name, intake.ALREADY))
+            elif key in seen:
+                twice += 1
+            else:
+                seen.add(key)
+                on = {k: v for k, v in {**e.details["about"], **query["about"]}.items() if v}
+                result.entries.append(replace(e, details={**e.details, "about": on}))
+    if twice:
+        result.notes.append(f"{twice} found by more than one lookup, kept once")
+    return result
+
+
+from tumorkit.evidence import civic, pubmed, trials, vep  # noqa: E402  they use the names above
+
+SOURCES = {"civic": civic, "trials": trials, "vep": vep, "pubmed": pubmed}
