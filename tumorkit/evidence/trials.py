@@ -118,7 +118,7 @@ def search(cancer: str, terms=(), *, status=("RECRUITING",), limit: int = 10, fe
         params["query.term"] = words
     both, fetched, error = ask(_with_stamp(fetch), cache,
                                f"{API}?{urllib.parse.urlencode(params)}", today=today,
-                               keep=lambda b: _studies_ok(b.get("answer")))
+                               keep=lambda b: isinstance(b, dict) and _studies_ok(b.get("answer")))
     if error:
         return Lookup(error=f"ClinicalTrials.gov: {error}")
     both = both if isinstance(both, dict) else {}

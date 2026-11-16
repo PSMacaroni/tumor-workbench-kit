@@ -177,3 +177,14 @@ def test_each_search_keeps_the_date_of_the_registrys_data_it_was_fetched_with(tm
     again = trials.search("melanoma", ["BRAF V600E"], fetch=fetch, cache=cache)  # cached
     assert stamp(first) == "2026-01-01T00:00:00" and stamp(later) == "2026-12-01T00:00:00"
     assert stamp(again) == stamp(first)
+
+
+def test_a_cache_entry_written_before_the_date_was_kept_with_the_search_is_a_miss(tmp_path):
+    cache, fetch = Cache(tmp_path), fake(ANSWER)
+    trials.search("melanoma", ["BRAF V600E"], fetch=fetch, cache=cache)
+    search_url = fetch.calls[0]
+    cache.put(search_url, {"fetched": "2026-01-01", "answer": copy.deepcopy(ANSWER)})  # old form
+    found = trials.search("melanoma", ["BRAF V600E"], fetch=fetch, cache=cache)
+    assert found.error == "" and found.items[0].details["ref"] == "NCT06887088"
+    assert len(fetch.calls) == 4  # asked again, not read as "not of the expected shape"
+    assert found.items[0].details["data_timestamp"] == "2026-11-13T10:00:06"

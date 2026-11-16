@@ -43,15 +43,19 @@ THREE = {"A": "Ala", "R": "Arg", "N": "Asn", "D": "Asp", "C": "Cys", "Q": "Gln",
 # (both checked in ``variants``). A shape check: an upper-case word or id of that shape passes.
 _GENE = re.compile(r"[A-Z][A-Z0-9]{1,18}(orf\d{1,4})?(-[A-Z0-9]{1,8})?")
 _DIGITS = re.compile(r"\d{5}")
-# A change in HGVS, built from real amino-acid codes and real edit types:
-# a protein change (p.V600E, p.Val600Glu, p.R213*, p.E746_A750del, p.E746_A750delinsQ,
-# p.K103Nfs*5) or a c./g./n. change (c.35G>A, c.1234+1G>A, c.-14G>A, c.5266dupC).
+# A change in HGVS, built from real amino-acid codes and real edit types: a protein change
+# (p.V600E, p.Val600Glu, p.R213*, p.E746_A750del, p.E746_A750delinsQ, p.K103Nfs*5,
+# p.K103Nfs*?) or a c./n. change (c.35G>A, c.1234+1G>A, c.-14G>A, c.5266dupC) or a g. change.
+# A position starts with 1 to 9; a protein, c. or n. position has at most 6 digits, a g. one 9.
 _AA = "(?:" + "|".join(THREE.values()) + "|[ACDEFGHIKLMNPQRSTVWY])"
-_PROTEIN = (rf"(?:p\.)?{_AA}\d{{1,6}}(?:_{_AA}\d{{1,6}})?"
-            rf"(?:{_AA}|\*|=|del|dup|(?:del)?ins{_AA}{{1,30}}|{_AA}?fs(?:\*|Ter)\d{{0,4}})")
-_POS = r"[-*]?\d{1,9}(?:[+-]\d{1,6})?"
-_DNA = (rf"[cgn]\.{_POS}(?:_{_POS})?"
-        r"(?:[ACGT]>[ACGT]|del[ACGT]{0,50}|dup[ACGT]{0,50}|(?:del)?ins[ACGT]{1,50}|=)")
+_PPOS = r"[1-9]\d{0,5}"
+_PROTEIN = (rf"(?:p\.)?{_AA}{_PPOS}(?:_{_AA}{_PPOS})?"
+            rf"(?:{_AA}|\*|=|del|dup|(?:del)?ins{_AA}{{1,30}}"
+            rf"|{_AA}?fs(?:\*|Ter)(?:\d{{1,4}}|\?)?)")
+_EDIT = r"(?:[ACGT]>[ACGT]|del[ACGT]{0,50}|dup[ACGT]{0,50}|(?:del)?ins[ACGT]{1,50}|=)"
+_CPOS = r"[-*]?[1-9]\d{0,5}(?:[+-][1-9]\d{0,5})?"
+_GPOS = r"[1-9]\d{0,8}"
+_DNA = rf"[cn]\.{_CPOS}(?:_{_CPOS})?{_EDIT}|g\.{_GPOS}(?:_{_GPOS})?{_EDIT}"
 _CHANGE = re.compile(f"{_PROTEIN}|{_DNA}")
 _CANCER = re.compile(r"[a-z][a-z' -]{0,59}")
 _SUBSTITUTION = re.compile(r"p\.([A-Z])(\d{1,5})([A-Z*])")
@@ -157,10 +161,12 @@ def ask(fetch, cache, url: str, data=None, *, today: str | None = None,
     """``(answer, fetched, error)`` for one request: from the cache when it holds the request,
     else from ``fetch``. ``fetched`` is the day the answer came from the service. An answer is
     cached only when ``keep(answer)`` is true (the right shape, not empty), so a wrong or empty
-    answer is asked again next time. ``timeout``, when given, is passed on to ``fetch``."""
+    answer is asked again next time, and a cached answer is used only when ``keep`` accepts it
+    (an entry in an older form is a miss). ``timeout``, when given, is passed on to ``fetch``."""
     key = url if data is None else url + "\n" + json.dumps(data, sort_keys=True)
     hit = cache.get(key) if cache is not None else None
-    if isinstance(hit, dict) and "answer" in hit and isinstance(hit.get("fetched"), str):
+    if (isinstance(hit, dict) and "answer" in hit and isinstance(hit.get("fetched"), str)
+            and (keep is None or keep(hit["answer"]))):  # an older or broken entry: a miss
         return hit["answer"], hit["fetched"], ""
     try:
         answer = (fetch(url, data=data) if timeout is None
@@ -209,20 +215,31 @@ def variants(file: PatientFile) -> list[tuple]:
     A gene or change whose shape is not a gene symbol's or an HGVS change's is left out: lower
     case or spaces in a gene, a run of five digits, a date, id, postcode or phone number in a
     change. This is a check on shape, not a name check: an upper-case word or id shaped like a
-    gene symbol (SMITH, PT-0001) passes; the page shows every value before it is sent."""
-    out = []
+    gene symbol (SMITH, PT-0001) passes; the page shows every value before it is sent. Spaces
+    around a gene or a change are stripped first: the stripped value is checked and sent."""
+    return [pair for pair, ok in _checked(file) if ok]
+
+
+def left_out(file: PatientFile) -> list[str]:
+    """The variants ``variants`` leaves out, each as at most 40 characters, so the page can say
+    which changes were not sent (``p.K103fs``, ``p.R213X``, a fusion, an id)."""
+    return [cut(f"{gene} {change}", 40) for (gene, change), ok in _checked(file) if not ok]
+
+
+def _checked(file: PatientFile) -> list[tuple]:
+    """Each distinct sequenced (gene, change), stripped, with whether its shape passes."""
+    out: dict[tuple, bool] = {}
     for e in file.active:
         found = e.details.get("variants") if e.kind == "sequencing" else None
         for v in found if isinstance(found, list) else []:
-            if not isinstance(v, dict):
+            gene = v.get("gene") if isinstance(v, dict) else None
+            change = v.get("change") if isinstance(v, dict) else None
+            if not (isinstance(gene, str) and isinstance(change, str)):
                 continue
-            gene, change = v.get("gene"), v.get("change")
-            if (isinstance(gene, str) and isinstance(change, str) and len(gene) <= 20
-                    and _GENE.fullmatch(gene) and not _DIGITS.search(gene)
-                    and _CHANGE.fullmatch(change)
-                    and (gene, change) not in out):
-                out.append((gene, change))
-    return out
+            gene, change = gene.strip(), change.strip()
+            out.setdefault((gene, change), len(gene) <= 20 and bool(_GENE.fullmatch(gene))
+                           and not _DIGITS.search(gene) and bool(_CHANGE.fullmatch(change)))
+    return list(out.items())
 
 
 def queries(file: PatientFile) -> list[dict]:

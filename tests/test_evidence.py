@@ -238,7 +238,8 @@ def test_an_upper_case_word_shaped_like_a_gene_symbol_passes_the_shape_check(gen
 REAL_CHANGES = ["p.H1047R", "p.E746_A750del", "p.K103Nfs*5", "p.Y537S", "p.V600E", "p.G12D",
                 "p.E545K", "p.R273H", "p.T790M", "p.L858R", "p.E746_A750delinsQ", "V600E",
                 "p.Val600Glu", "p.R213*", "p.R1450*", "c.1234+1G>A", "c.35G>A", "c.5266dupC",
-                "c.1799T>A", "c.-14G>A", "g.140753336A>T"]
+                "c.1799T>A", "c.-14G>A", "g.140753336A>T", "p.K103Nfs*?", "p.Lys103AsnfsTer?",
+                "c.123456G>A", "n.12C>T", "g.123456789del"]
 
 
 @pytest.mark.parametrize("change", REAL_CHANGES)
@@ -246,14 +247,39 @@ def test_real_hgvs_changes_pass(change):
     assert evidence.variants(one_variant("BRAF", change)) == [("BRAF", change)]
 
 
-# Refused by design: a start loss with an unknown consequence and a stop-codon extension are
-# not of the forms the kit's variant route writes for the evidence lookups.
-REFUSED_REAL = ["p.M1?", "p.*342Qext*5"]
+# Refused although real (docs/evidence.md says so, and the page lists them as not sent): a start
+# loss with an unknown consequence, a stop-codon extension, a bare frameshift with no stop, the
+# legacy stop written X, exon-level text, a fusion, a copy-number word.
+REFUSED_REAL = ["p.M1?", "p.*342Qext*5", "p.K103fs", "p.R213X", "exon 19 deletion", "fusion",
+                "amplification"]
 BAD_CHANGES = ["Smith", "20260203", "2026-02-03", "P-SECRETID", "p.Smith", "see note", "c.",
                "p.V", "", "Nov2026", "Jan032026", "Dec16", "Mar16th", "Nov16_2026", "M1234567",
                "S123456789", "E12345678901", "P0001", "D20260203", "K1A0B1",
                "c.1-800-555-0199", "g.2026-02-03", "n.555-1234", "c.20260203", "Jun2026=x",
-               "A1" + "bcdfghjklmnopqrstuvwxyzbcdfghj", "a@b.org", "https://x.org/a"]
+               "A1" + "bcdfghjklmnopqrstuvwxyzbcdfghj", "a@b.org", "https://x.org/a",
+               # a position never starts with 0
+               "P0001A", "P0001=", "P0001del", "A000001A", "c.0G>A", "p.V0E", "g.0del",
+               # a c. or n. position has at most 6 digits
+               "c.19800101C>T", "c.20260203A>G", "c.20260203=", "c.1800555-0199G>A",
+               "n.1234567del", "c.1234567+1G>A"]
+
+
+def test_spaces_around_a_gene_or_a_change_are_stripped_and_the_stripped_value_is_sent():
+    file = one_variant("  BRAF ", "\tp.V600E \n")
+    assert evidence.variants(file) == [("BRAF", "p.V600E")]
+    fake = Fake()
+    evidence.collect(file, sources=("civic",), fetch=fake)
+    assert fake.calls[0][1]["variables"]["profile"] == "BRAF V600E"
+
+
+def test_the_variants_left_out_are_listed_for_the_page_cut_to_40_characters():
+    file = add_version(one_variant("BRAF", "p.V600E"), [Entry(
+        kind="sequencing", name="t", details={"variants": [
+            {"gene": "EGFR", "change": "exon 19 deletion"}, {"gene": "BRAF", "change": "p.V600E"},
+            {"gene": "EML4-ALK", "change": "fusion " + "x" * 100}]})], "y")
+    assert evidence.left_out(file)[0] == "EGFR exon 19 deletion"
+    assert len(evidence.left_out(file)) == 2 and len(evidence.left_out(file)[1]) == 40
+    assert evidence.variants(file) == [("BRAF", "p.V600E")]
 
 
 @pytest.mark.parametrize("change", BAD_CHANGES + REFUSED_REAL)

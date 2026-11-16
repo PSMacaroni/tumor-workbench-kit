@@ -104,6 +104,10 @@ def _lookup(file, store) -> None:
     chosen = [key for key, m in evidence.SOURCES.items()
               if st.checkbox(m.ABOUT["name"], value=key in DEFAULT, key=f"ev-src-{key}")]
     plan = [q for q in evidence.queries(file) if q["source"] in chosen]
+    unsent = evidence.left_out(file)
+    if unsent:
+        st.caption("Not sent and not looked up, because they are not written as a gene symbol "
+                   "and an HGVS change: " + ", ".join(ui.code(x) for x in unsent))
     if not plan:
         st.caption("Nothing to look up: choose a service. A file without a sequenced variant "
                    "can still list trials for its cancer.")

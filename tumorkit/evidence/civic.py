@@ -7,7 +7,8 @@ molecular profile name", "Substring filtering on disease name", read 2026-11-16)
 can hold compound profiles ("BRAF V600E AND ...") and any disease whose name holds the cancer's
 name. Each item therefore keeps its own ``profile`` and ``disease``, and ``match`` says how its
 profile relates to the one asked for: "this variant", "compound profile" (the variant is one
-part of it), "another profile" or "a profile of the gene" (only a gene was asked for)."""
+part of it), "another profile", "a profile of the gene" (only a gene was asked for) or "profile
+not given" (CIViC gave the item no profile name)."""
 
 from __future__ import annotations
 

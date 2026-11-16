@@ -182,3 +182,18 @@ def test_a_predicted_effect_is_shown_as_a_model_inference_with_its_predictors(ap
     assert "-badge[model inference]" in text and "SIFT deleterious 0.02" in text
     saved = Store(tmp_path).load(PATIENT)
     assert sum(e.details.get("source") == "vep" for e in saved.active) == 3
+
+
+def test_a_variant_not_written_as_hgvs_is_listed_as_not_sent(app, tmp_path):
+    from tumorkit import synthetic
+    from tumorkit.model import Entry, add_version
+
+    store = Store(tmp_path)
+    synthetic.write(store)
+    store.save(add_version(store.load(PATIENT), [Entry(
+        kind="sequencing", name="fusion panel", details={"variants": [
+            {"gene": "EML4-ALK", "change": "fusion"}]})], "synthetic fusion"))
+    fake = Fake()
+    at = app(fake)
+    assert not at.exception and fake.calls == []
+    assert "Not sent and not looked up" in plain(at) and "`EML4-ALK fusion`" in plain(at)
