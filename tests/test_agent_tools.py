@@ -47,7 +47,8 @@ def _strings(x):
     if isinstance(x, str):
         yield x
     elif isinstance(x, dict):
-        for v in x.values():
+        for k, v in x.items():
+            yield k
             yield from _strings(v)
     elif isinstance(x, list):
         for v in x:
@@ -138,6 +139,31 @@ def test_an_unknown_tool_is_an_error(name):
     out = tools.call(FILES["SYN-CRC-001"], name, {})
     assert "unknown tool" in out["error"]
     assert len(out["error"]) < 200
+
+
+def test_long_keys_are_cut_too():
+    file = add_version(FILES["SYN-CRC-001"], [Entry(
+        kind="event", name="Synthetic event", date="2026-03-01", details={"k" * 1000: "v"})])
+    out = tools.call(file, "entry", {"id": file.entries[-1].id})
+    assert all(len(s) <= tools.CUT for s in _strings(out))
+
+
+def test_one_bad_entry_is_skipped_and_the_others_are_returned():
+    file = FILES["SYN-CRC-001"]
+    bad = replace(file, entries=tuple(replace(e, date=20250613) if e.id == "e0004" else e
+                                      for e in file.entries))
+    out = tools.call(bad, "timeline", {})
+    assert "error" not in out and out["skipped"] == ["e0004"]
+    ids = [e["ref"] for e in out["entries"]]
+    assert "e0004" not in ids and len(ids) == len(file.active) - 1
+    assert "error" not in tools.call(bad, "search", {"text": "CEA"})
+
+
+def test_search_does_not_read_a_stored_file_path():
+    file = add_version(FILES["SYN-CRC-001"], [Entry(
+        kind="document", name="Synthetic scan", date="2026-03-01",
+        details={"attachment": "attachments/zebra-notes.pdf", "facts": []})])
+    assert tools.call(file, "search", {"text": "zebra"})["total"] == 0
 
 
 def test_a_hand_edited_entry_does_not_crash_a_tool():

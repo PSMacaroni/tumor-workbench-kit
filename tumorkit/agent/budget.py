@@ -10,7 +10,9 @@ filled in when settled. ``reserve`` reads the total and inserts its row inside o
 ``Budget`` objects on one path cannot pass the cap together, on Linux and on Windows. Keep the
 ledger on a local disk: SQLite's locks are not reliable on network shares.
 
-A ledger that cannot be read refuses to spend; it is never reset to zero. Deleting the file does
+A ledger that cannot be read refuses to spend; it is never reset to zero. The database is made
+only when the file does not exist, so an emptied (zero-byte) or foreign file refuses too. A
+ledger held by another process past the 30-second wait is reported busy. Deleting the file does
 reset it, as with any file.
 """
 
@@ -43,24 +45,36 @@ class Budget:
     def __init__(self, path, cap_usd: float):
         self.path = Path(path)
         self.cap = _amount(cap_usd, "cap_usd")
+        if not self.path.exists():  # create the ledger now, so later opens never create one
+            with self._ledger():
+                pass
 
     @contextmanager
     def _ledger(self) -> Iterator[sqlite3.Connection]:
-        """One transaction holding the write lock; a ledger that cannot be read is OverBudget."""
+        """One transaction holding the write lock; a ledger that cannot be read is OverBudget.
+        An existing file is opened without creating anything, so an emptied or foreign file
+        (no ledger table) refuses to spend instead of starting again at zero."""
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with closing(sqlite3.connect(self.path, timeout=30, isolation_level=None)) as db:
+            new = not self.path.exists()
+            if new:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            uri = self.path.resolve().as_uri() + ("?mode=rwc" if new else "?mode=rw")
+            with closing(sqlite3.connect(uri, uri=True, timeout=30,
+                                         isolation_level=None)) as db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
-                    db.execute(_TABLE)
+                    if new:
+                        db.execute(_TABLE)
                     yield db
                 except BaseException:
                     db.execute("ROLLBACK")
                     raise
                 db.execute("COMMIT")
         except (sqlite3.Error, OSError) as err:
-            raise OverBudget(f"the ledger {self.path.name} cannot be read ({err}); "
-                             "refusing to spend") from None
+            busy = isinstance(err, sqlite3.OperationalError) and (
+                "locked" in str(err) or "busy" in str(err))
+            what = "is busy (another process holds it)" if busy else f"cannot be read ({err})"
+            raise OverBudget(f"the ledger {self.path.name} {what}; refusing to spend") from None
 
     def _totals(self, db) -> tuple[float, float]:
         spent, held = db.execute(

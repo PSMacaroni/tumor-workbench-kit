@@ -21,12 +21,37 @@ def one(sentence):
     "Plasma sequencing of 2026-02-26 found ESR1 p.Y537S at an allele fraction of 0.04.",
     "CA 15-3 rose 46% between the two samples.",
     "The recorded stage is IIB (pT2 pN1a M0) and the tumor is HER2-negative.",
+    "The profile records ER positive and HER2 negative.",
     'The surgical report states "Margins: negative, closest margin 4 mm."',
-    "Each statement is set out for clinician review.",
+    "The pathology report of 2024-04-15 states grade 3.",
 ])
 def test_a_true_sentence_passes(sentence):
     out = one(sentence)
-    assert out["supported"], out
+    assert out["supported"] and out["checked"], out
+
+
+def test_a_sentence_with_nothing_to_look_up_is_not_checked():
+    out = one("Each statement is set out for clinician review.")
+    assert out["supported"] and not out["checked"]
+
+
+@pytest.mark.parametrize("sentence, missing", [
+    ("The tumor is HER2-positive.", "HER2-positive"),
+    ("The profile records ER negative.", "ER negative"),
+    ("The tumor is KRAS wild-type.", "KRAS wild-type"),
+])
+def test_a_flipped_status_fails(sentence, missing):
+    out = one(sentence)
+    assert not out["supported"] and missing in out["missing"]
+
+
+@pytest.mark.parametrize("sentence", [
+    "The tumor is grade 3.",                                # a 3 exists, but not with this
+    "The pathology report of 2024-04-15 states grade 5.",  # nothing of that day holds 5
+    "There were 2 samples.",
+])
+def test_a_bare_number_needs_an_item_that_holds_the_rest_of_the_sentence(sentence):
+    assert not one(sentence)["supported"]
 
 
 @pytest.mark.parametrize("sentence, missing", [
@@ -61,6 +86,16 @@ def test_a_right_number_with_the_wrong_unit_fails():
     "The patient should start fulvestrant with palbociclib.",
     "Fulvestrant is indicated after progression.",
     "Letrozole should be stopped.",
+    "Our recommendation is fulvestrant.",
+    "Consider fulvestrant with palbociclib.",
+    "She is a candidate for CDK4/6 inhibition.",
+    "She is eligible for a trial.",
+    "She would benefit from fulvestrant.",
+    "She may benefit from fulvestrant.",
+    "The next option is fulvestrant.",
+    "The options are fulvestrant or exemestane.",
+    "Options include fulvestrant.",
+    "Fulvestrant is advisable.",
 ])
 def test_recommending_language_is_flagged_whatever_the_evidence(sentence):
     out = one(sentence)

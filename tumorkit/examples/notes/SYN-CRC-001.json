@@ -9,7 +9,7 @@
      "usage": {"input_tokens": 1450, "output_tokens": 36}},
     {"text": "", "tool_calls": [{"name": "search", "args": {"text": "tumor board"}}],
      "usage": {"input_tokens": 5300, "output_tokens": 24}},
-    {"text": "The profile records adenocarcinoma of the sigmoid colon with liver metastases, Stage IVA.\nTumor sequencing of 2025-06-24 found KRAS p.G12D, APC p.R1450* and TP53 p.R273H.\nFOLFOX with bevacizumab started on 2025-07-07.\nCEA was 86 ng/mL on 2025-06-13, 31 ng/mL on 2025-08-19, 9.6 ng/mL on 2025-10-21 and 6.2 ng/mL on 2026-01-20.\nHemoglobin was 12.4 g/dL on 2025-10-21, against a reference of 13.5 to 17.5.\nThe CT of 2025-10-28 reads as response and the CT of 2026-02-03 as stable.\nThe tumor board review of 2026-02-10 records that liver surgery is to be discussed.\nEach statement above is observed in the record and is set out for clinician review.",
+    {"text": "The profile records adenocarcinoma of the sigmoid colon with liver metastases, Stage IVA.\nTumor sequencing of 2025-06-24 found KRAS p.G12D, APC p.R1450* and TP53 p.R273H.\nFOLFOX with bevacizumab started on 2025-07-07.\nCEA was 86 ng/mL on 2025-06-13, 31 ng/mL on 2025-08-19, 9.6 ng/mL on 2025-10-21 and 6.2 ng/mL on 2026-01-20.\nHemoglobin was 12.4 g/dL on 2025-10-21, against a reference of 13.5 to 17.5.\nThe CT of 2025-10-28 reads as response and the CT of 2026-02-03 as stable.\nThe tumor board review of 2026-02-10 records that liver surgery is to be discussed.",
      "tool_calls": [], "usage": {"input_tokens": 6600, "output_tokens": 175}}
   ]
 }

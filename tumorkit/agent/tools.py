@@ -11,8 +11,11 @@ can be cited has its own ``ref`` and its ``evidence`` label (observed, model inf
 hypothesis), and ``entry_ids`` when it rests on entries.
 
 Results hold derived facts only: no attachment, no whole document, no file name or author, and
-every string is cut to ``CUT`` characters (a fact's own sentence fits). A result never echoes
-the model's arguments back, so a note cannot ground a name the model made up by asking for it.
+every string is cut to ``CUT`` characters (a fact's own sentence fits). A ``search`` snippet can
+come from a document's text: a short stretch around the match, never the document. A result
+never echoes the model's arguments back, so a note cannot ground a name the model made up by
+asking for it. An entry a hand-edited file holds with fields of the wrong type is skipped (the
+timeline lists it under ``skipped``) rather than failing the tool.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from tumorkit import timeline
 from tumorkit import workbench as registry
@@ -64,7 +67,7 @@ def _plain(x):
     if isinstance(x, float):
         return x if math.isfinite(x) else None
     if isinstance(x, dict):
-        return {str(k): _plain(v) for k, v in x.items()}
+        return {_cut(str(k)): _plain(v) for k, v in x.items()}
     if isinstance(x, (list, tuple)):
         return [_plain(v) for v in x]
     return _cut(str(x))
@@ -123,13 +126,22 @@ def events(file: PatientFile, start: str | None = None, end: str | None = None) 
     for label, d in (("start", start), ("end", end)):
         if d is not None and not is_date(d):
             raise ValueError(f"{label}: a date like 2026-03-14 is needed")
+    sound = tuple(e for e in file.entries if _sound(e))
     rows = []
-    for row in timeline.events(file):
+    for row in timeline.events(replace(file, entries=sound)):
         d = row["date"]
         if (start or end) and (d is None or (start and d < start) or (end and d > end)):
             continue
         rows.append({**_entry(file, file.entry(row["entry_id"])), "lane": row["lane"]})
-    return {"entries": rows}
+    skipped = [str(e.id)[:QUOTE] for e in file.active if not _sound(e)]
+    return {"entries": rows, **({"skipped": skipped} if skipped else {})}
+
+
+def _sound(e: Entry) -> bool:
+    """An entry whose fields have the types the timeline sorts and shows (a hand-edited file
+    may hold one that does not)."""
+    return (all(isinstance(x, str) for x in (e.id, e.kind, e.name, e.result))
+            and all(x is None or is_date(x) for x in (e.date, e.end_date)))
 
 
 def findings(file: PatientFile, workbench: str | None = None) -> dict:
@@ -200,8 +212,10 @@ def search(file: PatientFile, text: str) -> dict:
     if len(q) < 2:
         raise ValueError("text: at least two characters")
     hits = []
-    for e in by_date(file.active):
-        fields = [("name", e.name), ("result", e.result), *_texts(e.details, "details")]
+    for e in by_date(e for e in file.active if _sound(e)):
+        details = e.details if isinstance(e.details, dict) else {}
+        details = {k: v for k, v in details.items() if k != "attachment"}  # a stored file's path
+        fields = [("name", e.name), ("result", e.result), *_texts(details, "details")]
         for where, s in fields:
             i = s.lower().find(q)
             if i >= 0:

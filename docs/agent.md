@@ -1,7 +1,8 @@
 # The agent safety layer (`tumorkit/agent/`)
 
-What lets a language model write a note about one patient file without saying more than the
-file holds, without passing a spending cap and without sending local data to a service. The kit
+What lets a language model write a note about one patient file with every date, value, name and
+quote in it looked up in the file, without passing a spending cap and without sending local data
+to a service. The kit
 ships no vendor client: a model is a small protocol, and a scripted client replays a saved
 conversation so tests and the app run offline.
 
@@ -9,8 +10,8 @@ conversation so tests and the app run offline.
  client.complete ──► tool calls ──► tools.call(file, name, args) ──► results (plain JSON, refs)
       ▲    budget.reserve(worst case) before every call; settle after          │
       └──────────────────────── messages ◄───────────────────────────────────────┘
- note text ──► grounding.check ──► supported sentences kept, the rest withheld with the reason
-           └─► chain.link     ──► per sentence: the refs behind it and their evidence labels
+ note text ──► grounding.check ──► sentences whose facts are found kept, the rest withheld
+           └─► chain.link     ──► per sentence: the items it cites and their evidence labels
 ```
 
 ## Tools (`tools.py`)
@@ -43,8 +44,10 @@ finding or an alert carries its own) and `entry_ids` when it rests on entries.
 
 Results hold derived facts only: no attachment, no document text, no file name (`Entry.source`)
 and no author; every string is cut to 300 characters, so a fact's sentence or an evidence
-statement fits and a document does not. A result never echoes the model's arguments, so a note
-cannot ground a name the model made up by searching for it.
+statement fits and a document does not. A `search` snippet (about 120 characters around the
+match) can come from a document's text. A result never echoes the model's arguments, so a note
+cannot ground a name the model made up by searching for it. An entry of a hand-edited file
+whose fields have the wrong types is skipped (`timeline` lists it under `skipped`).
 
 ## The spending cap (`budget.py`)
 
@@ -53,27 +56,42 @@ holds the worst-case cost of one call and raises `OverBudget` if spent plus held
 pass the cap; `settle(token, actual)` swaps the hold for the real cost. `spent()` and
 `remaining()` read it. The check and the insert run in one `BEGIN IMMEDIATE` transaction, so two
 processes or two `Budget` objects on one path cannot pass the cap together, on Linux and on
-Windows. A ledger that cannot be read refuses to spend and is never reset; a negative, NaN or
-infinite amount is refused. Keep the ledger on a local disk, not a network share.
+Windows. A ledger that cannot be read refuses to spend and is never reset: the database is made
+only when the file does not exist, so an emptied or foreign file refuses too. A ledger another
+process holds past the 30-second wait is reported busy. A negative, NaN or infinite amount is
+refused. Keep the ledger on a local disk, not a network share.
 
 ## Grounding (`grounding.py`)
 
-`check(note, results)` gives each sentence `supported`, `missing` and `recommends`. A sentence is
-supported when its numbers (at the precision shown, with their unit when it gives one), ISO
-dates, names (tokens with letters and digits such as ESR1, p.Y537S or pT2, or in capitals such as
-KRAS or CT), quoted values and links all appear in the results, and it has no language that recommends
-a treatment ("should start", "we recommend", "is indicated"). Deterministic, no model.
+`check(note, results)` gives each sentence `checked`, `supported`, `missing` and `recommends`.
+Deterministic, no model. It looks up what a sentence holds:
 
-It checks the facts a sentence names, not its prose: a sentence with no number, date, name or
-quote passes, and a wrong word ("fell" for "rose") is not caught. Dates written in words
-("10 February 2026") are not read as dates; ask the model for ISO dates.
+- a number with a unit, at the precision shown and with that unit (38 ng/mL does not match a
+  38 U/mL);
+- a bare number, in a result item (an entry, a finding, an alert) that also holds another of the
+  sentence's dates, names, numbers with units or quotes, so "grade 3" does not pass because some
+  3 is somewhere in the results;
+- ISO dates; names (tokens with letters and digits such as ESR1, p.Y537S or pT2, or in capitals
+  such as KRAS or CT); a name with a status word (HER2-negative, ER positive, KRAS wild-type:
+  positive, negative, mutant, wild-type, amplified, high, low, present, absent) as that pair in
+  one string of the results or as a field and its value; quoted values; links.
 
+**What "supported" means:** every date, number with its unit, name, quote and link in the
+sentence was found in the tool results, and no recommending phrase was found. **What it does not
+mean:** it does not check what the sentence says about them (a rise written as a fall, a relation
+between two facts), drug names in lower case, or the context of a bare number beyond the item
+that holds it. Recommending language ("should start", "our recommendation", "consider ...",
+"candidate for", "may benefit", "options include") is caught by a list of phrases, which a model
+can phrase around. A sentence with nothing to look up is not checked (`checked` False; the app
+shows it with a "not checked" chip). Dates written in words ("10 February 2026") are not read as
+dates; ask the model for ISO dates. Read the entries behind each sentence.
 ## The evidence chain (`chain.py`)
 
-`link(note, results)` gives each sentence the items it rests on (`refs`, each with its `ref`,
+`link(note, results)` gives each sentence the items it cites (`refs`, each with its `ref`,
 `evidence` and the `tool` that returned it) and the entry ids behind them (`entries`). An item
-is linked by the sentence's dates, names, numbers with units and quotes; a date alone does not
-link every value of that day.
+is linked by the sentence's dates, names, numbers with units, quotes and links; a date alone does
+not link every value of that day. The labels are those of what a sentence cites, not a label of
+the sentence: the app's chips say so.
 
 ## Writing a note (`note.py`)
 
@@ -81,14 +99,18 @@ link every value of that day.
 (input, output) tokens. Before each call the loop reserves the worst case (the messages and tool
 schemas at 2 characters a token, plus `MAX_OUTPUT_TOKENS` of output); it runs the tool calls
 through `tools.call`; it stops before a call the cap cannot hold, after `max_steps` calls, when an
-answer is not in the protocol's shape or costs more than its worst case. Then every sentence
-`grounding.check` does not support is withheld. `Note` has `text` (the supported sentences, one a
-line), `sentences` (grounding plus chain, supported ones only), `withheld` (sentence and why),
+answer is not in the protocol's shape or costs more than its worst case, and when a call cannot
+be recorded in the ledger (that call counts at its worst case). Tool calls past 8 in one answer
+are not run, and a tool message tells the model so. Then a sentence is withheld when
+`grounding.check` does not support it, or when it names an evidence label in words (observed,
+inference, hypothesis) that what it cites does not carry. `Note` has `text` (the kept sentences,
+one a
+line), `sentences` (grounding plus chain, kept ones only), `withheld` (sentence and why),
 `spend_usd`, `steps` and `stopped` (why it stopped early, or "").
 
 **Data rule.** A client has `remote: bool`, True for anything that sends data to a service
-(an object without the attribute counts as remote). `write` refuses a file whose `kind` is
-`local` with a remote client, before any call; synthetic and public files may go.
+(an object without the attribute counts as remote). `write` sends a remote client only files
+whose `kind` is `synthetic` or `public`; any other file is refused before any call.
 
 ### Adding a client
 

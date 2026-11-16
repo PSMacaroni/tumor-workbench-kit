@@ -68,6 +68,17 @@ def test_a_corrupt_ledger_refuses_to_spend(tmp_path):
         b.remaining()
 
 
+def test_an_emptied_ledger_does_not_start_again_at_zero(tmp_path):
+    path = tmp_path / "ledger.sqlite"
+    b = Budget(path, 1.0)
+    b.reserve(0.9)
+    path.write_bytes(b"")  # truncated to zero bytes
+    for again in (b, Budget(path, 1.0)):
+        with pytest.raises(OverBudget, match="cannot be read"):
+            again.reserve(0.9)
+    assert path.stat().st_size == 0  # nothing was created in it
+
+
 @pytest.mark.parametrize("amount", [-0.1, float("nan"), float("inf"), "0.1", True, None])
 def test_bad_amounts_are_refused(tmp_path, amount):
     b = Budget(tmp_path / "ledger.sqlite", 1.0)

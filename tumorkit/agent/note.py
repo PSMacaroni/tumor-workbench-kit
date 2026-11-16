@@ -1,6 +1,8 @@
 """Write a case note through the safety layer: the model calls tools over one file, every call is
-reserved against the spending cap first, and every sentence the grounding check does not support
-is withheld.
+reserved against the spending cap first, and a sentence is withheld when a date, value, name,
+quote or link in it is not found in what the tools returned, when it recommends, or when it gives
+itself an evidence label that what it cites does not carry (``grounding`` says what this
+checks and what it does not).
 
 A client is anything with ``complete(messages, tools) -> {"text", "tool_calls", "usage"}`` and a
 ``remote`` attribute. ``ScriptedClient`` replays saved answers, so tests and demos run offline;
@@ -26,14 +28,14 @@ from tumorkit.model import PatientFile
 SYSTEM = (
     "You write a short case note about one patient file for a clinician. You cannot see the "
     "file: call the tools to read it. State only what the tools return: dates, values with their "
-    "units, gene and variant names exactly as given, and say which statements are observed, a "
-    "model inference or a hypothesis, as each item's evidence label says. Never recommend a "
-    "treatment or a test; the clinician decides. When you have what you need, reply with the "
+    "units, gene and variant names exactly as given. Never recommend a treatment or a test; the "
+    "clinician decides. When you have what you need, reply with the "
     "note as plain sentences and no tool calls.")
 MAX_OUTPUT_TOKENS = 4096    # the worst case reserved before each call assumes no longer reply
 CHARS_PER_TOKEN = 2         # tokenizers average about 4 characters a token; 2 overestimates
 MAX_CALLS_PER_STEP = 8      # tool calls past this in one answer are not run
 SCRIPTS = Path(__file__).resolve().parents[1] / "examples" / "notes"
+REMOTE_OK = ("synthetic", "public")  # the file kinds a remote client may be sent
 
 
 class Client(Protocol):
@@ -94,11 +96,12 @@ def _calls(answer) -> list | None:
 def write(file: PatientFile, client: Client, budget: Budget, *, price,
           max_steps: int = 8) -> Note:
     """A note on ``file`` by ``client``. ``price`` is dollars per million (input, output)
-    tokens. Never sends a local file to a remote client; stops before a call that could pass
-    the cap, after ``max_steps`` calls, or when an answer is not in the protocol's shape."""
-    if file.kind == "local" and getattr(client, "remote", True):
-        return Note(stopped="this file holds local data and the client sends data to a service; "
-                            "only synthetic or public files go to a remote client")
+    tokens. Sends only synthetic or public files to a remote client; stops before a call that
+    could pass the cap, after ``max_steps`` calls, when an answer is not in the protocol's
+    shape, or when a call cannot be recorded in the ledger (counted at its worst case)."""
+    if file.kind not in REMOTE_OK and getattr(client, "remote", True):
+        return Note(stopped=f"this file holds {file.kind} data and the client sends data to a "
+                            "service; only synthetic or public files go to a remote client")
     if not (isinstance(price, (list, tuple)) and len(price) == 2 and all(map(_finite, price))):
         return Note(stopped="price: two finite amounts (input, output) per million tokens")
     schemas = tools.schemas()
@@ -122,28 +125,36 @@ def write(file: PatientFile, client: Client, budget: Budget, *, price,
         try:
             answer = client.complete(messages, schemas)
         except Exception as err:  # noqa: BLE001  any client's failure; the call may have run
-            budget.settle(token, worst)
-            spend += worst
-            stopped = f"the client failed on call {steps} ({type(err).__name__})"
-            break
+            answer, stopped = None, f"the client failed on call {steps} ({type(err).__name__})"
         cost = _cost(answer.get("usage") if isinstance(answer, dict) else None, price)
-        cost = worst if cost is None else cost  # usage unknown: charge the worst case
-        budget.settle(token, cost)
+        cost = worst if cost is None else cost  # usage unknown, or a failure: the worst case
         spend += cost
+        try:
+            budget.settle(token, cost)
+        except (OverBudget, ValueError) as err:  # the hold stays in the ledger: worst case
+            spend += worst - cost
+            stopped = stopped or f"call {steps} could not be recorded in the ledger: {err}"
+        if stopped:
+            break
         calls = _calls(answer)
         if calls is None:
             stopped = f"answer {steps} is not in the client protocol's shape"
         elif cost > worst + 1e-12:
             stopped = f"call {steps} cost more than its worst case"
         elif calls:
+            run = calls[:MAX_CALLS_PER_STEP]
             messages.append({"role": "assistant", "content": answer.get("text", ""),
-                             "tool_calls": calls[:MAX_CALLS_PER_STEP]})
-            for c in calls[:MAX_CALLS_PER_STEP]:
+                             "tool_calls": run})
+            for c in run:
                 result = tools.call(file, c.get("name"), c.get("args", {}))
                 messages.append({"role": "tool", "name": result["tool"],
                                  "content": json.dumps(result)})
                 if "error" not in result:
                     results.append(result)
+            if len(calls) > len(run):
+                messages.append({"role": "tool", "name": "", "content": json.dumps(
+                    {"error": f"{len(calls) - len(run)} tool calls past the first "
+                              f"{MAX_CALLS_PER_STEP} in one answer were not run"})})
         else:
             text = answer.get("text", "")
             if not text.strip():
@@ -156,15 +167,20 @@ def _finish(text: str, results: list, spend: float, steps: int, stopped: str) ->
     kept, withheld = [], []
     checks, chains = grounding.check(text, results), chain.link(text, results)
     for check, links in zip(checks, chains, strict=True):  # both split by grounding.sentences
-        if check["supported"]:
-            kept.append({**check, **links})
-            continue
         why = []
         if check["missing"]:
             why.append("not in the tool results: " + ", ".join(check["missing"]))
         if check["recommends"]:
             why.append("recommends: " + ", ".join(check["recommends"]))
-        withheld.append({"sentence": check["sentence"], "why": "; ".join(why)})
+        stated = grounding.labels(check["sentence"])
+        cited = {r["evidence"] for r in links["refs"]}
+        if stated and not stated <= cited:
+            why.append(f"it calls itself {', '.join(sorted(stated))}; what it cites is "
+                       f"{', '.join(sorted(cited)) or 'nothing'}")
+        if why:
+            withheld.append({"sentence": check["sentence"], "why": "; ".join(why)})
+        else:
+            kept.append({**check, **links})
     return Note("\n".join(s["sentence"] for s in kept), kept, withheld, spend, steps, stopped)
 
 
