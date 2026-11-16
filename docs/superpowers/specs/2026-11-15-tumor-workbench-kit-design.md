@@ -83,6 +83,7 @@ tumorkit/                  the library (standard library only)
   timeline.py              ordered events, the file as of a version, diff of two versions
   overview.py              overview cards and the attention queue across workbenches
   synthetic.py             builds the two synthetic patients from examples/
+  examples/                the two hand-written stories; inside the package so they ship with it
   intake/
     __init__.py            Result, Rejected, Adapter, ADAPTERS, detect(), ingest()
     labs_csv.py  variants.py  document.py  imaging_report.py        adapted from MuFFLe++
@@ -93,7 +94,6 @@ tumorkit/                  the library (standard library only)
     labs.py  sequencing.py  documents.py  imaging.py
 app/                       the demo app (Streamlit)
   streamlit_app.py  pages/  theme.css  charts.py
-examples/                  hand-written synthetic import files
 tests/
 docs/
 ```
@@ -161,6 +161,8 @@ Inside that rule:
   free text and does not claim to: a pattern-based scrubber would give false assurance.
   `docs/privacy.md` says this plainly.
 - `Entry.source` keeps the route and the file's base name, so a person can recognize an import.
+  The `dicom` route is the exception: it never echoes the file's name, in a source or in a
+  refusal, because exported scan files are often named after the patient.
 
 (Claude's call, from the project's standing rule that no real patient data enters.)
 
@@ -225,7 +227,7 @@ with route detection, example files and the refused rows) → a page per workben
 every workbench and route). It reuses the light clinical theme of MuFFLe++. No hackathon or demo
 wording inside the app, as in MuFFLe++.
 
-### Synthetic examples (`examples/`, `tumorkit/synthetic.py`)
+### Synthetic examples (`tumorkit/examples/`, `tumorkit/synthetic.py`)
 Two patients written by hand and labeled synthetic in the file kind, the title and every page: one
 breast, one colorectal. Each has labs over time, a pathology report, a sequencing file, imaging
 reports and treatment lines, plus one sample file per intake route.
@@ -263,3 +265,13 @@ Added after a fresh reader checked this document (2026-11-15):
 - Dates are stored as ISO dates, with a fixed fake anchor for relative files.
 - A rise rule applies only to the cancers its source covers; none is shipped for colorectal.
 - No deadline: built in the order above, in one session where possible.
+
+Added during the build, after reviews of each part (2026-11-15):
+- Alerts carry a stable `key` like findings, and the comparison of two versions matches by it.
+- The comparison always reads forward in time, whichever order the two versions are given in.
+- An imaging alert comes from the newest report that states a status, so a later report that
+  states response or stable disease clears an earlier progression alert.
+- A value whose reading is ambiguous (a thousands separator that could be a decimal) is refused,
+  never guessed.
+- The example stories live inside the package (`tumorkit/examples/`), each with a `story.json`
+  that lists its imports in order.
