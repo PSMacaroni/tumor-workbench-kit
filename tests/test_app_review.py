@@ -50,11 +50,43 @@ def test_marking_a_finding_shows_the_mark_after_a_rerun(tmp_path, monkeypatch):
     assert (stored.key, stored.verdict, stored.note, stored.by) == (
         finding.key, "disagree", note, "reader")
     assert stored.version == len(Store(tmp_path).load(PATIENT).versions)
-    text = shown(at)
-    assert "Latest mark: **disagree** by reader" in text
-    assert r'Checked' in text and r"\<b\>\*bold\*\</b\> \# done" in text  # escaped
+    from app import ui
+
+    (line,) = [c.value for c in at.main.get("caption") if c.value.startswith("Latest mark:")]
+    assert line.startswith("Latest mark: **disagree** by reader at `")
+    assert line.endswith(f"on version {stored.version}  \nNote: {ui.esc(note)}")  # escaped
+    assert r"\<b\>\*bold\*\</b\> \# done" in line
     assert at.text_area(key=f"{key}-note").value == ""
     assert Store(tmp_path).problems() == {}  # the patient file is unchanged and readable
+
+
+def test_a_shared_key_says_where_the_mark_was_made_and_repeats_are_skipped(tmp_path, monkeypatch):
+    """A small workbench in place of labs: a finding given twice, an alert with the finding's
+    key and an empty ``opens``."""
+    import dataclasses
+
+    from tumorkit import workbench
+    from tumorkit.model import OBSERVED, Alert, Finding
+
+    def findings(file):
+        return [Finding("fake:same", "Stated twice", OBSERVED, "labs")] * 2
+
+    def alerts(file):
+        return [Alert("Raised on the same thing", OBSERVED, "fake rule", key="fake:same",
+                      opens=())]
+
+    monkeypatch.setitem(workbench.REGISTRY, "labs", dataclasses.replace(
+        workbench.load_all()["labs"], findings=findings, alerts=alerts))
+    at = run(tmp_path, monkeypatch, PATIENT)
+    assert not at.exception
+    assert len([b for b in at.main.get("button") if b.key == "review-finding-fake:same-agree"]) == 1
+    at.button(key="review-alert-fake:same-unsure").click().run()
+    assert not at.exception
+    lines = [c.value for c in at.main.get("caption") if c.value.startswith("Latest mark")]
+    assert any(t.startswith("Latest mark on the alert: **unsure**") for t in lines)
+    assert any(t.startswith("Latest mark: **unsure**") for t in lines)
+    (stored,) = Ledger(tmp_path).marks(PATIENT)
+    assert (stored.what, stored.workbench) == ("alert", "")
 
 
 def test_the_ledger_page_shows_the_summary_and_the_latest_marks(tmp_path, monkeypatch):

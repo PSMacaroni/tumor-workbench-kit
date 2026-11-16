@@ -12,13 +12,14 @@ import streamlit as st
 
 from app import ui
 from tumorkit import review
-from tumorkit.model import Alert, _now
+from tumorkit.model import now
 
 BUTTONS = (("agree", "Agree"), ("disagree", "Disagree"), ("unsure", "Unsure"))
 READER = "review-by"  # the "Marked by" field; accounts and sign-in are left out
 LATEST = 50
 NOT_TRAINED = ("Nothing trains on these marks and no rule changes because of them; a share "
                "disagreed is a count of readers' judgments, not a measured error rate.")
+AS_MARKED = "Each text is the finding or alert as it read when it was marked."
 
 
 def render(file, store) -> None:
@@ -43,31 +44,32 @@ def render(file, store) -> None:
     stale = [r for r in rows if r["stale"]]
     if stale:
         st.markdown("#### Marks on findings no longer produced")
-        st.caption("The record or a rule changed since these marks were made.")
+        st.caption("The record or a rule changed since these marks were made. " + AS_MARKED)
         ui.table([{"Finding": ui.esc(r["text"]), "Mark": ui.esc(r["mark"].verdict),
                    "On version": ui.esc(r["mark"].version), "Note": ui.esc(r["mark"].note)}
                   for r in stale])
 
 
-def said(mark) -> str:
-    """The latest mark in one line of Markdown (outside text escaped)."""
+def said(mark, what: str = "") -> str:
+    """The latest mark in one line of Markdown (outside text escaped). A finding and an alert
+    that share a key share a mark; when it was made on the other one, the line says so."""
     if mark is None:
         return "Not marked yet."
-    line = (f"Latest mark: **{ui.esc(mark.verdict)}** by {ui.esc(mark.by or 'no name')} at "
-            f"{ui.code(mark.at[:16])}, on version {ui.esc(mark.version)}")
+    other = f" on the {ui.esc(mark.what)}" if what and mark.what != what else ""
+    line = (f"Latest mark{other}: **{ui.esc(mark.verdict)}** by "
+            f"{ui.esc(mark.by or 'no name')} at {ui.code(mark.at[:16])}, on version "
+            f"{ui.esc(mark.version)}")
     return line + (f"  \nNote: {ui.esc(mark.note)}" if mark.note else "")
 
 
 def mark_controls(file, item, ledger, key: str) -> None:
     """The latest mark on one finding or alert, a note box and the three buttons. ``key`` must
     be unique on the page."""
-    what, item_key, text, wb = (("alert", item.key, item.what, item.opens[0])
-                                if isinstance(item, Alert) else
-                                ("finding", item.key, item.text, item.workbench))
+    what, item_key, text, wb = review.about(item)
     if not item_key:
         st.caption("This has no stable key, so it cannot be marked.")
         return
-    st.caption(said(ledger.current(file.id).get(item_key)))
+    st.caption(said(ledger.current(file.id).get(item_key), what))
     st.text_area("Note", key=f"{key}-note", height=68, max_chars=review.NOTE_CHARS,
                  placeholder="Note (optional)", label_visibility="collapsed")
     about = {"file_id": file.id, "key": item_key, "what": what, "version": file.latest.n,
@@ -84,7 +86,7 @@ def _mark(ledger, about: dict, verdict: str, key: str) -> None:
     note = st.session_state.get(f"{key}-note") or ""
     by = (st.session_state.get(READER) or "reader").strip()
     try:
-        ledger.add(review.Mark(**about, verdict=verdict, note=note, by=by, at=_now()))
+        ledger.add(review.Mark(**about, verdict=verdict, note=note, by=by, at=now()))
     except ValueError as err:
         st.session_state[f"{key}-refused"] = str(err)
         return
@@ -110,6 +112,7 @@ def _ledger_page(ledger, store) -> None:
     st.caption("Each finding's latest mark counts once. Cut-off: "
                + ui.source(review.MIN_MARKS_SOURCE))
     st.markdown("#### Latest marks")
+    st.caption(AS_MARKED)
     chips = {file_id: _file_chip(store, file_id) for file_id in ledger.ids()}
     ui.table([{"When": ui.code(m.at[:16]), "File": f"{ui.code(m.file_id)} {chips[m.file_id]}",
                "On": ui.esc(m.what),

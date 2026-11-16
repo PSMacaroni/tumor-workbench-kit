@@ -20,12 +20,13 @@ from datetime import datetime
 from pathlib import Path
 
 from tumorkit import timeline
-from tumorkit.model import PLACEHOLDER, Source, _now, count
-from tumorkit.store import _ID
+from tumorkit.model import PLACEHOLDER, Alert, Source, count, now
+from tumorkit.store import FILE_ID
 
 WHAT = ("finding", "alert")
 VERDICTS = ("agree", "disagree", "unsure", "withdrawn")
 TEXT_CHARS = 300   # the finding's words kept with a mark
+KEY_CHARS = 300    # a longer key is refused (the kit's keys are tens of characters)
 NOTE_CHARS = 2000  # a note longer than this is refused, so one line stays short
 MIN_MARKS = 5
 MIN_MARKS_SOURCE = Source(PLACEHOLDER, "under 5 marks a share disagreed is not shown; a round "
@@ -51,11 +52,13 @@ class Mark:
 
 def _check(m: Mark) -> Mark:
     """``m`` with its text cut to TEXT_CHARS, or ValueError naming the field that is wrong."""
-    if not isinstance(m.file_id, str) or not _ID.fullmatch(m.file_id):
+    if not isinstance(m.file_id, str) or not FILE_ID.fullmatch(m.file_id):
         raise ValueError(f"file_id: {str(m.file_id)[:40]!r} is not a file id (letters, digits, "
                          "dot, dash, underscore)")
     if not isinstance(m.key, str) or not m.key.strip():
         raise ValueError("key: the finding's or alert's key is needed")
+    if len(m.key) > KEY_CHARS:
+        raise ValueError(f"key: longer than {KEY_CHARS} characters")
     if m.what not in WHAT:
         raise ValueError(f"what: {str(m.what)[:40]!r} is not one of {', '.join(WHAT)}")
     if m.verdict not in VERDICTS:
@@ -85,13 +88,13 @@ class Ledger:
 
     def _path(self, file_id) -> Path:
         # a file id becomes a file name, so it is checked before it touches the disk
-        if not isinstance(file_id, str) or not _ID.fullmatch(file_id):
+        if not isinstance(file_id, str) or not FILE_ID.fullmatch(file_id):
             raise ValueError(f"file_id: {str(file_id)[:40]!r} is not a file id")
         return self.folder / f"{file_id}.jsonl"
 
     def ids(self) -> list[str]:
         """Every file id with marks."""
-        return sorted(p.stem for p in self.folder.glob("*.jsonl") if _ID.fullmatch(p.stem))
+        return sorted(p.stem for p in self.folder.glob("*.jsonl") if FILE_ID.fullmatch(p.stem))
 
     def add(self, mark: Mark) -> Mark:
         """Check ``mark`` and append it as one line; returns what was stored."""
@@ -124,7 +127,8 @@ class Ledger:
                 mark = _check(Mark(**{k: d[k] for k in _NAMES if k in d}))
                 if mark.file_id != file_id:
                     raise ValueError("another file's mark")
-            except (UnicodeDecodeError, ValueError, TypeError):
+            except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
+                # RecursionError: json.loads on a deeply nested line, such as "[" * 100_000
                 damaged += 1
                 continue
             out.append(mark)
@@ -146,7 +150,7 @@ class Ledger:
         latest = self.current(file_id).get(key) if isinstance(key, str) else None
         if latest is None:
             raise ValueError(f"key: {str(key)[:40]!r} has no mark to withdraw")
-        return self.add(replace(latest, verdict="withdrawn", note="", by=by, at=_now()))
+        return self.add(replace(latest, verdict="withdrawn", note="", by=by, at=now()))
 
     def problems(self) -> dict[str, str]:
         """File id to what was skipped, for every file with damaged lines."""
@@ -164,23 +168,28 @@ def _ends_with_newline(path: Path) -> bool:
         return f.read(1) == b"\n"
 
 
+def about(item) -> tuple[str, str, str, str]:
+    """What a mark records of a Finding or an Alert: (what, key, text, workbench). An alert's
+    workbench is the one it opens ("" when ``opens`` is empty)."""
+    if isinstance(item, Alert):
+        return "alert", item.key, item.what, item.opens[0] if item.opens else ""
+    return "finding", item.key, item.text, item.workbench
+
+
 def status(file, ledger: Ledger) -> list[dict]:
     """Every current finding and alert of ``file`` with its latest mark (or None), then the
     marks whose key no longer comes out of any workbench (``stale``). An alert without a key
-    cannot be marked and is left out."""
+    cannot be marked and is left out, and so is a repeat of a (what, key) already listed."""
     current = ledger.current(file.id)
-    rows = []
-
-    def row(what, key, text, wb, evidence, item):
+    rows, seen = [], set()
+    for item in [*timeline.all_findings(file), *timeline.all_alerts(file)]:
+        what, key, text, wb = about(item)
+        if not key or (what, key) in seen:
+            continue
+        seen.add((what, key))
         rows.append({"what": what, "key": key, "text": text, "workbench": wb,
-                     "evidence": evidence, "item": item, "mark": current.get(key),
+                     "evidence": item.evidence, "item": item, "mark": current.get(key),
                      "stale": False})
-
-    for f in timeline.all_findings(file):
-        row("finding", f.key, f.text, f.workbench, f.evidence, f)
-    for a in timeline.all_alerts(file):
-        if a.key:
-            row("alert", a.key, a.what, a.opens[0], a.evidence, a)
     produced = {r["key"] for r in rows}
     rows += [{"what": m.what, "key": k, "text": m.text, "workbench": m.workbench,
               "evidence": "", "item": None, "mark": m, "stale": True}

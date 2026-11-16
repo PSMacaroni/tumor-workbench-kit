@@ -53,7 +53,8 @@ def test_a_withdrawal_appends_and_erases_nothing(tmp_path):
 
 @pytest.mark.parametrize("field, value", [
     ("verdict", "maybe"), ("what", "entry"), ("key", ""), ("at", "yesterday"),
-    ("version", 0), ("version", True), ("note", 3), ("note", "x" * 2001), ("by", None)])
+    ("version", 0), ("version", True), ("note", 3), ("note", "x" * 2001), ("by", None),
+    ("key", "k" * 301)])
 def test_a_bad_mark_is_refused_naming_the_field(tmp_path, field, value):
     with pytest.raises(ValueError, match=f"^{field}:"):
         Ledger(tmp_path).add(mark(**{field: value}))
@@ -75,13 +76,14 @@ def test_a_damaged_line_is_skipped_and_counted(tmp_path):
     ledger.add(mark(verdict="agree"))
     path = tmp_path / "reviews" / "P-0001.jsonl"
     with path.open("ab") as f:
-        f.write(b'{"not": "a mark"}\n[1, 2]\n\xff\xfe\n')
+        f.write(b'{"not": "a mark"}\n[1, 2]\n\xff\xfe\n' + b"[" * 100_000 + b"\n")
         f.write(json.dumps({**json.loads(path.read_text("utf-8").splitlines()[0]),
                             "file_id": "P-0002"}).encode() + b"\n")
         f.write(b'{"file_id": "P-0001", "key": "cut sh')  # a crash in the middle of a write
     ledger.add(mark(verdict="unsure"))
     assert [m.verdict for m in ledger.marks("P-0001")] == ["agree", "unsure"]
-    assert ledger.problems() == {"P-0001": "5 damaged lines skipped"}
+    assert ledger.problems() == {"P-0001": "6 damaged lines skipped"}  # nested: RecursionError
+    assert ledger.current("P-0001")["labs:CEA:latest"].verdict == "unsure"
 
 
 def test_a_note_with_newlines_quotes_and_markup_comes_back_unchanged(tmp_path):
@@ -139,6 +141,40 @@ def test_status_lists_every_item_with_its_mark_and_the_stale_ones(tmp_path, monk
         ("fake:e0001", "agree", None)]
     assert stale[0]["text"] == "Biopsy"
     assert newer.entries == file.entries  # the file is not touched by marking
+
+
+def test_a_finding_and_an_alert_that_share_a_key_share_its_mark(tmp_path, monkeypatch):
+    shared = Finding("labs:CEA:rise:x", "CEA rose", OBSERVED, "labs")
+    monkeypatch.setattr(timeline, "all_findings", lambda file: [shared, shared])  # a repeat
+    monkeypatch.setattr(timeline, "all_alerts", lambda file: [
+        Alert("CEA rose past the rule", OBSERVED, "rule", key="labs:CEA:rise:x", opens=())])
+    file = new_file("P-0001", "A synthetic file", "breast", kind="synthetic", now=AT)
+    ledger = Ledger(tmp_path)
+    ledger.add(mark(key="labs:CEA:rise:x", what="alert", verdict="disagree", workbench=""))
+    rows = review.status(file, ledger)
+    assert [(r["what"], r["workbench"], r["mark"].verdict, r["stale"]) for r in rows] == [
+        ("finding", "labs", "disagree", False), ("alert", "", "disagree", False)]
+    assert review.about(rows[1]["item"]) == ("alert", "labs:CEA:rise:x",
+                                             "CEA rose past the rule", "")
+    ledger.add(mark(key="labs:CEA:rise:x", what="finding", verdict="agree"))
+    (row,) = review.summary(ledger.marks("P-0001"))  # one key, counted once
+    assert (row["agree"], row["disagree"], row["marks"]) == (1, 0, 1)
+
+
+def test_a_new_file_after_a_deletion_inherits_no_marks(tmp_path, monkeypatch):
+    monkeypatch.setattr(timeline, "all_findings", lambda file: [
+        Finding("fake:always", "Found in every file", OBSERVED, "fake")])
+    monkeypatch.setattr(timeline, "all_alerts", lambda file: [])
+    store = Store(tmp_path)
+    old = store.new("A synthetic file", "breast", kind="synthetic")
+    ledger = Ledger(store.root)
+    ledger.add(mark(file_id=old.id, key="fake:always", workbench="fake"))
+    assert review.status(old, ledger)[0]["mark"] is not None
+    store.delete(old.id)
+    new = store.new("Another synthetic file", "breast", kind="synthetic")
+    assert new.id != old.id
+    assert [r["mark"] for r in review.status(new, ledger)] == [None]
+    assert len(ledger.marks(old.id)) == 1  # the deleted file's marks are kept, not passed on
 
 
 def _marks(fam: str, verdicts, workbench="labs", file_id="P-0001"):
