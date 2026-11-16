@@ -52,6 +52,13 @@ def _entry(pmid: str, doc, fetched: str):
                 journal=journal, year=year)
 
 
+def _ids_ok(answer) -> bool:
+    """A cacheable search answer: a list of ids, not empty, no error."""
+    found = answer.get("esearchresult") if isinstance(answer, dict) else None
+    ids = found.get("idlist") if isinstance(found, dict) else None
+    return isinstance(ids, list) and bool(ids) and not answer.get("error")
+
+
 def search(terms, *, limit: int = 10, fetch=fetch_json, cache=None,
            today: str | None = None) -> Lookup:
     """Up to ``limit`` papers for the search words ``terms`` (such as ["BRAF", "V600E",
@@ -65,7 +72,7 @@ def search(terms, *, limit: int = 10, fetch=fetch_json, cache=None,
     query = {"db": "pubmed", "term": words, "retmax": max(1, min(int(limit), 100)),
              "retmode": "json", "tool": "tumorkit"}
     answer, _, error = ask(paced, cache, f"{EUTILS}/esearch.fcgi?{urllib.parse.urlencode(query)}",
-                           today=today)
+                           today=today, keep=_ids_ok)
     if error:
         return Lookup(error=f"PubMed: {error}")
     if isinstance(answer, dict) and answer.get("error"):
@@ -80,7 +87,8 @@ def search(terms, *, limit: int = 10, fetch=fetch_json, cache=None,
     query = {"db": "pubmed", "id": ",".join(ids), "retmode": "json", "tool": "tumorkit"}
     answer, fetched, error = ask(paced, cache,
                                  f"{EUTILS}/esummary.fcgi?{urllib.parse.urlencode(query)}",
-                                 today=today)
+                                 today=today, keep=lambda a: isinstance(a, dict)
+                                 and isinstance(a.get("result"), dict) and not a.get("error"))
     if error:
         return Lookup(error=f"PubMed: {error}")
     docs = answer.get("result") if isinstance(answer, dict) else None

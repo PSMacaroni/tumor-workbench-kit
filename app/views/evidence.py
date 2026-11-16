@@ -14,6 +14,7 @@ from tumorkit import evidence, intake
 from tumorkit.workbench import evidence as bench
 
 DEFAULT = ("civic", "trials")
+HELD = (intake.ALREADY, evidence.WITHDRAWN)
 _URL = re.compile(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._~:/?#=&%+,-]*")  # no spaces or brackets
 
 
@@ -23,28 +24,35 @@ def _text(d: dict, key: str) -> str:
 
 
 def _link(ref: str, url: str) -> str:
-    """The ref, linked to its page when the address is a plain https one."""
+    """The ref, linked to its page when the address is a plain https one (``st.table`` renders
+    a cell's Markdown, so the link can be followed)."""
     return f"[{ui.esc(ref)}]({url})" if _URL.fullmatch(url) else ui.code(ref)
 
 
 def _saved(file) -> None:
-    """What is saved, by what it is about, then by source."""
+    """What is saved, by what it is about, then by source, each with its own label."""
     groups = bench.groups(file)
     if not groups:
         st.caption("No evidence saved in this file yet.")
         return
-    for label, rows in groups.items():
-        st.markdown(f"##### {ui.esc(label)}")
-        for name in dict.fromkeys(bench.source_name(e) for e in rows):
-            st.markdown(f"**{ui.esc(name)}** {ui.evidence('hypothesis')}")
+    for topic, rows in groups.items():
+        st.markdown(f"##### {ui.esc(topic)}")
+        for key in dict.fromkeys(_text(e.details, "source") for e in rows):
+            mine = [e for e in rows if _text(e.details, "source") == key]
+            st.markdown(f"**{ui.esc(bench.source_name(mine[0]))}** "
+                        f"{ui.evidence(bench.label(key))}")
             ui.table([{"Item": _link(_text(e.details, "ref"), _text(e.details, "url")),
                        "Level": ui.esc(_text(e.details, "level")),
                        "Summary": ui.esc(e.result),
+                       "Details": ui.esc(bench.particulars(e)),
                        "Statement": ui.esc(_text(e.details, "statement")),
                        "Fetched": ui.code(_text(e.details, "fetched") or "not given")}
-                      for e in rows if bench.source_name(e) == name])
-            if name == evidence.trials.ABOUT["name"]:
+                      for e in mine])
+            if key == "trials":
                 st.caption("A listed trial mentions these terms. Eligibility is not assessed.")
+            if key == "vep":
+                st.caption("Predictions by other models (SIFT, PolyPhen, AlphaMissense), each "
+                           "with its own call and score; not measured in this patient.")
 
 
 def _sent(args: dict) -> str:
@@ -54,22 +62,29 @@ def _sent(args: dict) -> str:
 
 
 def _preview(file, store, result) -> None:
-    """New, already in the file, refused; then Save."""
-    already = [r for r in result.rejected if r.reason == intake.ALREADY]
-    failed = [r for r in result.rejected if r.reason != intake.ALREADY]
-    if failed and not result.entries and not already:
-        st.warning("No service answered (no network, or the service is down). Nothing was "
-                   "looked up and nothing in the file changed.")
+    """What each service did; new, held, refused; then Save."""
+    for note in result.notes:
+        if note == evidence.NONE_ANSWERED:
+            st.warning(note)
+        else:
+            st.caption(ui.esc(note))
+    held = [r for r in result.rejected if r.reason in HELD]
+    later = [r for r in result.rejected if r.reason == evidence.NOT_THIS_TIME]
+    failed = [r for r in result.rejected if r.reason not in (*HELD, evidence.NOT_THIS_TIME)]
     st.markdown(f"##### New ({len(result.entries)})")
     ui.table([{"Item": ui.esc(e.name), "About": ui.esc(", ".join(e.details["about"].values())),
-               "Summary": ui.esc(e.result)} for e in result.entries], empty="Nothing new.")
-    if already:
-        st.markdown(f"##### Already in the file ({len(already)})")
-        ui.table([{"Item": ui.esc(r.what)} for r in already])
+               "Summary": ui.esc(e.result), "Details": ui.esc(bench.particulars(e))}
+              for e in result.entries], empty="Nothing new.")
+    if held:
+        st.markdown(f"##### Already in the file ({len(held)})")
+        ui.table([{"Item": ui.esc(r.what), "Note": ui.esc(r.reason)} for r in held])
+    if later:
+        st.markdown(f"##### Not looked up this time ({len(later)})")
+        ui.table([{"Lookup": ui.esc(r.what)} for r in later])
+        st.caption("A run stops starting lookups after a set time (a placeholder of "
+                   f"{evidence.BUDGET:g} seconds, not measured). Look up again for the rest.")
     st.markdown(f"##### Refused ({len(failed)})")
     ui.refused(failed)
-    for note in result.notes:
-        st.caption(ui.esc(note))
     if not st.button("Save to the file", key="ev-save", type="primary",
                      disabled=not result.entries):
         return
@@ -100,8 +115,12 @@ def _lookup(file, store) -> None:
     for key in chosen:
         m = evidence.SOURCES[key].ABOUT
         st.caption(ui.esc(f"{m['name']} is sent {m['sends']}. License: {m['license']}."))
-    if st.button("Look up evidence", key="ev-lookup"):
-        cache = evidence.Cache(Path(store.root) / "evidence-cache")
+    first, again = st.columns(2)
+    ask = first.button("Look up evidence", key="ev-lookup")
+    fresh = again.button("Look up again (ask the services, not the saved answers)",
+                         key="ev-again")
+    if ask or fresh:
+        cache = evidence.Cache(Path(store.root) / "evidence-cache", refresh=fresh)
         with st.spinner("Asking the services"):
             result = evidence.collect(file, tuple(chosen), fetch=evidence.fetch_json,
                                       cache=cache)

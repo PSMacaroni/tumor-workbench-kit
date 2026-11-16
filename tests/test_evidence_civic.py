@@ -45,6 +45,8 @@ def test_a_real_shaped_answer_gives_items_with_level_type_significance_drugs_and
     assert d["about"] == {"gene": "BRAF", "change": "p.V600E", "cancer": "melanoma",
                           "drug": "Vemurafenib"}
     assert d["citation"] == "Chapman et al., 2011, PMID 21639808"
+    assert (d["profile"], d["match"], d["disease"]) == ("BRAF V600E", "this variant",
+                                                        "Skin Melanoma")
     assert d["url"] == "https://civicdb.org/evidence/1409"
     assert d["fetched"] == TODAY and d["license"].startswith("CC0")
     assert first.kind == "evidence" and first.date is None and first.workbench == "evidence"
@@ -96,6 +98,31 @@ def test_odd_items_are_left_out_with_a_note_and_odd_fields_do_not_crash():
     odd = found.items[1].details
     assert odd["level"] == "" and odd["about"] == {"gene": "BRAF", "change": "V600E"}
     assert found.notes == ("2 items of an unexpected shape were left out",)
+
+
+@pytest.mark.parametrize("level", [["A"], {"A": 1}, 5, None, "AB"])
+def test_a_level_that_is_not_one_letter_of_text_does_not_raise(level):
+    found = civic.lookup("BRAF", "V600E", fetch=fake(
+        {"data": {"evidenceItems": {"nodes": [{**NODE, "evidenceLevel": level}]}}}))
+    assert found.error == "" and found.items[0].details["level"] == ""
+
+
+@pytest.mark.parametrize("profile, says", [
+    ("BRAF V600E", "this variant"), ("braf v600e", "this variant"),
+    ("BRAF V600E AND BRAF Amplification", "compound profile"),
+    ("(BRAF V600E OR BRAF V600K) AND NOT NRAS Q61K", "compound profile"),
+    ("BRAF V600E/K", "another profile"), ("BRAF V600", "another profile")])
+def test_each_item_says_how_its_profile_relates_to_the_variant_asked_for(profile, says):
+    node = {**NODE, "molecularProfile": {"name": profile}}
+    found = civic.lookup("BRAF", "p.V600E", "melanoma",
+                         fetch=fake({"data": {"evidenceItems": {"nodes": [node]}}}))
+    assert found.items[0].details["match"] == says
+    assert found.items[0].details["profile"] == profile
+
+
+def test_a_gene_alone_marks_every_item_a_profile_of_the_gene():
+    found = civic.lookup("BRAF", fetch=fake(ANSWER))
+    assert {e.details["match"] for e in found.items} == {"a profile of the gene"}
 
 
 def test_over_long_outside_text_is_cut():

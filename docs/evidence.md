@@ -5,36 +5,62 @@ asks four public services; each item comes back as an entry of kind `evidence`, 
 versioned like everything else and can be shown offline. The Evidence workbench
 (`tumorkit/workbench/evidence.py`) and its page (`app/views/evidence.py`) show what is saved.
 
-Every item is a lead from the literature: labeled **hypothesis**, for clinician review, never a
-recommendation. A listed trial mentions the terms; nothing here says a patient is eligible.
-Nothing is ranked beyond each service's own order.
+Everything here is for clinician review, never a recommendation. An item from CIViC, the trials
+registry or PubMed is a lead from the literature, labeled **hypothesis**. A predicted effect
+from Ensembl VEP is another model's prediction, labeled **model inference**, and carries each
+predictor's own call and score (SIFT, PolyPhen, AlphaMissense) as its uncertainty. A listed
+trial mentions the terms; nothing here says a patient is eligible. Nothing is ranked beyond
+each service's own order.
 
 ## The sources
 
-| Key | Service | What an item carries | License | What it sends |
-|---|---|---|---|---|
-| `civic` | CIViC public GraphQL API (civicdb.org) | accepted evidence items: level (A to E), type, significance, direction, disease, the drugs named, the citation (with PMID), a link | CC0 1.0; cite the evidence item | a variant's gene and protein change (`BRAF V600E`) and the file's cancer name (`melanoma`) |
-| `trials` | ClinicalTrials.gov API v2 | NCT id, title, phase, status, conditions, interventions, the first 800 characters of the eligibility text, a link | ClinicalTrials.gov terms: free to use with attribution; some records carry third-party copyright | the cancer name, a variant's gene and change, the statuses asked for (`RECRUITING`) |
-| `vep` | Ensembl VEP REST (rest.ensembl.org) | consequence and impact on the MANE Select transcript (else the canonical one), SIFT, PolyPhen and AlphaMissense scores as VEP returns them | EMBL-EBI terms of use; cite McLaren et al., Genome Biol 2016, doi:10.1186/s13059-016-0974-4 | a variant's name in HGVS (`BRAF:p.Val600Glu`) |
-| `pubmed` | NCBI E-utilities (esearch, then esummary) | title, journal, year, PMID, a link; never an abstract | NCBI/NLM terms for E-utilities | the gene, change and cancer as search words (`BRAF V600E melanoma`) and the tool name `tumorkit`; no email address, no key |
+| Key | Service | Label | What an item carries | License | What it sends |
+|---|---|---|---|---|---|
+| `civic` | CIViC public GraphQL API (civicdb.org) | hypothesis | accepted evidence items: level (A to E) and its meaning, type, significance, direction, the item's own molecular profile and disease, how that profile relates to the variant asked for, the drugs named, the citation (with PMID), a link | CC0 1.0; cite the evidence item | a variant's gene and protein change (`BRAF V600E`) and the file's cancer name (`melanoma`) |
+| `trials` | ClinicalTrials.gov API v2 | hypothesis | NCT id, title, phase, status, the trial's own conditions, interventions, the first 800 characters of the eligibility text, a link, and the date the registry last processed its data | ClinicalTrials.gov terms: free to use with attribution, showing the date its data were processed; some records carry third-party copyright | the cancer as a condition (a site gets " cancer" added: `breast` is sent as `breast cancer`; a name that already names a tumor type, such as `melanoma` or `acute myeloid leukemia`, is sent as it is), a variant's gene and change, the statuses asked for (`RECRUITING`); then one request for the date of the registry's data |
+| `vep` | Ensembl VEP REST (rest.ensembl.org) | model inference | consequence and impact on the MANE Select transcript (else the canonical one), SIFT, PolyPhen and AlphaMissense calls and scores as VEP returns them; no link (VEP has no page per variant), the request kept instead | EMBL-EBI terms of use; cite McLaren et al., Genome Biol 2016, doi:10.1186/s13059-016-0974-4 | a variant's name in HGVS (`BRAF:p.Val600Glu`) |
+| `pubmed` | NCBI E-utilities (esearch, then esummary) | hypothesis | title, journal, year, PMID, a link; never an abstract | NCBI/NLM terms for E-utilities | the gene, change and cancer as search words (`BRAF V600E melanoma`) and the tool name `tumorkit`; no email address, no key |
 
 Each module's `ABOUT` dict (`name`, `url`, `license`, `sends`) holds the same facts, and the
 workbench's `methods()` lists them on the Methods page. Left out: OncoKB, COSMIC and any source
 that needs a key or a license.
 
+### What a CIViC item is about
+
+CIViC's schema describes both filters the kit uses as substring filters: "Substring filtering
+on molecular profile name" and "Substring filtering on disease name" (read 2026-11-16). So an
+answer for `BRAF V600E` in `melanoma` can hold compound profiles (`BRAF V600E AND BRAF
+Amplification`) and any disease whose name holds `melanoma`. Each item therefore keeps its own
+`profile` and `disease`, and `match` says how its profile relates to the one asked for: `this
+variant`, `compound profile` (the variant is one part of it), `another profile`, or `a profile of
+the gene` (only a gene was asked for). The finding text and the page's row say so.
+
 ## What leaves the machine
 
 `evidence.queries(file)` builds every lookup from each distinct sequenced variant's gene and
 change and the file's cancer, and nothing else: never the file's id, title, dates, free text,
-facts or attachments. A gene that is not a gene symbol, a change that is not a change, or a
-cancer name that is not a plain name is left out, so text typed into a hand-edited file is not
-sent. `tests/test_evidence.py` checks this. The page shows each service and exactly what it
-will be sent before anything is sent.
+facts, attachments or version timestamps. Before a term is sent its **shape** is checked:
 
-`evidence.fetch_json` is the one place that touches the network: `https` only, a
-`tumorkit/<version>` User-Agent, no cookies, answers over 5 MB refused, an answer that is not
-JSON (an error page, or the bot check NCBI sometimes answers with) refused. PubMed requests are
-spaced 0.34 s apart across the process, under NCBI's limit of 3 a second without a key.
+- a gene must look like a gene symbol: an upper-case letter, then upper-case letters and digits,
+  an optional `orf` part (`C9orf72`) and an optional hyphenated part (`HLA-A`), at most 20
+  characters;
+- a change must look like an HGVS change: a protein change that starts with an amino acid then
+  its position (`p.V600E`, `V600E`, `p.Val600Glu`, `p.R213*`, `p.E746_A750del`), or a `c.`, `g.`
+  or `n.` change that starts with a position (`c.1799T>A`, `c.-14G>A`);
+- a cancer name must be lower-case letters, spaces, hyphens and apostrophes.
+
+Anything else is left out. This is a check on shape, not on meaning: it stops a surname written
+as a name (`Smith`), a date, a record id such as `P-0001`, or a sentence, but a word in capitals
+that has the shape of a gene symbol would pass. `tests/test_evidence.py` runs `collect` with all
+four sources and a recording fake and checks that none of the file's identifying text appears
+in any address, body or argument. The page shows each service and exactly what it will be sent
+before anything is sent.
+
+`evidence.fetch_json` is the one place that touches the network: `https` only, redirects
+followed only to `https`, a `tumorkit/<version>` User-Agent, no cookies, answers over 5 MB
+refused, an answer that is not JSON (an error page, or the bot check NCBI sometimes answers with)
+refused. PubMed requests are spaced 0.34 s apart across the process, under NCBI's limit of 3 a
+second without a key.
 
 ## In code
 
@@ -47,21 +73,27 @@ file, _ = intake.ingest(file, result, "Evidence looked up")   # one new version
 
 - A connector (`civic.lookup`, `trials.search`, `vep.effect`, `pubmed.search`) returns a
   `Lookup(items, notes, error)` and never raises: a network error, a timeout, a rate limit, a
-  malformed answer come back in `error`; an empty answer is a note.
+  malformed answer come back in `error`; an empty answer is a note. `collect` also turns any
+  exception a connector raises into a refusal.
 - Every connector takes `fetch=` (tests pass a fake) and `cache=`. `Cache(folder)` keeps each
   answer as a JSON file named by a hash of the request, with the day it was fetched, so a demo
-  runs offline and a service is not asked twice. The cache has no expiry: delete the folder to
-  ask again.
-- `collect` refuses an item the file already holds (the same source and ref) with the reason
-  "already in the file", and a failed lookup with its reason; so a second run adds nothing.
-  An item found by two lookups is kept once, filed under the variant.
+  runs offline and a service is not asked twice. Only an answer of the right shape that is not
+  empty is kept, so a refusal, a wrong answer or an empty list is asked again next time.
+  `Cache(folder, refresh=True)` asks the services again and keeps their new answers (the page's
+  "Look up again"). There is no expiry.
+- `collect` refuses, each with its reason: an item the file already holds (the same source and
+  ref), one withdrawn from the file earlier ("withdrawn earlier, not added again"), a lookup
+  that failed, and the lookups not started once a run has used `budget` seconds (60, a
+  placeholder, not measured). An item found by two lookups is kept once, filed under the
+  variant. Its notes say what each service did ("CIViC: 3 asked, 2 answered, 1 failed, 5 items
+  found"), and one note says so when no service answered at all.
 
 ## What an evidence entry holds
 
 The model's contract (`source`, `ref`, `url`, `statement`, `level`, `about {gene, change,
 cancer, drug}`, `fetched`, `license`), plus each source's own fields: CIViC `type`,
-`significance`, `direction`, `disease`, `profile`, `citation`; ClinicalTrials.gov `title`,
-`phase`, `status`, `conditions`, `interventions`, `eligibility`; VEP `consequence`, `impact`,
-`transcript`, `scores`; PubMed `title`, `journal`, `year`. An evidence entry has no date and the
-timeline's lanes leave it out. Outside text is cut on the way in (a statement to 600
-characters, a title to 300).
+`significance`, `direction`, `disease`, `profile`, `match`, `citation`; ClinicalTrials.gov
+`title`, `phase`, `status`, `conditions`, `interventions`, `eligibility`, `data_timestamp`; VEP
+`consequence`, `impact`, `transcript`, `scores`, `request`; PubMed `title`, `journal`, `year`. An
+evidence entry has no date and the timeline's lanes leave it out. Outside text is cut on the way
+in (a statement to 600 characters, a title to 300).

@@ -6,10 +6,11 @@ date, versioned like everything else, so it can be shown offline. Every item is 
 literature for clinician review, never a recommendation.
 
 What leaves the machine is only derived terms (a variant's gene and change, the file's cancer):
-``queries`` builds them and nothing else from the file. ``fetch_json`` is the one place that
-touches the network; every connector takes ``fetch=`` so tests pass a fake, and ``cache=`` so a
-service is not asked twice. A lookup never raises: a network error, a timeout, a bad answer or a
-rate limit comes back in ``Lookup.error``.
+``queries`` builds them and nothing else from the file, and drops any gene, change or cancer name
+whose shape is not that of one (a check on shape, not on meaning). ``fetch_json`` is the one
+place that touches the network; every connector takes ``fetch=`` so tests pass a fake, and
+``cache=`` so a service is not asked twice. A lookup never raises: a network error, a
+timeout, a bad answer or a rate limit comes back in ``Lookup.error``.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, replace
@@ -28,8 +30,19 @@ from tumorkit import __version__, intake
 from tumorkit.model import IMPLEMENTED, Entry, PatientFile
 
 MAX_ANSWER = 5_000_000  # bytes; an answer larger than this is refused, not read
-_GENE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,19}")
-_CHANGE = re.compile(r"([cgnp]\.)?[A-Za-z0-9*_>+=-]{1,40}")
+BUDGET = 60.0  # placeholder: seconds after which collect starts no new lookup; not measured
+WITHDRAWN = "withdrawn earlier, not added again"
+NOT_THIS_TIME = "not looked up this time: the time for one run was used up"
+NONE_ANSWERED = ("No service answered (no network, or the services are down): nothing was "
+                 "looked up and nothing in the file changed.")
+# A gene symbol as HGNC writes it: upper-case letters, digits, a hyphenated part, the "orf" of
+# names such as C9orf72; at most 20 characters (checked in ``variants``).
+_GENE = re.compile(r"[A-Z][A-Z0-9]{1,18}(orf\d{1,4})?(-[A-Z0-9]{1,8})?")
+# A change in HGVS: a protein change starting with an amino acid then its position (p.V600E,
+# p.Val600Glu, p.R213*, p.E746_A750del, p.K103Nfs*5), or a c./g./n. change starting with a
+# position (c.1799T>A, c.-14G>A, c.123+1G>A).
+_CHANGE = re.compile(r"(p\.)?[A-Z]([a-z]{2})?\d{1,6}[A-Za-z0-9*_>=]{0,30}"
+                     r"|[cgn]\.[-*]?\d{1,9}[A-Za-z0-9*_>+=-]{0,40}")
 _CANCER = re.compile(r"[a-z][a-z' -]{0,59}")
 _SUBSTITUTION = re.compile(r"p\.([A-Z])(\d{1,5})([A-Z*])")
 THREE = {"A": "Ala", "R": "Arg", "N": "Asn", "D": "Asp", "C": "Cys", "Q": "Gln", "E": "Glu",
@@ -48,10 +61,23 @@ class Lookup:
     error: str = ""     # empty when the lookup worked
 
 
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to an https address, so a query never goes out in cleartext."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not str(newurl).startswith("https://"):
+            raise BadAnswer("the service redirected to an address that is not https")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_HttpsOnly())  # no cookie handler: no cookies kept
+
+
 def fetch_json(url: str, *, data=None, headers=None, timeout: float = 20):
     """The JSON answer of a public service: GET, or POST of ``data`` as JSON. Sends a
     ``tumorkit/<version>`` User-Agent and nothing else about the machine or the person; keeps
-    no cookies. Raises on a network error, an HTTP error, or an answer that is not JSON."""
+    no cookies; follows redirects to https only. Raises on a network error, an HTTP error, or
+    an answer that is not JSON."""
     if not url.startswith("https://"):
         raise ValueError("only https addresses are fetched")
     body = None if data is None else json.dumps(data).encode()
@@ -59,7 +85,7 @@ def fetch_json(url: str, *, data=None, headers=None, timeout: float = 20):
     if body is not None:
         sent["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=body, headers={**sent, **(headers or {})})
-    with urllib.request.urlopen(request, timeout=timeout) as answer:
+    with _opener.open(request, timeout=timeout) as answer:
         raw = answer.read(MAX_ANSWER + 1)
     if len(raw) > MAX_ANSWER:
         raise BadAnswer(f"the answer is larger than {MAX_ANSWER // 1_000_000} MB")
@@ -71,16 +97,19 @@ def fetch_json(url: str, *, data=None, headers=None, timeout: float = 20):
 
 class Cache:
     """Answers kept as JSON files named by a hash of the request, so a demo runs offline and a
-    service is not asked twice. ponytail: no expiry; delete the folder to ask again."""
+    service is not asked twice. ``refresh=True`` asks the services again and keeps their new
+    answers (the page's "Look up again"). ponytail: no expiry; refresh, or delete the folder."""
 
-    def __init__(self, folder):
-        self.folder = Path(folder)
+    def __init__(self, folder, refresh: bool = False):
+        self.folder, self.refresh = Path(folder), refresh
 
     def _path(self, key: str) -> Path:
         return self.folder / (hashlib.sha256(key.encode()).hexdigest()[:32] + ".json")
 
     def get(self, key: str):
-        """The value kept for ``key``, or None."""
+        """The value kept for ``key``, or None (always None when refreshing)."""
+        if self.refresh:
+            return None
         try:
             return json.loads(self._path(key).read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
@@ -116,11 +145,12 @@ def reason(err: BaseException) -> str:
     return f"the request failed ({type(err).__name__})"
 
 
-def ask(fetch, cache, url: str, data=None, today: str | None = None,
-        timeout: float | None = None) -> tuple:
+def ask(fetch, cache, url: str, data=None, *, today: str | None = None,
+        timeout: float | None = None, keep=None) -> tuple:
     """``(answer, fetched, error)`` for one request: from the cache when it holds the request,
-    else from ``fetch``. ``fetched`` is the day the answer came from the service; ``timeout``,
-    when given, is passed on to ``fetch`` for a service that is slow to answer."""
+    else from ``fetch``. ``fetched`` is the day the answer came from the service. An answer is
+    cached only when ``keep(answer)`` is true (the right shape, not empty), so a wrong or empty
+    answer is asked again next time. ``timeout``, when given, is passed on to ``fetch``."""
     key = url if data is None else url + "\n" + json.dumps(data, sort_keys=True)
     hit = cache.get(key) if cache is not None else None
     if isinstance(hit, dict) and "answer" in hit and isinstance(hit.get("fetched"), str):
@@ -131,8 +161,7 @@ def ask(fetch, cache, url: str, data=None, today: str | None = None,
     except Exception as err:  # noqa: BLE001  a lookup never raises
         return None, "", reason(err)
     fetched = today or date.today().isoformat()
-    refused = isinstance(answer, dict) and (answer.get("error") or answer.get("errors"))
-    if cache is not None and not refused:  # a refusal (a rate limit) is asked again next time
+    if cache is not None and keep is not None and keep(answer):
         cache.put(key, {"fetched": fetched, "answer": answer})
     return answer, fetched, ""
 
@@ -145,17 +174,18 @@ def cut(text, n: int) -> str:
     return one if len(one) <= n else one[:n - 1].rstrip() + "…"
 
 
-def item(about: dict, source: str, ref: str, statement: str, *, result: str = "",
-         fetched: str = "", url: str = "", level: str = "", on: dict | None = None,
+def item(service: dict, source: str, ref: str, statement: str, *, result: str = "",
+         fetched: str = "", url: str = "", level: str = "", about: dict | None = None,
          **extra) -> Entry:
-    """An evidence entry. ``on`` is what it is about: gene, change, cancer, drug (empty ones are
-    left out); ``extra`` holds the source's own fields."""
+    """An evidence entry. ``service`` is the connector's ``ABOUT``; ``about`` is what the item
+    is about: gene, change, cancer, drug (empty ones are left out); ``extra`` holds the
+    source's own fields."""
     details = {"source": source, "ref": ref, "statement": statement, "url": url,
-               "level": level, "about": {k: v for k, v in (on or {}).items() if v},
-               "fetched": fetched, "license": about["license"], **extra}
-    return Entry(kind="evidence", name=f"{about['name']} {ref}", result=result,
+               "level": level, "about": {k: v for k, v in (about or {}).items() if v},
+               "fetched": fetched, "license": service["license"], **extra}
+    return Entry(kind="evidence", name=f"{service['name']} {ref}", result=result,
                  workbench="evidence", status=IMPLEMENTED, details=details,
-                 source=about["name"])
+                 source=service["name"])
 
 
 def hgvs(gene: str, change: str) -> str | None:
@@ -169,8 +199,9 @@ def hgvs(gene: str, change: str) -> str | None:
 
 def variants(file: PatientFile) -> list[tuple]:
     """Each distinct sequenced (gene, change) of the active entries, in the order first seen.
-    Names that do not look like a gene symbol and a change are left out, so free text typed
-    into a hand-edited file never leaves the machine."""
+    A gene or change whose shape is not a gene symbol's or an HGVS change's is left out, so a
+    name, an id or a date typed into a hand-edited file is not sent. This is a check on shape,
+    not on meaning: a word that has the shape of a gene symbol passes."""
     out = []
     for e in file.active:
         found = e.details.get("variants") if e.kind == "sequencing" else None
@@ -178,8 +209,9 @@ def variants(file: PatientFile) -> list[tuple]:
             if not isinstance(v, dict):
                 continue
             gene, change = v.get("gene"), v.get("change")
-            if (isinstance(gene, str) and isinstance(change, str) and _GENE.fullmatch(gene)
-                    and _CHANGE.fullmatch(change) and (gene, change) not in out):
+            if (isinstance(gene, str) and isinstance(change, str) and len(gene) <= 20
+                    and _GENE.fullmatch(gene) and _CHANGE.fullmatch(change)
+                    and (gene, change) not in out):
                 out.append((gene, change))
     return out
 
@@ -191,6 +223,7 @@ def queries(file: PatientFile) -> list[dict]:
     filed under. A variant's trials come before the cancer's, so a trial found by both is filed
     under the variant."""
     cancer = file.cancer if _CANCER.fullmatch(file.cancer) else ""
+    condition = trials.condition(cancer) if cancer else ""  # what the registry is sent
     out = []
     for gene, change in variants(file):
         short = change.removeprefix("p.")
@@ -199,7 +232,7 @@ def queries(file: PatientFile) -> list[dict]:
                                                  "cancer": cancer},
                     "why": why, "about": {**on, "cancer": cancer}})
         if cancer:
-            out.append({"source": "trials", "args": {"cancer": cancer,
+            out.append({"source": "trials", "args": {"cancer": condition,
                                                       "terms": [f"{gene} {short}"],
                                                       "status": ["RECRUITING"]},
                         "why": why, "about": {**on, "cancer": cancer}})
@@ -210,46 +243,73 @@ def queries(file: PatientFile) -> list[dict]:
                     "args": {"terms": [t for t in (gene, short, cancer) if t]},
                     "why": why, "about": {**on, "cancer": cancer}})
     if cancer:
-        out.append({"source": "trials", "args": {"cancer": cancer, "terms": [],
+        out.append({"source": "trials", "args": {"cancer": condition, "terms": [],
                                                   "status": ["RECRUITING"]},
                     "why": "the file's cancer", "about": {"cancer": cancer}})
     return out
 
 
 def collect(file: PatientFile, sources=("civic", "trials"), *, fetch=fetch_json, cache=None,
-            today: str | None = None) -> intake.Result:
+            today: str | None = None, budget: float = BUDGET) -> intake.Result:
     """The evidence the file's queries find, as a ``Result`` for ``intake.ingest`` (one
-    version). An item the file already holds (the same source and ref) is refused with the
-    reason, and so is a lookup that failed."""
+    version). Refused, each with the reason: an item the file already holds (the same source
+    and ref), one withdrawn from it earlier, a lookup that failed, and the lookups not started
+    once ``budget`` seconds have gone. The notes say what each service did."""
     result = intake.Result()
-    held = {(e.details.get("source"), e.details.get("ref"))
-            for e in file.active if e.kind == "evidence"}
-    seen, twice = set(), 0
+    keys = {e.id: (e.details.get("source"), e.details.get("ref"))
+            for e in file.entries if e.kind == "evidence" and isinstance(e.details, dict)}
+    active = {e.id for e in file.active}
+    held = {k for i, k in keys.items() if i in active}
+    withdrawn = {k for i, k in keys.items() if i not in active} - held
     for name in sources:
         if name not in SOURCES:
             result.rejected.append(intake.Rejected(f"source {str(name)[:40]}",
                                                    "not a known source"))
+    seen, twice, tally, started = set(), 0, {}, time.monotonic()
     for query in queries(file):
         if query["source"] not in sources or query["source"] not in SOURCES:
             continue
         module = SOURCES[query["source"]]
-        found = module.run(**query["args"], fetch=fetch, cache=cache, today=today)
         label = f"{module.ABOUT['name']} for {query['why']}"
+        count = tally.setdefault(module.ABOUT["name"],
+                                 {"asked": 0, "failed": 0, "items": 0, "skipped": 0})
+        if time.monotonic() - started >= budget:
+            count["skipped"] += 1
+            result.rejected.append(intake.Rejected(label, NOT_THIS_TIME))
+            continue
+        count["asked"] += 1
+        try:
+            found = module.run(**query["args"], fetch=fetch, cache=cache, today=today)
+        except Exception as err:  # noqa: BLE001  a connector's bug must not crash the page
+            found = Lookup(error=f"{module.ABOUT['name']}: the lookup failed "
+                                 f"({type(err).__name__})")
         if found.error:
+            count["failed"] += 1
             result.rejected.append(intake.Rejected(label, found.error))
         result.notes.extend(f"{label}: {note}" for note in found.notes)
         for e in found.items:
+            count["items"] += 1
             key = (e.details["source"], e.details["ref"])
             if key in held:
                 result.rejected.append(intake.Rejected(e.name, intake.ALREADY))
+            elif key in withdrawn:
+                result.rejected.append(intake.Rejected(e.name, WITHDRAWN))
             elif key in seen:
                 twice += 1
             else:
                 seen.add(key)
                 on = {k: v for k, v in {**e.details["about"], **query["about"]}.items() if v}
                 result.entries.append(replace(e, details={**e.details, "about": on}))
+    for name, c in tally.items():
+        result.notes.append(
+            f"{name}: {c['asked']} asked, {c['asked'] - c['failed']} answered, {c['failed']} "
+            f"failed, {c['items']} items found"
+            + (f", {c['skipped']} not looked up this time" if c["skipped"] else ""))
     if twice:
         result.notes.append(f"{twice} found by more than one lookup, kept once")
+    asked = sum(c["asked"] for c in tally.values())
+    if asked and all(c["failed"] == c["asked"] for c in tally.values()):
+        result.notes.append(NONE_ANSWERED)
     return result
 
 

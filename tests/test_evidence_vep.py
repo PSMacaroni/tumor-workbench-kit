@@ -53,7 +53,7 @@ def test_a_real_shaped_answer_gives_the_mane_transcripts_effect_and_scores():
     url, kw = fetch.calls[0]
     assert url == (f"{vep.REST}/vep/human/hgvs/BRAF:p.Val600Glu?{vep.OPTIONS}")
     assert kw == {"timeout": vep.TIMEOUT}
-    assert d["url"] == url
+    assert d["url"] == "" and d["request"] == url  # no page a person can open per variant
 
 
 def test_without_mane_the_canonical_transcript_then_the_first_is_read():
@@ -102,8 +102,8 @@ def test_an_empty_answer_or_one_without_a_consequence_is_a_note():
 
 
 def test_odd_scores_are_left_out_and_long_text_is_cut():
-    odd = {**MANE, "sift_score": float("nan"), "polyphen_score": True,
-           "alphamissense": {"am_pathogenicity": "high"}, "impact": "M" * 500,
+    odd = {**MANE, "sift_score": float("nan"), "polyphen_score": 10 ** 400,  # too large a float
+           "alphamissense": {"am_pathogenicity": True}, "impact": "M" * 500,
            "consequence_terms": ["x" * 500]}
     d = vep.effect("BRAF:p.Val600Glu",
                    fetch=fake([{"transcript_consequences": [odd]}])).items[0].details

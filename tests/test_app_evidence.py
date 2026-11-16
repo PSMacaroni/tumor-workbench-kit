@@ -4,6 +4,7 @@ the second time, and with no network says so and changes nothing."""
 
 import urllib.error
 import urllib.parse
+from datetime import date
 
 import pytest
 
@@ -32,12 +33,20 @@ class Fake:
             n = len(data["variables"]["profile"])
             return {"data": {"evidenceItems": {"nodes": [{
                 "id": n, "name": f"EID{n}", "evidenceLevel": "C", "evidenceType": "PREDICTIVE",
-                "significance": "RESISTANCE", "description": "A synthetic *curated* statement."}]}}}
+                "significance": "RESISTANCE", "description": "A synthetic *curated* statement.",
+                "molecularProfile": {"name": data["variables"]["profile"]},
+                "disease": {"name": "Breast Cancer"}}]}}}
+        if "ensembl" in url:
+            return [{"most_severe_consequence": "missense_variant", "transcript_consequences": [
+                {"impact": "MODERATE", "sift_score": 0.02, "sift_prediction": "deleterious"}]}]
+        if url == evidence.trials.VERSION:
+            return {"apiVersion": "2.0.5", "dataTimestamp": "2026-11-13T10:00:06"}
         term = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("query.term", [""])[0]
         return {"studies": [{"protocolSection": {
             "identificationModule": {"nctId": f"NCT{len(term):08d}",
                                      "briefTitle": "A synthetic trial"},
-            "statusModule": {"overallStatus": "RECRUITING"}}}]}
+            "statusModule": {"overallStatus": "RECRUITING"},
+            "conditionsModule": {"conditions": ["Breast Cancer"]}}}]}
 
 
 @pytest.fixture
@@ -75,13 +84,18 @@ def shown(at) -> str:
     return "\n".join(out)
 
 
+def plain(at) -> str:
+    """What is shown, without Markdown's escapes."""
+    return shown(at).replace("\\", "")
+
+
 def test_the_page_shows_what_will_be_sent_before_anything_is_sent(app):
     fake = Fake()
     at = app(fake)
     assert not at.exception and fake.calls == []
     text = shown(at)
     assert "gene: PIK3CA; change: p.H1047R; cancer: breast" in text
-    assert "terms: PIK3CA H1047R" in text and "No evidence saved" in text
+    assert "cancer: breast cancer; terms: PIK3CA H1047R" in text and "No evidence saved" in text
     (plan,) = [t.value for t in at.table if "Sends" in t.value.columns]
     sends = " ".join(plan["Sends"])
     assert "SYN-BREAST-001" not in sends and "Synthetic patient" not in sends
@@ -102,7 +116,10 @@ def test_look_up_preview_save_then_nothing_new(app, tmp_path):
     assert len(saved.versions) == before + 1
     assert sum(e.kind == "evidence" for e in saved.active) == 7
     text = shown(at)
-    assert r"PIK3CA p\.H1047R" in text and "hypothesis" in text and "2026" in text
+    assert r"PIK3CA p\.H1047R" in text and "hypothesis" in text
+    assert f"`{date.today().isoformat()}`" in text  # the day each item was fetched
+    assert "conditions: Breast Cancer" in plain(at) and "registry data of 2026" in plain(at)
+    assert "level C: case study" in plain(at)
     assert r"A synthetic \*curated\* statement" in text  # outside text escaped
     at.button(key="ev-lookup").click().run()
     assert "Already in the file (7)" in shown(at) and at.button(key="ev-save").disabled
@@ -114,6 +131,7 @@ def test_with_no_network_it_says_so_and_changes_nothing(app, tmp_path):
     at.button(key="ev-lookup").click().run()
     assert not at.exception
     assert any("No service answered" in w.value for w in at.warning)
+    assert "CIViC: 3 asked, 0 answered, 3 failed, 0 items found" in plain(at)
     assert at.button(key="ev-save").disabled
     assert Store(tmp_path).load(PATIENT) == before
 
@@ -124,3 +142,43 @@ def test_a_service_can_be_left_out(app):
     at.checkbox(key="ev-src-trials").uncheck().run()
     at.button(key="ev-lookup").click().run()
     assert fake.calls and all("civicdb" in u for u in fake.calls)
+
+
+def test_one_service_failing_is_not_called_no_service_answered(app):
+    class Half(Fake):
+        def __call__(self, url, data=None, **kw):
+            if "civicdb" in url:
+                raise TimeoutError
+            return {"studies": []}
+
+    at = app(Half())
+    at.button(key="ev-lookup").click().run()
+    assert not at.exception and not at.warning
+    text = plain(at)
+    assert "ClinicalTrials.gov: 4 asked, 4 answered, 0 failed, 0 items found" in text
+
+
+def test_look_up_again_goes_past_the_cache(app):
+    fake = Fake()
+    at = app(fake)
+    at.button(key="ev-lookup").click().run()
+    first = len(fake.calls)
+    at.button(key="ev-lookup").click().run()
+    assert len(fake.calls) == first  # answered from the cache
+    at.button(key="ev-again").click().run()
+    assert not at.exception
+    assert sum("civicdb" in u for u in fake.calls) == 6  # every variant asked again
+
+
+def test_a_predicted_effect_is_shown_as_a_model_inference_with_its_predictors(app, tmp_path):
+    at = app(Fake())
+    at.checkbox(key="ev-src-trials").uncheck()
+    at.checkbox(key="ev-src-civic").uncheck()
+    at.checkbox(key="ev-src-vep").check().run()
+    at.button(key="ev-lookup").click().run()
+    at.button(key="ev-save").click().run()
+    assert not at.exception
+    text = plain(at)
+    assert "-badge[model inference]" in text and "SIFT deleterious 0.02" in text
+    saved = Store(tmp_path).load(PATIENT)
+    assert sum(e.details.get("source") == "vep" for e in saved.active) == 3

@@ -23,11 +23,16 @@ STUDY = {"protocolSection": {
                                                   {"name": "cemiplimab+fianlimab"}]},
     "eligibilityModule": {"eligibilityCriteria": "Inclusion Criteria:\n\n* Written consent"}}}
 ANSWER = {"studies": [STUDY], "nextPageToken": "abc"}
+STAMP = {"apiVersion": "2.0.5", "dataTimestamp": "2026-11-13T10:00:06"}  # /api/v2/version
 
 
-def fake(answer):
+def fake(answer, stamp=STAMP):
     def fetch(url, data=None, **kw):
         fetch.calls.append(url)
+        if url == trials.VERSION:
+            if isinstance(stamp, BaseException):
+                raise stamp
+            return copy.deepcopy(stamp)
         if isinstance(answer, BaseException):
             raise answer
         return copy.deepcopy(answer)
@@ -53,11 +58,32 @@ def test_a_real_shaped_answer_gives_the_trial_with_its_fields():
     assert d["eligibility"] == "Inclusion Criteria: * Written consent"
     assert d["url"] == "https://clinicaltrials.gov/study/NCT06887088"
     assert d["about"] == {"cancer": "melanoma"} and d["fetched"] == TODAY
+    assert d["data_timestamp"] == "2026-11-13T10:00:06"
+    assert fetch.calls[1] == trials.VERSION
     assert e.result == "phase 2, recruiting" and e.date is None
     assert "eligib" not in (e.name + e.result).lower()  # it never says a patient is eligible
     assert sent(fetch) == {"query.cond": "melanoma", "query.term": "BRAF V600E",
                            "filter.overallStatus": "RECRUITING", "pageSize": "10",
                            "fields": trials.FIELDS, "format": "json"}
+
+
+@pytest.mark.parametrize("name, expected", [
+    ("breast", "breast cancer"), ("lung", "lung cancer"), ("colorectal", "colorectal cancer"),
+    ("melanoma", "melanoma"), ("breast cancer", "breast cancer"), ("glioblastoma", "glioblastoma"),
+    ("acute myeloid leukemia", "acute myeloid leukemia"), ("hepatocellular carcinoma",
+                                                           "hepatocellular carcinoma"),
+    ("wilms tumor", "wilms tumor"), ("diffuse large b-cell lymphoma",
+                                     "diffuse large b-cell lymphoma")])
+def test_a_site_is_sent_as_a_cancer_and_a_tumor_type_as_it_is(name, expected):
+    fetch = fake(ANSWER)
+    trials.search(name, fetch=fetch)
+    assert trials.condition(name) == expected and sent(fetch)["query.cond"] == expected
+
+
+def test_the_date_of_the_registrys_data_missing_is_a_note_not_an_error():
+    found = trials.search("melanoma", fetch=fake(ANSWER, stamp=TimeoutError()))
+    assert found.error == "" and found.items[0].details["data_timestamp"] == ""
+    assert found.notes == ("the date of the registry's data could not be read",)
 
 
 def test_the_cancer_alone_sends_no_term_and_statuses_are_joined():
@@ -123,7 +149,7 @@ def test_the_cache_is_used_on_the_second_call(tmp_path):
     fetch, cache = fake(ANSWER), Cache(tmp_path)
     first = trials.search("melanoma", ["BRAF V600E"], fetch=fetch, cache=cache)
     second = trials.search("melanoma", ["BRAF V600E"], fetch=fetch, cache=cache)
-    assert len(fetch.calls) == 1 and first == second
+    assert len(fetch.calls) == 2 and first == second  # the studies and the data's date
 
 
 @pytest.mark.parametrize("args", [{"cancer": ""}, {"cancer": None}, {"terms": "BRAF V600E"},

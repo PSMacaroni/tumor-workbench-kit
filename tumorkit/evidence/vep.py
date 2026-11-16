@@ -1,7 +1,9 @@
 """Ensembl VEP: the predicted effect of a variant named in HGVS (rest.ensembl.org): its
 consequence and impact on the MANE Select transcript (else the canonical one) and the scores VEP
-returns (SIFT, PolyPhen, AlphaMissense). These are predictions by other people's models, shown
-as leads for clinician review."""
+returns (SIFT, PolyPhen, AlphaMissense). These are predictions by other people's models, so the
+evidence workbench labels each item a model inference, with every predictor's own call and score
+as its uncertainty, for clinician review. VEP has no result page per variant, so an item has no
+link; the request it came from is kept in ``request``."""
 
 from __future__ import annotations
 
@@ -26,8 +28,12 @@ _HGVS = re.compile(r"[A-Za-z0-9._-]{1,40}:[cgmnpr]\.[A-Za-z0-9_*>+()=-]{1,60}")
 
 def _number(x):
     """A finite number from the answer, else None."""
-    ok = isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-    return x if ok else None
+    if not isinstance(x, (int, float)) or isinstance(x, bool):
+        return None
+    try:
+        return x if math.isfinite(x) else None
+    except OverflowError:  # an int too large for a float
+        return None
 
 
 def _scores(t: dict) -> dict:
@@ -71,9 +77,9 @@ def _entry(record: dict, name: str, url: str, fetched: str):
                  + (f", impact {impact}" if impact else "") + (f"; {said}" if said else ""))
     return item(ABOUT, "vep", name, statement,
                 result=", ".join(x for x in (consequence, impact) if x), fetched=fetched,
-                url=url,
-                level=impact, on={"gene": cut(t.get("gene_symbol"), 20)},
-                consequence=consequence, impact=impact, transcript=transcript, scores=scores)
+                level=impact, about={"gene": cut(t.get("gene_symbol"), 20)},
+                consequence=consequence, impact=impact, transcript=transcript, scores=scores,
+                request=url)
 
 
 def effect(hgvs: str, *, fetch=fetch_json, cache=None, today: str | None = None) -> Lookup:
@@ -82,7 +88,8 @@ def effect(hgvs: str, *, fetch=fetch_json, cache=None, today: str | None = None)
         return Lookup(error="Ensembl VEP: give a variant in HGVS, such as BRAF:p.Val600Glu")
     name = hgvs.strip()
     url = f"{REST}/vep/human/hgvs/{urllib.parse.quote(name, safe=':')}?{OPTIONS}"
-    answer, fetched, error = ask(fetch, cache, url, today=today, timeout=TIMEOUT)
+    answer, fetched, error = ask(fetch, cache, url, today=today, timeout=TIMEOUT,
+                                 keep=lambda a: isinstance(a, list) and bool(a))
     if error:
         return Lookup(error=f"Ensembl VEP: {error}")
     if isinstance(answer, dict) and answer.get("error"):

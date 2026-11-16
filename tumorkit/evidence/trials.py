@@ -1,6 +1,8 @@
 """ClinicalTrials.gov: registered trials that mention a cancer and, when given, a variant (API v2,
 no key; U.S. National Library of Medicine). A listed trial is one that mentions the terms: it is
-not a match, and nothing here says a patient is eligible."""
+not a match, and nothing here says a patient is eligible. Each item keeps the trial's own
+conditions, so a reader can see what it is about, and the date the registry last processed its
+data (``data_timestamp``), which the registry's terms ask an app to show."""
 
 from __future__ import annotations
 
@@ -10,18 +12,32 @@ import urllib.parse
 from tumorkit.evidence import Lookup, ask, cut, fetch_json, item
 
 API = "https://clinicaltrials.gov/api/v2/studies"
+VERSION = "https://clinicaltrials.gov/api/v2/version"
 ABOUT = {"name": "ClinicalTrials.gov", "url": "https://clinicaltrials.gov",
          "license": "ClinicalTrials.gov terms: free to use with attribution to ClinicalTrials.gov "
-                    "(U.S. National Library of Medicine); some records carry third-party "
-                    "copyright",
-         "sends": "the file's cancer name (such as melanoma), a sequenced variant's gene and "
-                  "change (such as BRAF V600E) and the trial statuses asked for, to the "
-                  "registry's public API v2"}
+                    "(U.S. National Library of Medicine), showing the date its data were "
+                    "processed; some records carry third-party copyright",
+         "sends": "the file's cancer as a condition (a site gets \" cancer\" added: breast is "
+                  "sent as \"breast cancer\"; a name that already names a tumor type, such as "
+                  "melanoma, is sent as it is), a sequenced variant's gene and change (such as "
+                  "BRAF V600E) and the trial statuses asked for, to the registry's public API v2; "
+                  "then one request for the date of the registry's data"}
 FIELDS = ("NCTId,BriefTitle,Phase,OverallStatus,Condition,InterventionName,"
           "EligibilityCriteria")
 ELIGIBILITY = 800  # characters of the eligibility text kept: a cut to read, not the criteria
+TUMOR_WORDS = ("cancer", "carcinoma", "leukemia", "leukaemia", "lymphoma", "tumor", "tumour",
+               "neoplasm", "sarcoma", "myeloma")
 _NCT = re.compile(r"NCT\d{8}")
 _STATUS = re.compile(r"[A-Z_]{1,40}")
+
+
+def condition(cancer: str) -> str:
+    """The condition sent: a site's name with " cancer" added ("breast" -> "breast cancer"),
+    a name that already names a tumor type unchanged ("melanoma", "colorectal cancer"), so the
+    registry does not list breastfeeding or reconstruction studies for "breast"."""
+    name = cancer.strip()
+    low = name.lower()
+    return name if any(w in low for w in TUMOR_WORDS) or low.endswith("oma") else f"{name} cancer"
 
 
 def _phase(code: str) -> str:
@@ -39,7 +55,7 @@ def _part(p: dict, key: str) -> dict:
     return p.get(key) if isinstance(p.get(key), dict) else {}
 
 
-def _entry(study: dict, cancer: str, fetched: str):
+def _entry(study: dict, cancer: str, fetched: str, stamp: str):
     p = study.get("protocolSection")
     if not isinstance(p, dict):
         return None
@@ -56,40 +72,56 @@ def _entry(study: dict, cancer: str, fetched: str):
                      if isinstance(arms, list) else [])
     return item(ABOUT, "trials", nct, title or f"Registered trial {nct}",
                 result=", ".join(x for x in (phase, status) if x), fetched=fetched,
-                url=f"https://clinicaltrials.gov/study/{nct}", on={"cancer": cancer},
+                url=f"https://clinicaltrials.gov/study/{nct}", about={"cancer": cancer},
                 title=title, phase=phase, status=status,
                 conditions=_names(_part(p, "conditionsModule").get("conditions")),
                 interventions=_names(interventions),
                 eligibility=cut(_part(p, "eligibilityModule").get("eligibilityCriteria"),
-                                ELIGIBILITY))
+                                ELIGIBILITY), data_timestamp=stamp)
+
+
+def _studies_ok(answer) -> bool:
+    return isinstance(answer, dict) and isinstance(answer.get("studies"), list) \
+        and bool(answer["studies"])
+
+
+def _stamp(fetch, cache, today) -> str:
+    """When the registry last processed its data ("2026-11-13T10:00:06"), or "" if not known."""
+    answer, _, error = ask(fetch, cache, VERSION, today=today,
+                           keep=lambda a: isinstance(a, dict) and "dataTimestamp" in a)
+    value = answer.get("dataTimestamp") if isinstance(answer, dict) and not error else None
+    return cut(value, 40)
 
 
 def search(cancer: str, terms=(), *, status=("RECRUITING",), limit: int = 10, fetch=fetch_json,
            cache=None, today: str | None = None) -> Lookup:
-    """Trials for ``cancer`` that mention ``terms`` (such as "BRAF V600E"), with one of the
-    ``status`` values, in the registry's own order."""
+    """Trials for ``cancer`` (sent as ``condition(cancer)``) that mention ``terms`` (such as
+    "BRAF V600E"), with one of the ``status`` values, in the registry's own order."""
     if (not isinstance(cancer, str) or not cancer.strip() or isinstance(terms, str)
             or not all(isinstance(t, str) for t in terms)):
         return Lookup(error="ClinicalTrials.gov: a cancer name and a list of terms are needed")
     if isinstance(status, str) or not status or not all(
             isinstance(s, str) and _STATUS.fullmatch(s) for s in status):
         return Lookup(error="ClinicalTrials.gov: statuses are words such as RECRUITING")
-    params = {"query.cond": cancer.strip(), "filter.overallStatus": ",".join(status),
+    params = {"query.cond": condition(cancer), "filter.overallStatus": ",".join(status),
               "pageSize": max(1, min(int(limit), 100)), "fields": FIELDS, "format": "json"}
     words = " ".join(t.strip() for t in terms if t.strip())
     if words:
         params["query.term"] = words
     answer, fetched, error = ask(fetch, cache, f"{API}?{urllib.parse.urlencode(params)}",
-                                 today=today)
+                                 today=today, keep=_studies_ok)
     if error:
         return Lookup(error=f"ClinicalTrials.gov: {error}")
     studies = answer.get("studies") if isinstance(answer, dict) else None
     if not isinstance(studies, list):
         return Lookup(error="ClinicalTrials.gov: the answer was not of the expected shape")
+    what = cut(f"{params['query.cond']} {words}".strip(), 40)
+    if not studies:
+        return Lookup(notes=(f"no trial of the statuses asked for lists {what}",))
+    stamp = _stamp(fetch, cache, today)
     items = [e for s in studies if isinstance(s, dict)
-             for e in [_entry(s, cancer.strip(), fetched)] if e is not None]
-    what = cut(f"{cancer} {words}".strip(), 40)
-    notes = [] if studies else [f"no trial of the statuses asked for lists {what}"]
+             for e in [_entry(s, cancer.strip(), fetched, stamp)] if e is not None]
+    notes = [] if stamp else ["the date of the registry's data could not be read"]
     if len(items) < len(studies):
         notes.append(f"{len(studies) - len(items)} studies of an unexpected shape were left out")
     return Lookup(tuple(items), tuple(notes))
