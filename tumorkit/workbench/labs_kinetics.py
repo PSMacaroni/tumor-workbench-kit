@@ -36,10 +36,11 @@ BAND_POINTS = 3
 BAND_SOURCE = Source(PLACEHOLDER, "the patient's own range: the median, lowest and highest of at "
                                   "least 3 values before the first treatment; a placeholder "
                                   "definition")
-PAIR_DAYS, PAIR_MIN = 3, 4
+PAIR_DAYS, PAIR_MIN, LEAD_MIN = 3, 4, 8
 PAIR_SOURCE = Source(PLACEHOLDER, "two values at most 3 days apart count as one date, and at least "
-                                  "4 such dates are needed; which one leads is the larger of the "
-                                  "rank correlations one step apart: placeholders, not validated")
+                                  "4 such dates are needed; a leader is named only with at least "
+                                  "8 pairs one shared date apart, as the larger of the two rank "
+                                  "correlations one date apart: placeholders, not validated")
 # Student's t, two-sided 95%, for 1 to 30 degrees of freedom (checked by numerical integration)
 T975 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179,
         2.160, 2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064,
@@ -207,7 +208,9 @@ def windows(file: PatientFile) -> list[dict]:
 def baseline_band(points, before: str | None = None) -> dict | None:
     """The patient's own range before ``before`` (a date, usually the first treatment's start;
     values on that day count): the median, lowest and highest of at least ``BAND_POINTS``
-    values in one unit, else None."""
+    values in one unit, else None (also for a ``before`` that is not an ISO date)."""
+    if before is not None and not is_date(before):
+        return None
     pts = [p for p in _listed(points) if isinstance(p, dict) and is_date(p.get("date"))
            and _finite(p.get("value")) and (before is None or p["date"] <= before)]
     if len(pts) < BAND_POINTS or len({str(p.get("unit", "")) for p in pts}) > 1:
@@ -244,10 +247,12 @@ def _spearman(x: list, y: list) -> float | None:
 
 def moves_together(file: PatientFile, a: str, b: str) -> dict | None:
     """For two analytes with at least ``PAIR_MIN`` shared dates (values at most ``PAIR_DAYS``
-    apart, each value used once), the rank correlation and which one leads: a model inference
-    with n stated. ``lead`` is the analyte whose values correlate more strongly with the
-    other's next value than the two do at the same date, else None. None when there are too
-    few shared dates or a side does not vary."""
+    apart, each value used once), the rank correlation with its n, and the two correlations
+    one shared date apart with theirs (``lagged_n``): a model inference. ``lead`` is named only
+    with at least ``LEAD_MIN`` lagged pairs: the analyte whose values correlate more strongly
+    with the other's next value than the two do at the same date, with ``lead_days`` the median
+    gap between shared dates. None when there are too few shared dates or a side does not
+    vary."""
     sa, sb = series(file, a), series(file, b)
     pairs, used = [], set()
     for p in sa:
@@ -263,16 +268,26 @@ def moves_together(file: PatientFile, a: str, b: str) -> dict | None:
     rho = _spearman(va, vb)
     if rho is None:
         return None
+    lagged = len(pairs) - 1                # pairs one shared date apart
     a_first = _spearman(va[:-1], vb[1:])   # a now against b at the next shared date
     b_first = _spearman(vb[:-1], va[1:])
-    steps = [(abs(r), name) for r, name in ((a_first, a), (b_first, b)) if r is not None]
-    best = max(steps, default=None)
-    lead = (best[1] if best and best[0] > abs(rho) and [s[0] for s in steps].count(best[0]) == 1
-            else None)
-    return {"a": a, "b": b, "n": len(pairs), "rho": rho, "rho_a_first": a_first,
-            "rho_b_first": b_first, "lead": lead,
+    lead, gap = None, None
+    if lagged < LEAD_MIN:
+        said = (f"too few shared dates to say whether one leads ({lagged} lagged pairs, "
+                f"{LEAD_MIN} needed: placeholder)")
+    else:
+        steps = [(abs(r), name) for r, name in ((a_first, a), (b_first, b)) if r is not None]
+        best = max(steps, default=None)
+        if best and best[0] > abs(rho) and [s[0] for s in steps].count(best[0]) == 1:
+            lead = best[1]
+            gap = statistics.median(_days(p["date"], q["date"])
+                                    for (p, _), (q, _) in zip(pairs, pairs[1:], strict=False))
+        said = (f"{lead} leads by a median {gap:g} days between shared dates" if lead
+                else "neither leads at this spacing")
+    return {"a": a, "b": b, "n": len(pairs), "rho": rho,
+            "rho_a_first": a_first, "rho_b_first": b_first, "lagged_n": lagged,
+            "lead": lead, "lead_days": gap,
             "pairs": [(p["date"], p["value"], q["date"], q["value"]) for p, q in pairs],
             "text": (f"{a} and {b}: rank correlation {rho:+.2f} over {len(pairs)} shared dates; "
-                     + (f"{lead} leads by one step" if lead else "neither leads at this spacing")
-                     + " (model inference; correlation is not causation)"),
+                     f"{said} (model inference; correlation is not causation)"),
             "evidence": INFERENCE, "source": PAIR_SOURCE}

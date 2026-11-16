@@ -102,3 +102,4 @@ def test_a_spreadsheet_formula_in_the_csv_is_quoted():
     assert view._csv_safe("=HYPERLINK(1)") == "'=HYPERLINK(1)"
     assert view._csv_safe("-x") == "'-x" and view._csv_safe(-3) == -3
     assert view._csv_safe("CEA") == "CEA"
+    assert view._csv_safe("\tx") == "'\tx" and view._csv_safe("\rx") == "'\rx"

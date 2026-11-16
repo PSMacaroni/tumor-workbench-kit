@@ -19,8 +19,11 @@ Nothing here recommends a treatment, a test or a dose. Every number is shown wit
 | `labs:<analyte>:grade:<entry id>` | observed | a value in a CTCAE v5.0 grade band, one finding per graded value |
 | `labs:Creatinine:egfr` | model inference | eGFR from the latest dated creatinine (2021 CKD-EPI); `uncertainty` is 30 percent of the value (see below) |
 
-Alerts: the rise rules (unchanged), and a CTCAE grade of 3 or higher (consequence 2, trust
-strong, threshold the CTCAE row). The kinetics raise no alert: a rise, fall or doubling-time
+Alerts: the rise rules (unchanged), and a CTCAE grade of 3 or higher on the latest value of an
+analyte (consequence 2, trust strong, threshold the CTCAE row); earlier graded values stay
+findings. Alerting at grade 3 is the kit's choice, not CTCAE's: it rests on CTCAE's description
+of grade 3 as severe or medically significant (introduction, page 2). The kinetics raise no
+alert: a rise, fall or doubling-time
 alert needs a rule with a published source for the file's cancer, and none is shipped beyond
 the EGTM breast rule.
 
@@ -45,12 +48,17 @@ other workbenches that need the rises without reading alert keys.
 - `baseline_band(points, before)`: the patient's own range before a date (the page uses the
   first treatment's start): median, lowest and highest of at least 3 values.
 - `moves_together(file, a, b)`: with at least 4 shared dates (values at most 3 days apart), the
-  Spearman rank correlation and which analyte leads: the one whose values correlate more
-  strongly with the other's next value than the two do at the same date.
+  Spearman rank correlation with its n, and the two rank correlations one shared date apart with
+  theirs (`lagged_n`). A leader is named only with at least 8 lagged pairs (fewer give a
+  correlation of plus or minus 1 too often by chance): the analyte whose values correlate more
+  strongly with the other's next value than the two do at the same date, with the median gap in
+  days between shared dates. Below 8 the text says there are too few shared dates to say.
 
 Placeholders (each says so where it is shown): 3 values over 14 days for a fit; 30 days for a
-baseline; 3 values for the own range; 3 days and 4 shared dates for moving together, and the
-lead rule. A fit describes the values it was given; it predicts nothing.
+baseline (a value 30 days before the start counts, 31 does not); 3 values for the own range; 3
+days and 4 shared dates for moving together, 8 lagged pairs and the lead rule. A fit describes
+the values it was given; it predicts nothing. A change under half a percent per 30 days is shown
+as level, and a time over 100 years as "more than 100 years".
 
 ## CTCAE grades (`labs_grades`)
 
@@ -81,8 +89,15 @@ How the kit reads them:
   reference table does not convert is refused with the reason.
 - A low count needs the lower limit for grade 1; grades 2 to 4 are fixed values and need none.
   The increased analytes need the upper limit.
-- Baseline: in the workbench, a value dated after a treatment's start is graded against that
-  treatment's baseline (from `windows`). For ALT, AST, alkaline phosphatase and bilirubin, an
+- Limits: an interval from the lab report is used as it is. An interval from the kit's reference
+  table, for an analyte whose table interval differs by sex, is taken for the profile's sex;
+  with no sex of female or male it stays the wider of both, and the rule text says the grade may
+  be lower than with the patient's own limits.
+- Baseline: in the workbench, a value is graded against a treatment's baseline only inside that
+  treatment's window: the latest treatment that started before the value, up to its end (an
+  ongoing one until the next starts). A value on the start day is the baseline itself; a value
+  before any treatment, after the latest one ended, or under a treatment with no baseline is
+  graded without one. For ALT, AST, alkaline phosphatase and bilirubin, an
   abnormal baseline (above the upper limit) switches to the baseline bands; with no baseline the
   value is graded as if the baseline were normal, and the rule says so. For creatinine the
   higher of the two grades counts, as the row's semicolons read.
@@ -99,7 +114,8 @@ own test values (example IT request accompanying its laboratory guidance, Clin C
 2022;68:511-20). Uncertainty: in the paper's validation set 85 percent or more of estimates were
 within 30 percent of measured GFR, so the finding's `uncertainty` is 30 percent of the value.
 
-The workbench uses the latest dated creatinine in mg/dL and the profile's `sex` (female or male)
+The workbench uses the latest dated creatinine (converted to mg/dL as intake converts it, so a
+hand-edited "mg/dl" or "umol/L" works) and the profile's `sex` (female or male)
 and `birth_year`; the age is the value's year minus the birth year (within a year). Without
 them, or in a file with relative dates, there is no eGFR and `labs.kidney(file)` says why; the
 page shows the reason.

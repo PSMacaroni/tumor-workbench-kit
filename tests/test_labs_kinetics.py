@@ -70,6 +70,8 @@ def test_two_points_or_a_short_span_give_no_fit():
     assert s["fit"] is None and "13 days" in s["why_no_fit"]
     assert k.summary([])["fit"] is None and k.summary(None)["n"] == 0
     assert k.summary(5)["n"] == 0 and k.baseline_band("text") is None
+    assert k.baseline_band(pts((0, 1), (1, 2), (2, 3)), before=5) is None
+    assert k.baseline_band(pts((0, 1), (1, 2), (2, 3)), before="soon") is None
 
 
 def test_a_zero_value_is_left_out_of_the_fit_and_said():
@@ -179,11 +181,26 @@ def test_moves_together_needs_four_shared_dates_within_three_days():
     assert k.moves_together(pair_file([1, 2, 3, 4], [10, 20, 30, 40]), "A", "A") is None
 
 
-def test_the_leader_is_the_one_whose_values_the_other_follows_a_step_later():
-    # B repeats A's previous value; at the same date the ranks disagree
+def test_no_leader_is_named_below_eight_lagged_pairs():
+    # B repeats A's previous value, but 4 lagged pairs are too few to tell it from chance
     m = k.moves_together(pair_file([1, 4, 2, 5, 3], [0, 1, 4, 2, 5]), "A", "B")
-    assert m["lead"] == "A" and math.isclose(m["rho_a_first"], 1.0)
-    assert m["rho_a_first"] > abs(m["rho"]) and "A leads by one step" in m["text"]
+    assert m["lead"] is None and m["lagged_n"] == 4 and m["lead_days"] is None
+    assert math.isclose(m["rho_a_first"], 1.0)
+    assert "too few shared dates to say whether one leads (4 lagged pairs" in m["text"]
+
+
+def test_the_leader_is_the_one_whose_values_the_other_follows_a_step_later():
+    a = [1, 4, 2, 5, 3, 8, 6, 9, 7, 10]
+    m = k.moves_together(pair_file(a, [0] + a[:-1]), "A", "B")
+    assert m["lagged_n"] == 9 and m["lead"] == "A" and m["lead_days"] == 30
+    assert m["rho_a_first"] > abs(m["rho"]) and "A leads by a median 30 days" in m["text"]
+
+
+def test_the_baseline_window_edge_is_30_days():
+    def f(days_before):
+        return file_of([lab("A", day(60 - days_before), 5), treatment("Drug", day(60))])
+    assert k.windows(f(30))[0]["analytes"]["A"]["baseline"]["value"] == 5
+    assert k.windows(f(31))[0]["analytes"]["A"]["baseline"] is None
 
 
 def test_ties_share_their_rank():

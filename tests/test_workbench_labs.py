@@ -1,3 +1,4 @@
+import math
 from dataclasses import replace
 
 import pytest
@@ -106,8 +107,13 @@ def test_there_is_exactly_one_rule_and_the_workbench_is_registered():
     assert labs.RULES[0].name == "EGTM breast"
     assert "latest two dated values" in labs.WORKBENCH.methods()[1]["rule"]
     assert labs.WORKBENCH.page == "app.views.labs:render" and labs.WORKBENCH.status == "implemented"
-    cites = [m["source"].cite for m in labs.WORKBENCH.methods() if m["source"]]
-    assert len(cites) == 1 and "EGTM" in cites[0]
+    # the EGTM rule is the only rise rule; every row after the observed-fact row names a source
+    rows = labs.WORKBENCH.methods()
+    rises = [m for m in rows if m["source"] and m["source"].kind == LITERATURE
+             and "EGTM" in m["source"].cite]
+    assert len(rises) == 1 and rows[0]["source"] is None
+    assert all(m["source"] and m["source"].cite for m in rows[1:])
+    assert rows[2:] == labs.methods_in_depth()
 
 
 # --- in depth: kinetics, grades, eGFR -----------------------------------------------------------
@@ -140,7 +146,8 @@ def test_both_synthetic_patients_get_kinetics_grades_and_egfr_with_their_labels(
     assert grade.detail["value"] == 1 and "CTCAE v5.0" in grade.text
     egfr = found["labs:Creatinine:egfr"]
     assert egfr.evidence == INFERENCE and round(egfr.detail["value"]) == 91
-    assert "age 56, female" in egfr.text and egfr.detail["uncertainty"] > 0
+    assert "age about 56 (from the birth year), female" in egfr.text
+    assert egfr.detail["uncertainty"] > 0
     # the kinetics raise nothing: the only lab alert is the EGTM rise
     assert [a.key for a in labs.WORKBENCH.alerts(breast)] == ["labs:CA 15-3:rise:EGTM breast"]
     crc_found = {x.key: x for x in labs.WORKBENCH.findings(crc)}
@@ -233,6 +240,109 @@ def test_hand_edited_odd_details_do_not_crash_the_workbench():
     for fn in (labs.WORKBENCH.findings, labs.WORKBENCH.alerts, labs.WORKBENCH.summary,
                labs.grades, labs.kidney, labs.kinetics):
         fn(f)
-    assert "not mg/dL" in labs.kidney(f)["reason"]
+    assert "no sex" in labs.kidney(f)["reason"]   # the umol/L creatinine itself converts
     reasons = [r["grade"]["reason"] for r in labs.grades(f) if r["grade"]]
     assert any("furlongs" in x for x in reasons) and any("unit" in x for x in reasons)
+
+
+# --- fix round 1 ---------------------------------------------------------------------------------
+
+def treatment(name, start, end=None):
+    return Entry(kind="treatment", name=name, date=start, end_date=end, details={})
+
+
+def by_entry(f):
+    return {r["point"]["entry_id"]: r for r in labs.grades(f)}
+
+
+def test_a_value_under_a_later_treatment_never_takes_an_earlier_treatments_baseline():
+    f = synthetic_file([value("ALT", "2018-12-20", 100, "U/L", 7, 45),   # drug A's baseline
+                        treatment("Drug A", "2019-01-01", "2019-06-01"),
+                        treatment("Drug B", "2026-01-01"),               # no baseline for B
+                        value("ALT", "2026-02-01", 250, "U/L", 7, 45)])
+    row = by_entry(f)["e0004"]
+    assert row["window"] == "Drug B" and row["baseline"] is None
+    assert row["grade"]["grade"] == 3                  # 250 / 45: against the limit, not 100
+    assert [a.key for a in labs.WORKBENCH.alerts(f)] == ["labs:ALT:grade:e0004"]
+
+
+def test_a_value_after_its_treatment_ended_is_graded_without_its_baseline():
+    f = synthetic_file([value("ALT", "2018-12-20", 100, "U/L", 7, 45),
+                        treatment("Drug A", "2019-01-01", "2019-06-01"),
+                        value("ALT", "2019-05-01", 250, "U/L", 7, 45),   # on drug A
+                        value("ALT", "2020-01-01", 250, "U/L", 7, 45)])  # long after it ended
+    rows = by_entry(f)
+    assert rows["e0003"]["baseline"]["value"] == 100 and rows["e0003"]["grade"]["grade"] == 1
+    assert rows["e0004"]["baseline"] is None and rows["e0004"]["grade"]["grade"] == 3
+
+
+def test_a_value_after_a_second_treatment_takes_the_second_baseline():
+    f = synthetic_file([value("ALT", "2025-12-20", 100, "U/L", 7, 45),
+                        treatment("Drug A", "2026-01-01"),
+                        value("ALT", "2026-02-20", 60, "U/L", 7, 45),    # B's baseline
+                        treatment("Drug B", "2026-03-01"),
+                        value("ALT", "2026-04-01", 95, "U/L", 7, 45)])
+    row = by_entry(f)["e0005"]
+    assert row["window"] == "Drug B" and row["baseline"]["value"] == 60
+    assert row["grade"]["grade"] == 1 and "baseline was abnormal" in row["grade"]["rule"]
+
+
+def table_alt(v):   # an ALT whose interval came from the reference table (the wider of both)
+    e = value("ALT", "2026-01-05", v, "U/L", 7.0, 55.0)
+    return replace(e, details={**e.details, "ref_source": "reference table",
+                               "ref_cite": "Mayo Clinic Laboratories"})
+
+
+@pytest.mark.parametrize("sex, high, expected, wider", [
+    ("female", 45.0, 3, False), ("male", 55.0, 2, False), (None, 55.0, 2, True)])
+def test_a_reference_table_interval_is_taken_for_the_profiles_sex(sex, high, expected, wider):
+    f = synthetic_file([table_alt(250)], profile={"sex": sex} if sex else {})
+    [row] = labs.grades(f)
+    assert row["high"] == high and row["grade"]["grade"] == expected
+    assert ("wider of the female and male" in row["grade"]["rule"]) == wider
+    assert [a.key for a in labs.WORKBENCH.alerts(f)] == (["labs:ALT:grade:e0001"]
+                                                          if expected >= 3 else [])
+
+
+def test_the_lab_reports_own_interval_is_kept_whatever_the_sex():
+    f = synthetic_file([value("ALT", "2026-01-05", 250, "U/L", 7, 55)], profile={"sex": "female"})
+    assert labs.grades(f)[0]["high"] == 55
+
+
+def test_only_the_latest_value_of_an_analyte_raises_a_grade_alert():
+    f = synthetic_file([value("Neutrophils (absolute)", "2026-01-05", 0.8, "x10^9/L", 1.56, 6.45),
+                        value("Neutrophils (absolute)", "2026-02-05", 1.2, "x10^9/L", 1.56,
+                              6.45)])
+    assert labs.WORKBENCH.alerts(f) == []
+    assert [x.detail["value"] for x in labs.WORKBENCH.findings(f) if ":grade:" in x.key] == [3, 2]
+
+
+@pytest.mark.parametrize("v, unit, mg_dl", [(0.9, "mg/dl", 0.9), (79.58, "umol/L", 0.9)])
+def test_egfr_converts_a_hand_edited_unit(v, unit, mg_dl):
+    f = synthetic_file([value("Creatinine", "2026-01-05", v, unit)],
+                       profile={"sex": "male", "birth_year": 1960})
+    k = labs.kidney(f)
+    assert round(k["result"]["creatinine_mg_dl"], 3) == mg_dl
+    f = synthetic_file([value("Creatinine", "2026-01-05", 1, "furlongs")],
+                       profile={"sex": "male", "birth_year": 1960})
+    assert "does not convert" in labs.kidney(f)["reason"]
+
+
+def test_kinetics_text_reads_level_rates_without_a_sign_and_caps_its_numbers():
+    f = new_file("P-0003", "Synthetic", "breast", kind="synthetic", now=NOW)  # for its dates
+
+    def fit(slope, a=None, b=None):
+        days = math.log(2) / abs(slope) if slope else None
+        return {"slope_per_day": slope, "n": 3, "from": "2026-01-01", "to": "2026-03-01",
+                "doubling_days": days if slope > 0 else None,
+                "half_life_days": days if slope < 0 else None, "time_ci": (a or days, b)}
+
+    level = labs.kinetics_text(f, "X", fit(1e-16))
+    assert "held level (under 0.5 percent per 30 days)" in level and "doubling" not in level
+    up = labs.kinetics_text(f, "X", fit(math.log(2) / 30, 20, 1e9))
+    assert "rose about 100 percent per 30 days" in up and "+" not in up
+    assert "doubling time 30 days (95% interval 20 days to more than 100 years)" in up
+    down = labs.kinetics_text(f, "X", fit(-math.log(2) / 30))
+    assert "fell about 50 percent" in down and "half-life 30 days" in down
+    assert labs.per_30_days(1e6) is None and "beyond range" in labs.kinetics_text(f, "X",
+                                                                                  fit(1e6))

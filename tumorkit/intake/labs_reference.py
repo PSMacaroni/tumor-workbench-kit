@@ -54,13 +54,15 @@ def _row(factors: dict, aliases: tuple, interval, cite: str, why: dict) -> dict:
     """One analyte; the first unit in ``factors`` is the canonical one. ``interval`` is (low,
     high), or {"female": ..., "male": ...}: a lab value carries no sex, so the wider bounds of
     the two are kept and the cite says so (nothing flagged that either interval accepts)."""
+    by_sex = {}
     if isinstance(interval, dict):
+        by_sex = dict(interval)
         (flo, fhi), (mlo, mhi) = interval["female"], interval["male"]
         interval = (min(flo, mlo), max(fhi, mhi))
         cite += (f"; sex not recorded here: the wider of the female ({flo:g}-{fhi:g}) and male "
                  f"({mlo:g}-{mhi:g}) intervals")
     return {"aliases": aliases, "unit": next(iter(factors)), "factors": factors,
-            "low": interval[0], "high": interval[1], "cite": cite, "why": why}
+            "low": interval[0], "high": interval[1], "cite": cite, "why": why, "by_sex": by_sex}
 
 
 # canonical name -> {"aliases", "unit", "factors" {unit: factor to the canonical unit}, "low",
@@ -197,6 +199,17 @@ def reference(analyte: str) -> tuple[float | None, float | None, str] | None:
     if not row or (row.get("low") is None and row.get("high") is None):
         return None
     return row.get("low"), row.get("high"), row.get("cite", "")
+
+
+def reference_for_sex(analyte: str, sex) -> tuple[float | None, float | None] | None:
+    """(low, high) of the reference table's interval for ``sex`` ("female" or "male"), in the
+    canonical unit; None when the analyte has one interval for both sexes or is not in the
+    table, or the sex is neither. ``reference`` keeps the wider of the two, as entries store."""
+    row = ANALYTES.get(analyte) if isinstance(analyte, str) else None
+    sex = sex.strip().lower() if isinstance(sex, str) else None
+    if not row or sex not in row.get("by_sex", {}):
+        return None
+    return row["by_sex"][sex]
 
 
 def _interval(low: float | None, high: float | None) -> str:
