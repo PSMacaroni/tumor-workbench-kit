@@ -14,6 +14,12 @@ from tumorkit.model import count, show_date
 
 LABEL = {"os": "Overall survival", "pfs": "Progression-free survival"}
 GRID = (30, 90, 180, 365, 730, 1825)  # risk-table spacing in days: the first giving <= 8 columns
+NOT_HERE = ("A comparison by a field known only after the origin (a response, a later "
+            "treatment) is not available on this page. Compared from the origin, one group would "
+            "get the time it had to survive to join it (immortal time bias), and the fields here "
+            "hold what each file says today, not what was known at a landmark. The kit's library "
+            "makes such a comparison with a landmark from a grouping that reads each file as it "
+            "stood then (outcomes.compare).")
 
 
 def cancer(f) -> str:
@@ -109,12 +115,10 @@ def _across(store) -> None:
                        key="outcomes-endpoint")
     after = st.checkbox("This field is known only after the origin (a response, a later "
                         "treatment)", key="outcomes-after")
-    landmark = 0  # offered only for a grouping that can be read as at the landmark (a function)
-    if after and field == "cancer":
-        landmark = st.number_input("Landmark, days after the origin (0: none)", min_value=0,
-                                   value=0, step=30, key="outcomes-landmark")
-    r = outcomes.compare(files, cancer if field == "cancer" else field, endpoint=endpoint,
-                         landmark_days=landmark or None, after_origin=after)
+    if after:
+        st.warning(NOT_HERE)
+        return
+    r = outcomes.compare(files, cancer if field == "cancer" else field, endpoint=endpoint)
     if "reason" in r:
         st.warning(ui.esc(r["reason"]))
         return

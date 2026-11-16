@@ -97,8 +97,9 @@ def endpoints(file: PatientFile, *, origin: str = "diagnosis") -> dict:
     {days, event, censored_at, entry_ids, how}; or {file, reason} when there is no usable
     origin. Planned entries and reference material are not part of the course and are skipped.
     An endpoint the record cannot decide is {reason} instead of numbers: an undated or a
-    conflicting death (both endpoints), an undated progression or one dated after the death
-    (``pfs``).
+    conflicting death (both endpoints), an undated progression, one dated after the death or
+    one on or before a diagnosis origin (``pfs``). A progression on or before a treatment start
+    came before it: it is not counted and ``pfs.how`` names it.
 
     Origin: the earliest event of type diagnosis (``origin="diagnosis"``) or the first
     treatment's start (``origin="treatment"``), else the earliest dated entry. Death: the event
@@ -163,6 +164,18 @@ def endpoints(file: PatientFile, *, origin: str = "diagnosis") -> dict:
                       f"{when(death.date)}")
     progression = next((e for e in progressions if is_date(e.date) and e.date > start.date),
                        None)
+    early = [e for e in progressions if is_date(e.date) and e.date <= start.date]
+    early_note = ""
+    if early and origin == "diagnosis" and found:
+        if pfs_reason is None:  # a progression before the disease is diagnosed contradicts it
+            pfs_reason = (f"the {_type(early[0])} of {when(early[0].date)} is dated on or "
+                          f"before the diagnosis of {when(start.date)}")
+    elif len(early) == 1:  # it belongs to what came before the start
+        early_note = (f"; a {_type(early[0])} recorded on {when(early[0].date)}, on or before "
+                      "the start, is not counted")
+    elif early:
+        early_note = (f"; {len(early)} progressions or recurrences recorded on or before the "
+                      f"start (the latest on {when(early[-1].date)}) are not counted")
 
     last_date = max(seen(e) for e in dated)
     at_last = [e for e in dated if seen(e) == last_date]
@@ -217,6 +230,8 @@ def endpoints(file: PatientFile, *, origin: str = "diagnosis") -> dict:
                "how": f"no progression or death is recorded and no scan after the origin: "
                       f"censored at the last contact, {when(last_date)}; with no assessment "
                       "then, a progression may have gone unrecorded"}
+    if "how" in pfs:
+        pfs["how"] += early_note
     return {
         "file": file.id, "kind": file.kind,
         "origin": {"date": start.date, "entry_id": start.id, "how": start_how,
@@ -507,9 +522,12 @@ def _label(value) -> str | None:
 
 def _up_to(file: PatientFile, origin: str, days: float) -> PatientFile:
     """A copy of the file holding only the entries dated up to ``days`` after ``origin``: what
-    was known at the landmark (the profile has no date in the course and stays as it is)."""
+    was known at the landmark (the profile has no date in the course and stays as it is). A
+    treatment stopped after the landmark has no end date in the copy: it was still running."""
     cutoff = (date.fromisoformat(origin) + timedelta(days=math.floor(days))).isoformat()
-    return replace(file, entries=tuple(e for e in file.entries if e.date and e.date <= cutoff))
+    return replace(file, entries=tuple(
+        replace(e, end_date=None) if is_date(e.end_date) and e.end_date > cutoff else e
+        for e in file.entries if is_date(e.date) and e.date <= cutoff))
 
 
 def compare(files, by, *, endpoint: str = "os", landmark_days=None,

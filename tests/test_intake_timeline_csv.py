@@ -113,9 +113,20 @@ def test_a_row_with_more_cells_than_the_header_is_refused():
             b"2025-04-01;event;Synthetic event;;\n")                        # row 4: empty extra
     r = timeline_csv.read(data)
     assert [x.what for x in r.rejected] == ["row 2"]
-    assert "5 cells under 4 columns" in r.rejected[0].reason
+    assert "a value under no named column (4 named columns" in r.rejected[0].reason
     assert "must be in quotes" in r.rejected[0].reason
     assert [e.details.get("drugs") for e in r.entries] == [["drug a", "drug b"], None]
+
+
+def test_a_header_ending_in_the_delimiter_loses_no_drug():
+    data = (b"date;kind;name;drugs;\n"
+            b"2025-02-01;treatment;Synthetic doublet;drug a;drug b\n"       # row 2: drug b unnamed
+            b"2025-03-01;treatment;Synthetic single;drug a;\n"              # row 3: padded, fine
+            b"2025-04-01;treatment;Synthetic padded;drug a;;;\n")           # row 4: padded, fine
+    r = timeline_csv.read(data)
+    assert [x.what for x in r.rejected] == ["row 2"]
+    assert "under no named column" in r.rejected[0].reason
+    assert [e.details["drugs"] for e in r.entries] == [["drug a"], ["drug a"]]
 
 
 def test_files_without_the_new_columns_read_as_before():

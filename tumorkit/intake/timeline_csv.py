@@ -139,10 +139,11 @@ def read(data, *, filename="", file=None) -> Result:
     for n, cells in enumerate(rows[1:], start=2):  # the header is row 1
         if not any(c.strip() for c in cells):
             continue
-        if any(c.strip() for c in cells[len(header):]):
-            out.rejected.append(Rejected(f"row {n}", f"{len(cells)} cells under {len(header)} "
-                                         "columns (a value holding the delimiter, such as drugs "
-                                         "in a file split by ;, must be in quotes)"))
+        if any(c.strip() and (i >= len(header) or not header[i]) for i, c in enumerate(cells)):
+            named = sum(bool(h) for h in header)
+            out.rejected.append(Rejected(f"row {n}", f"a value under no named column ({named} "
+                                         "named columns; a value holding the delimiter, such as "
+                                         "drugs in a file split by ;, must be in quotes)"))
             continue
         row = {h: c.strip() for h, c in zip(header, cells, strict=False)}
         try:

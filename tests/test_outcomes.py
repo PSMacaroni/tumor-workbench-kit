@@ -235,13 +235,12 @@ def test_a_death():
 
 def test_progression_then_death():
     f = make("SYN-2", [event("2024-01-10", "Synthetic diagnosis", "diagnosis"),
-                       event("2023-12-01", "Synthetic earlier relapse", "recurrence"),
                        event("2024-07-01", "Synthetic progression", "progression"),
                        event("2025-01-10", "Synthetic death", "death")])
     ep = outcomes.endpoints(f)
-    assert ep["progression"] == {"date": "2024-07-01", "entry_id": "e0003"}
+    assert ep["progression"] == {"date": "2024-07-01", "entry_id": "e0002"}
     assert (ep["pfs"]["days"], ep["pfs"]["event"], ep["pfs"]["entry_ids"]) == (
-        173, True, ["e0001", "e0003"])
+        173, True, ["e0001", "e0002"])
     assert "progression" in ep["pfs"]["how"]
     assert (ep["os"]["days"], ep["os"]["event"]) == (366, True)
 
@@ -330,6 +329,27 @@ def test_conflicting_records_are_named():
     assert ep["pfs"] == {"reason": "the progression of 2024-08-01 is dated after the death of "
                                    "2024-06-01"}
     assert ep["os"]["days"] == 143 and ep["os"]["event"]
+
+
+def test_a_progression_on_or_before_the_origin():
+    # from the diagnosis: a progression on that day or before contradicts the record
+    for day in ("2024-01-10", "2023-12-01"):
+        f = make("SYN-P1", [event("2024-01-10", "Dx", "diagnosis"), lab("2024-05-01"),
+                            event(day, "Synthetic progression", "progression")])
+        ep = outcomes.endpoints(f)
+        assert ep["pfs"] == {"reason": f"the progression of {day} is dated on or before the "
+                                       "diagnosis of 2024-01-10"}
+        assert ep["os"]["days"] == 112 and ep["os"]["event"] is False
+    # from a treatment start: it came before the treatment, is left out and named
+    g = make("SYN-P2", [event("2024-01-10", "Dx", "diagnosis"),
+                        event("2024-02-01", "Synthetic progression", "progression"),
+                        Entry(kind="treatment", name="Synthetic drug", date="2024-02-01"),
+                        lab("2024-05-01")])
+    tx = outcomes.endpoints(g, origin="treatment")
+    assert tx["pfs"]["event"] is False and tx["pfs"]["censored_at"] == "2024-05-01"
+    assert tx["pfs"]["how"].endswith("; a progression recorded on 2024-02-01, on or before the "
+                                     "start, is not counted")
+    assert tx["progression"] is None
 
 
 def test_the_last_contact_never_passes_the_death_and_counts_end_dates():
@@ -470,3 +490,21 @@ def test_with_a_landmark_a_function_sees_only_what_was_known_then():
 
     outcomes.compare(cohort(1, 1), died_yet, after_origin=True, landmark_days=60)
     assert seen == [2, 1]   # A0: diagnosis and a contact by day 60; its death is later
+
+
+def test_at_the_landmark_a_treatment_stopped_later_is_still_running():
+    f = make("SYN-T1", [event("2024-01-01", "Dx", "diagnosis"),
+                        Entry(kind="treatment", name="Synthetic drug", date="2024-01-15",
+                              end_date="2024-06-01"),
+                        Entry(kind="treatment", name="Synthetic short course", date="2024-01-20",
+                              end_date="2024-02-01"),
+                        event("2025-01-01", "Seen", "last contact")])
+    ends = {}
+
+    def stopped(g):
+        ends.update({e.name: e.end_date for e in g.active if e.kind == "treatment"})
+        return "any"
+
+    outcomes.compare([f], stopped, after_origin=True, landmark_days=60)
+    assert ends == {"Synthetic drug": None, "Synthetic short course": "2024-02-01"}
+    assert f.entries[1].end_date == "2024-06-01"   # the file itself is unchanged

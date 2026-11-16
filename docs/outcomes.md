@@ -15,7 +15,9 @@ reads a treatment's `drugs` (names separated by `;`), `line` (a whole number fro
 `stopped for` (one of `model.STOP_REASONS`). A bad value, or one of these columns filled on a row
 of another kind, refuses the row with the reason; a file without these columns reads exactly as
 before. A row with more filled cells than the header has columns is refused: in a file split by
-semicolons, a drugs cell such as `"drug a;drug b"` must be in quotes. A file with no typed events still has endpoints, but nothing in it counts as an event.
+semicolons, a drugs cell such as `"drug a;drug b"` must be in quotes. The same holds for a
+filled cell under a column with no name (a header that ends with the delimiter); empty padding
+cells are fine. A file with no typed events still has endpoints, but nothing in it counts as an event.
 
 ## `endpoints(file, *, origin="diagnosis")`
 Planned entries and reference material (evidence) are not part of the course and are skipped.
@@ -24,7 +26,7 @@ Planned entries and reference material (evidence) are not part of the course and
 |---|---|
 | origin | the earliest dated event of type diagnosis (`origin="diagnosis"`; with two or more, `origin.how` says the earliest was used) or the first treatment's start (`origin="treatment"`); else the earliest dated entry. `origin.how` says which and `origin.fallback` is true for the last case |
 | death | the event of type death; one dated before the origin makes the file unusable (a `reason`) |
-| progression | the earliest event of type progression or recurrence dated after the origin |
+| progression | the earliest event of type progression or recurrence dated after the origin. One dated on or before a diagnosis origin contradicts the record (`pfs` gets a reason); one on or before a treatment start (or the earliest-entry fallback) came before it, is not counted, and `pfs.how` names it |
 | last contact | the latest date an entry records (its date, or a treatment's end date): the last event of type last contact when it is the latest; an entry dated later shows the patient was seen later, and its date is used. Never after the death: entries dated later are counted in `last_contact.how` |
 
 **What the record cannot decide gets a reason, not numbers.** A death event with no date, or
@@ -107,8 +109,9 @@ caller with `after_origin=True`. It must be a function of the file, and it is re
 `landmark_days`: compared from time zero, one group gets the event-free time it had to survive
 to join it (immortal time bias; Suissa 2008). With a landmark L (Anderson, Cain and Gelber
 1983): a file whose event or censoring is on or before day L is left out, time starts at L, and
-the grouping function is given a copy of the file holding only the entries dated up to day L,
-so it can only use what was known then. A profile key flagged `after_origin` is refused even
+the grouping function is given a copy of the file holding only the entries dated up to day L
+(a treatment stopped after L has no end date in it: at L it was still running), so it can only
+use what was known then. A profile key flagged `after_origin` is refused even
 with a landmark: the profile holds what the file says today and has no date in the patient's
 course, so a patient who responded on day 200 would count as a responder at a day-120
 landmark. An unflagged profile key with a landmark is allowed, and the result says the profile
@@ -124,8 +127,9 @@ little. That 10 is a display rule of this kit (`SMALL_GROUP`, a placeholder), no
 ## The page
 With no file open: a field to group by (cancer, or any profile key holding text, a number or
 yes/no), the endpoint (OS or PFS), and a box to flag a field known only after the origin. A
-landmark in days is offered only for a grouping the kit can read as at the landmark (cancer,
-a function of the file); a flagged profile field shows the reason instead. Then the curves with
+comparison by such a field is not available on the page: its fields hold what each file says
+today, not what was known at a landmark, so the box shows why and draws no curves (the
+library's `compare` does it with a grouping function and a landmark). Otherwise the curves with
 their 95% bands and censoring ticks, the risk table (number at risk with events so far in
 brackets), the medians with their intervals, the log-rank
 test with observed and expected events, the files left out with their reasons, and the sources.

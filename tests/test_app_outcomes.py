@@ -63,18 +63,16 @@ def test_progression_free_survival_and_the_cancer_grouping(tmp_path, monkeypatch
 
 
 def test_a_grouping_known_after_the_origin_needs_a_landmark(tmp_path, monkeypatch):
+    # the page's fields hold today's values: such a comparison is not offered here at all
     at = run(tmp_path, monkeypatch)
     at.selectbox(key="outcomes-by").set_value("responded").run()
     at.checkbox(key="outcomes-after").check().run()
-    # a profile field cannot be read as at a landmark: no landmark is offered, the reason is
-    assert "has no date in the patient's course" in said(at.warning)
-    assert not at.get("vega_lite_chart") and not at.number_input
-    at.selectbox(key="outcomes-by").set_value("cancer").run()   # a grouping function
-    assert "immortal time bias" in said(at.warning) and not at.get("vega_lite_chart")
-    assert "landmark_days" not in said(at.warning)
-    at.number_input(key="outcomes-landmark").set_value(120).run()
-    assert not at.exception and "immortal time bias" not in said(at.warning)
-    assert "Landmark analysis" in text(at) and at.get("vega_lite_chart")
+    warning = said(at.warning)
+    assert "is not available on this page" in warning and "immortal time bias" in warning
+    assert "needs a function" not in warning and "landmark_days" not in warning
+    assert not at.get("vega_lite_chart") and not at.number_input and not at.exception
+    at.checkbox(key="outcomes-after").uncheck().run()
+    assert at.get("vega_lite_chart") and not at.number_input
 
 
 def test_an_endpoint_the_record_cannot_decide(tmp_path, monkeypatch):
