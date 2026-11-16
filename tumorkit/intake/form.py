@@ -27,7 +27,10 @@ from tumorkit.intake.timeline_csv import treatment_entry
 from tumorkit.model import Entry
 
 TYPES = ("text", "number", "date", "choice", "long text")
-_THOUSANDS = re.compile(r"[-+]?\d*[1-9]\d*,\d{3}")  # "1,234" is ambiguous; "0,125" is not
+# a comma before three digits: "1,234" is ambiguous, "0,125" is not (the integer part is zero)
+_THOUSANDS = re.compile(r"[-+]?(\d+),\d{3}")  # one unbounded repeat, so a failed match is linear
+_LONGEST = 40  # the longest number or date a form takes
+_SHOWN = 40    # the most of a typed value a refusal quotes
 
 
 @dataclass(frozen=True)
@@ -85,22 +88,27 @@ def _value(field: Field, raw, file):
         if field.required:
             raise ValueError(f"{field.label} is required")
         return None
+    shown = repr(text[:_SHOWN]) + ("..." if len(text) > _SHOWN else "")
+    if field.type in ("number", "date") and len(text) > _LONGEST:
+        raise ValueError(f"{shown} is too long for a {field.type} ({len(text)} characters; "
+                         f"at most {_LONGEST})")
     if field.type == "number":
-        if _THOUSANDS.fullmatch(text):
-            raise ValueError(f"{text!r} is ambiguous (a thousands separator or a decimal "
+        m = _THOUSANDS.fullmatch(text)
+        if m and m.group(1).strip("0"):
+            raise ValueError(f"{shown} is ambiguous (a thousands separator or a decimal "
                              "comma): write it with a point, or with no separator")
         try:
             number = float(text.replace(",", "."))
         except ValueError:
             number = math.nan
         if not math.isfinite(number):
-            raise ValueError(f"{text!r} is not a number")
+            raise ValueError(f"{shown} is not a number")
         return number
     if field.type == "date":
         relative = file is not None and file.dates == "relative"
         return resolve_when(file, day=text) if relative else resolve_when(file, date=text)
     if field.type == "choice" and text not in field.choices:
-        raise ValueError(f"{text!r} is not one of {', '.join(field.choices)}")
+        raise ValueError(f"{shown} is not one of {', '.join(field.choices)}")
     return text
 
 

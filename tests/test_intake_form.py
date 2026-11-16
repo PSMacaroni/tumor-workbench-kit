@@ -1,4 +1,5 @@
 import json
+import time
 
 from tumorkit.intake import Rejected, form
 
@@ -63,6 +64,23 @@ def test_bytes_and_an_unknown_form():
 def test_a_comma_before_three_digits_is_ambiguous():
     r = form.read({"analyte": "Synthetic marker", "value": "1,234"}, form="lab value")
     assert r.entries == [] and "ambiguous" in r.rejected[0].reason
-    for typed, value in (("3,6", 3.6), ("0,125", 0.125)):
+    for typed, value in (("3,6", 3.6), ("0,125", 0.125), ("-00,125", -0.125)):
         r = form.read({"analyte": "Synthetic marker", "value": typed}, form="lab value")
         assert r.entries[0].details["value"] == value
+
+
+def test_long_numbers_and_dates_are_refused_quickly_and_quoted_short():
+    started = time.perf_counter()
+    r = form.read({"analyte": "Synthetic marker", "value": "1" * 1_000_000 + "x"},
+                  form="lab value")
+    assert time.perf_counter() - started < 0.2
+    assert r.entries == [] and "too long" in r.rejected[0].reason
+    assert len(r.rejected[0].reason) < 120
+    started = time.perf_counter()   # the pattern alone is linear too, without the length cap
+    assert form._THOUSANDS.fullmatch("1" * 1_000_000 + "x") is None
+    assert time.perf_counter() - started < 0.2
+    r = form.read({"name": "Synthetic event", "date": "2026-01-01" + " " * 20 + "x" * 30},
+                  form="event")
+    assert "too long" in r.rejected[0].reason
+    r = form.read({"sex": "y" * 500}, form="profile")
+    assert "y" * 41 not in r.rejected[0].reason and "y" * 40 in r.rejected[0].reason

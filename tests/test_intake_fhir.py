@@ -131,7 +131,18 @@ def test_wrong_typed_and_out_of_range_fields_never_raise():
     assert (lab.details["value"], lab.details["low"], lab.details["high"]) == (3.0, None, None)
     assert r.profile == {}
     assert r.notes == ["Observation 5: the record's own reference range for Synthetic marker "
-                       "could not be read (a bound is not a finite number)"]
+                       "could not be read (expected low and high values that are numbers)"]
+
+
+def test_a_misshapen_reference_range_is_noted():
+    lab = {"resourceType": "Observation", "code": {"text": "Synthetic marker"},
+           "valueQuantity": {"value": 3.0}}
+    for ranges in ([{"low": 5}], "x", [5], [{"high": {"value": "5"}}]):
+        r = read({**lab, "referenceRange": ranges})
+        assert r.entries[0].details["high"] is None and len(r.notes) == 1, ranges
+        assert "reference range for Synthetic marker" in r.notes[0]
+    for fine in ([], [{"high": {"value": 5}}], [{"text": "below 5"}]):
+        assert read({**lab, "referenceRange": fine}).notes == [], fine
 
 
 def test_a_report_yields_the_facts_a_document_would():

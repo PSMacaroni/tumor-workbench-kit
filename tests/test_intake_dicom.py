@@ -62,6 +62,13 @@ def test_a_relative_file_needs_a_day_or_a_month():
     assert e.date == "2000-01-11" and "StudyDate" not in e.details["header"]
 
 
+def test_a_calendar_file_keeps_a_valid_study_date_in_iso_form():
+    r = dicom.read(dicom_bytes("20260214"), file=new_file("P-1", "c", "colorectal"))
+    e = r.entries[0]
+    assert e.date == "2026-02-14" and e.details["header"]["StudyDate"] == "2026-02-14"
+    assert r.notes == []
+
+
 def test_a_bad_study_date_gives_an_undated_entry_and_a_note():
     for bad in ("20261399", "2026-02-14"):
         r = dicom.read(dicom_bytes(bad))

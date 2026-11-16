@@ -108,13 +108,16 @@ def _read(kind: str, res: dict, file, what: str, out: Result) -> Entry | None:
         if value is None:
             raise ValueError("no numeric value (valueQuantity)")
         unit = _text(_at(res, "valueQuantity", "unit")) or _text(_at(res, "valueQuantity", "code"))
-        raw = [_at(res, "referenceRange", 0, b, "value") for b in ("low", "high")]
-        low, high = (_number(r) for r in raw)
+        ranges, first = res.get("referenceRange"), _at(res, "referenceRange", 0)
+        low, high = (_number(_at(first, b, "value")) for b in ("low", "high"))
         entry = lab_entry(_concept(res.get("code")), value, unit, low=low, high=high,
                           date=when(res.get("effectiveDateTime")), source=source)
-        if any(r is not None and _number(r) is None for r in raw):
+        misshapen = ranges is not None and (not isinstance(ranges, list)
+                                            or (ranges and not isinstance(first, dict)))
+        if misshapen or any(_at(first, b) is not None and _number(_at(first, b, "value")) is None
+                            for b in ("low", "high")):
             out.notes.append(f"{what}: the record's own reference range for {entry.name} could "
-                             "not be read (a bound is not a finite number)")
+                             "not be read (expected low and high values that are numbers)")
         return entry
     if kind == "DiagnosticReport":
         parts, forms = [_text(res.get("conclusion"))], res.get("presentedForm")
