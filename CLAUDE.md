@@ -15,8 +15,9 @@ Run in WSL2, where `~/tumorkit` links to this folder and the environment is `~/t
 Native Windows runs the library's tests but not the app (this PC blocks numpy there).
 
 ## Rules
-- Work on a branch. `main` moves only when `make test` and `make lint` pass. There is no remote:
-  publishing the repo is the user's decision.
+- Work on a branch. `main` moves only when `make test` and `make lint` pass. The remote is
+  `https://github.com/PSMacaroni/tumor-workbench-kit`, private since 2026-11-15; making it public
+  is the user's decision. CI runs on every push to `main` and on every pull request.
 - The library (`tumorkit/`) uses the standard library only at import time and never imports
   Streamlit. `pypdf` and `pydicom` are imported inside the function that needs them.
 - No cancer-specific code in the core. Cancer-specific content is data keyed by the cancer's name.

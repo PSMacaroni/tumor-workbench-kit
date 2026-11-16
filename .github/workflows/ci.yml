@@ -21,7 +21,7 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Tests (the app's tests skip themselves without streamlit)
-        run: pytest -q
+        run: pytest
 
   app:
     runs-on: ubuntu-latest
@@ -35,4 +35,4 @@ jobs:
       - name: Install
         run: pip install -e ".[app,dev]"
       - name: Tests
-        run: pytest -q
+        run: pytest

@@ -71,8 +71,8 @@ start from. Anything lifted goes into `NOTICE.md`.
 - **`timeline.inline` of two identical texts longer than 72 characters** returns only their
   tail. A comparison shows only changed text, so nothing visible is lost.
 - **Dates.** No date shifting, and partial dates (a year, or a year and month) become "no date".
-- **Python 3.10 is the stated floor** but the kit was built and tested on 3.12 and 3.14. The CI
-  workflow checks 3.10 once the repo has a remote.
+- **The app is not tested on Python 3.10.** 3.10 is the stated floor. CI runs the library's tests
+  on 3.10 and the app's tests on 3.12 only; the kit was built on 3.12 and 3.14.
 
 ## Gaps in the app
 
