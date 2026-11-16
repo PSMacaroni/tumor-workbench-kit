@@ -19,15 +19,28 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
                  detection_limit, tracked [{gene, change}], purity, ploidy, tumor_fraction,
                  estimates_source, territory_mb, counts {records, passed, protein_altering},
                  copy_number [{gene, copies, call, chrom, start}],
-                 segments [{chrom, start, end, log2, copies}]   (no variants and copy number or
-                 segments: a copy-number test, not a variant test that found nothing)
+                 segments [{chrom, start, end, log2, copies}]
+                 (assay is the assay's name; panel is the sorted gene symbols tested, null or
+                 absent when not stated: then any gene may have been tested. change, in variants
+                 and tracked, is the short protein form with p. and one-letter amino acids
+                 (p.H1047R, p.E746_A750del, p.K103Nfs*5) as intake.variants.short_change writes
+                 it, else the coding form (c.1234+1G>A); same gene and same change text = same
+                 variant. vaf, detection_limit, purity and tumor_fraction are fractions from 0 to
+                 1, never percent: 0.005 is 0.5%. purity is the share of tumour cells in a tissue
+                 sample; tumor_fraction is the share of cell-free DNA from the tumour, and a
+                 plasma sample fills tumor_fraction and leaves purity out. Positions count from
+                 1, and a segment's start and end are both inside it, as in a SEG file (a 0-based
+                 BED start gets 1 added): a one-base segment has start == end. No variants and
+                 copy number or segments: a copy-number test, not a variant test that found
+                 nothing)
     document,    doc_type, text, facts [{name, value, sentence, field, rule, start, end}],
     pathology    set_aside [{name, value, sentence, why}], rules, pages, attachment,
                  queued_reason
     imaging      modality, body_part, description, text, read {status, new_sites, set_aside},
                  header, attachment, lesions [{id, site, role, node, mm, state}]
                  (a lesion keeps its id from scan to scan; role is one of LESION_ROLES; mm is
-                 its longest diameter, or the short axis when node is true)
+                 its longest diameter, or the short axis when node is true; state is one of
+                 LESION_STATES: another word is kept, and a reader treats it as not evaluable)
     treatment    intent, note, drugs [name], line, stopped_for
                  (name = drug or regimen, date = start, end_date = stop; line is the line of
                  therapy when the record states it; stopped_for is one of STOP_REASONS)
@@ -40,8 +53,9 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
                  assay, reference {name, n}, rejected
 
 An optional key that is absent means not stated: no sample type is not tissue, no detection limit
-is not zero, no reference means no cohort is stated. A text key holds text or is left out (null is
-refused); a number key holds a number or null. A fact's ``start`` and ``end`` are character
+is not zero, no reference means no cohort is stated. A text key added in 0.2 holds text or is
+left out (null is refused); a number key holds a number or null, and for a number key null and
+absent mean the same: not stated. A fact's ``start`` and ``end`` are character
 offsets into the entry's ``text``, ``end`` exclusive: ``text[start:end]`` is the sentence the fact
 was read from. Read counts (``alt``, ``depth``) are at most ``MAX_READS``; each list key added in
 0.2 holds at most ``LIST_CAPS[key]`` items, and an omics entry at most ``OMICS_MAX_FEATURES``.
@@ -443,6 +457,9 @@ def _check_details(kind: str, d: dict) -> None:
     elif kind == "sequencing":
         variants = d.get("variants")
         need(isinstance(variants, lists), "variants", "a list of variants is needed")
+        panel = d.get("panel")
+        need(panel is None or (isinstance(panel, lists) and all(isinstance(g, str) for g in panel)),
+             "panel", "a list of gene symbols, or null when the genes tested are not stated")
         for i, v in enumerate(variants):
             need(isinstance(v, dict), f"variants[{i}]", "an object is needed")
             for key in ("gene", "change"):
@@ -491,12 +508,13 @@ def _check_details(kind: str, d: dict) -> None:
                  f"copy_number[{i}].call", "a whole number from -2 to 2, or null")
             need(cp is not None or call is not None, f"copy_number[{i}]", "copies or a call")
             need(isinstance(g.get("chrom", ""), str), f"copy_number[{i}].chrom", "text, when given")
-            need(g.get("start") is None or _whole(g["start"]), f"copy_number[{i}].start",
-                 "a position, 0 or more, or null")
-        for i, s in enumerate(_list(d, "segments", need)):
+            need(g.get("start") is None or (_whole(g["start"]) and g["start"] >= 1),
+                 f"copy_number[{i}].start", "a position, 1 or more, or null")
+        for i, s in enumerate(_list(d, "segments", need)):  # 1-based, both ends inside
             need(isinstance(s, dict) and isinstance(s.get("chrom"), str)
-                 and _whole(s.get("start")) and _whole(s.get("end")) and s["end"] > s["start"],
-                 f"segments[{i}]", "chrom, and a start below its end")
+                 and _whole(s.get("start")) and _whole(s.get("end"))
+                 and 1 <= s["start"] <= s["end"],
+                 f"segments[{i}]", "chrom, and a start of 1 or more not after its end")
             lg, cp = s.get("log2"), s.get("copies")
             need(lg is None or _finite(lg), f"segments[{i}].log2", "a finite number or null")
             need(cp is None or (_finite(cp) and cp >= 0), f"segments[{i}].copies",

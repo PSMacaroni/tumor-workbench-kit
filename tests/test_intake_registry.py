@@ -122,11 +122,18 @@ def test_an_adapter_declares_its_options():
     for bad in ({"kind": "slider"}, {"kind": "choice"}, {"kind": "text", "choices": ("a",)}):
         with pytest.raises(ValueError, match="option"):
             Option("x", "X", **bad)
+    assert Option("date", "When", "date").name == "date"
+    for name in ("day", "month", "collected"):  # the page passes a date option as date or day
+        with pytest.raises(ValueError, match="option name: a date option is named 'date'"):
+            Option(name, "When", "date")
     for name in ("date", "day", "month"):  # the date widgets' names: only a date option
-        assert Option(name, "When", "date").name == name
         for kind in ("text", "number", "genes"):
             with pytest.raises(ValueError, match="option name"):
                 Option(name, "When", kind)
+    for name in ("file", "filename"):  # read() takes these already: passed twice, TypeError
+        for kind in ("text", "number", "genes"):
+            with pytest.raises(ValueError, match="passed to read already"):
+                Option(name, "X", kind)
 
 
 def _draw_declared_options():

@@ -265,11 +265,11 @@ SEQ = {"sample": "SYN-S1", "assay": "synthetic panel", "panel": None,
        "detection_limit": 0.001, "tracked": [{"gene": "ESR1", "change": "p.D538G"}],
        "purity": 1, "ploidy": 2.1, "tumor_fraction": 0.12, "estimates_source": "synthetic",
        "territory_mb": 1.2, "counts": {"records": 10, "passed": 4, "protein_altering": 2},
-       "copy_number": [{"gene": "ERBB2", "copies": 8.5, "call": 2, "chrom": "17", "start": 0},
+       "copy_number": [{"gene": "ERBB2", "copies": 8.5, "call": 2, "chrom": "17", "start": 1},
                        {"gene": "CDKN2A", "copies": None, "call": -2},
                        {"gene": "MYC", "copies": 0}],
-       "segments": [{"chrom": "17", "start": 0, "end": 1000, "log2": -0.4, "copies": None},
-                    {"chrom": "8", "start": 5, "end": 6, "log2": None, "copies": 3.0}]}
+       "segments": [{"chrom": "17", "start": 1, "end": 1000, "log2": -0.4, "copies": None},
+                    {"chrom": "8", "start": 6, "end": 6, "log2": None, "copies": 3.0}]}
 DOC = {"text": "ER positive. HER2 negative.", "rules": "synthetic-1",
        "facts": [{"name": "ER", "value": "positive", "sentence": "ER positive.", "field": "er",
                   "rule": "status", "start": 0, "end": 12},
@@ -293,6 +293,9 @@ def test_the_wave_2_keys_load_when_good_and_when_absent():
              ("omics", {**OMICS, "reference": {"name": "synthetic cohort", "n": None}}),
              ("sequencing", {"variants": [], "copy_number": [{"gene": "ERBB2", "call": 2}]}),
              ("sequencing", {**SEQ, "sample_type": ""}),
+             ("sequencing", {**SEQ, "panel": ["ESR1", "PIK3CA", "TP53"]}),
+             ("sequencing", {**SEQ, "panel": []}),
+             ("sequencing", _seg(start=10, end=10)),  # one base: start == end
              ("sequencing", {**SEQ, "detection_limit": None, "purity": None, "ploidy": None,
                              "tumor_fraction": None, "territory_mb": None, "counts": None})]
     for name in SEQ:  # each optional key absent
@@ -321,7 +324,7 @@ def _cn(**kw):
 
 
 def _seg(**kw):
-    return {**SEQ, "segments": [{"chrom": "1", "start": 0, "end": 10, "log2": 0.1, **kw}]}
+    return {**SEQ, "segments": [{"chrom": "1", "start": 1, "end": 10, "log2": 0.1, **kw}]}
 
 
 def _fact(**kw):
@@ -395,6 +398,12 @@ BAD_WAVE_2 = [  # (kind, details, the key the refusal names)
     ("sequencing", _cn(chrom=17), "details.copy_number[0].chrom"),
     ("sequencing", _cn(start=-5), "details.copy_number[0].start"),
     ("sequencing", _cn(start=1.5), "details.copy_number[0].start"),
+    ("sequencing", _cn(start=0), "details.copy_number[0].start"),   # positions count from 1
+    ("sequencing", _seg(start=0), "details.segments[0]"),
+    ("sequencing", _seg(start=11), "details.segments[0]"),          # start after its end
+    ("sequencing", {**SEQ, "panel": "TP53"}, "details.panel"),
+    ("sequencing", {**SEQ, "panel": ["TP53", 7]}, "details.panel"),
+    ("sequencing", {**SEQ, "panel": {"TP53": True}}, "details.panel"),
     ("sequencing", {**SEQ, "segments": "1:0-10"}, "details.segments"),
     ("sequencing", _seg(end=0), "details.segments[0]"),
     ("sequencing", _seg(end=-1), "details.segments[0]"),
@@ -483,7 +492,7 @@ def test_read_counts_and_the_new_lists_have_caps():
                          "set_aside": 5_000}
     _check_details("sequencing", _variant(alt=MAX_READS, depth=MAX_READS))
     rows = {"copy_number": {"gene": "ERBB2", "copies": 2.0}, "tracked": SEQ["tracked"][0],
-            "segments": {"chrom": "1", "start": 0, "end": 1, "copies": 2.0},
+            "segments": {"chrom": "1", "start": 1, "end": 1, "copies": 2.0},
             "set_aside": DOC["set_aside"][0]}
     for key, cap in LIST_CAPS.items():
         kind, base = ("document", DOC) if key == "set_aside" else ("sequencing", SEQ)
@@ -529,7 +538,7 @@ def test_the_checks_raise_only_value_error_on_nested_huge_or_odd_input():
             except ValueError:
                 pass
     huge = {**SEQ, "variants": [SEQ["variants"][0]] * 50_000,
-            "segments": [{"chrom": "1", "start": i, "end": i + 1, "copies": 2.0}
+            "segments": [{"chrom": "1", "start": i + 1, "end": i + 1, "copies": 2.0}
                          for i in range(50_000)]}
     _check_details("sequencing", huge)
 

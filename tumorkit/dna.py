@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from tumorkit.model import SAMPLE_TYPES, PatientFile, _finite, _whole, by_date
+from tumorkit.model import MAX_READS, SAMPLE_TYPES, PatientFile, by_date, finite, whole
 
 
 def sample_type(entry) -> str:
@@ -47,12 +47,12 @@ def is_copy_number(entry) -> bool:
 def wilson(alt, depth, z: float = 1.96) -> tuple[float, float] | None:
     """The Wilson score interval of an allele fraction from read counts (95% with z = 1.96;
     Wilson EB, J Am Stat Assoc 1927;22:209-212). A depth of 0 gives (0, 1): the reads say
-    nothing. None for counts that are not whole numbers with 0 <= alt <= depth, a depth too
-    large for a float, or a z that is not a finite number above 0. Adapted from MuFFLe++
-    ``workbench/genome.wilson``."""
-    if not (_whole(alt) and _whole(depth) and alt <= depth and _finite(depth)
-            and _finite(z) and z > 0 and _finite(z * z)):
-        return None  # _finite(depth): a count too large for a float would overflow below
+    nothing. None for counts that are not whole numbers with 0 <= alt <= depth <= MAX_READS
+    (the contract's bound on a read count), or a z that is not a finite number above 0. Adapted
+    from MuFFLe++ ``workbench/genome.wilson``."""
+    if not (whole(alt) and whole(depth) and alt <= depth <= MAX_READS
+            and finite(z) and z > 0 and finite(z * z)):
+        return None  # beyond MAX_READS, depth * depth below overflows a float
     if depth == 0:
         return (0.0, 1.0)
     p, zz = alt / depth, z * z
@@ -62,7 +62,7 @@ def wilson(alt, depth, z: float = 1.96) -> tuple[float, float] | None:
 
 
 def _purity(x) -> bool:
-    return _finite(x) and 0 < x <= 1
+    return finite(x) and 0 < x <= 1
 
 
 def clonal_range(purity, copies) -> tuple[float, float] | None:
@@ -71,7 +71,7 @@ def clonal_range(purity, copies) -> tuple[float, float] | None:
     (1 - purity)) (the ABSOLUTE relation, Carter et al. Nat Biotechnol 2012;30:413-21,
     doi 10.1038/nbt.2203; normal cells diploid). None without a purity in (0, 1] and at least
     one copy. Adapted from MuFFLe++ ``workbench/genome.clonal_range``."""
-    if not (_purity(purity) and _finite(copies) and copies >= 1):
+    if not (_purity(purity) and finite(copies) and copies >= 1):
         return None
     denom = purity * copies + 2 * (1 - purity)
     return (purity / denom, purity * copies / denom)
@@ -86,7 +86,7 @@ def ccf(vaf, purity, copies, multiplicity=1) -> float | None:
     at 1: a value above 1 says the purity or the copy number is likely off. None for a vaf
     outside 0..1, a purity outside (0, 1], or a multiplicity that is not a whole number from 1
     to the copies."""
-    if not (_finite(vaf) and 0 <= vaf <= 1 and _purity(purity) and _finite(copies)
-            and _whole(multiplicity) and 1 <= multiplicity <= copies):
+    if not (finite(vaf) and 0 <= vaf <= 1 and _purity(purity) and finite(copies)
+            and whole(multiplicity) and 1 <= multiplicity <= copies):
         return None
     return vaf * (purity * copies + 2 * (1 - purity)) / (purity * multiplicity)

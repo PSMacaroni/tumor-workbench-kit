@@ -104,8 +104,9 @@ A route with options of its own (a date, a sample name, a kind of sample) declar
 "Date, when the file gives none", "date"))`, with `Option` imported from `tumorkit.intake`. The
 kinds are `text`, `number` (always passed as a float), `choice` (with its `choices`), `genes` (a
 comma list, passed as a list or None) and `date` (drawn as the screen's date widget, or its day
-widget for a relative file, passed as `date` or `day`; only a date option may be named `date`,
-`day` or `month`).
+widget for a relative file, passed as `date` or `day`, so a date option is named `date`). No
+other option may be named `date`, `day` or `month`, nor `file` or `filename`, which `read`
+takes already.
 The Import screen draws them and passes each one that is filled in to `read` as a keyword
 argument, so `read` gives every option a default. Without them, the app calls `read` with none.
 

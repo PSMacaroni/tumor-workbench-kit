@@ -56,10 +56,11 @@ OPTION_KINDS = ("text", "number", "choice", "genes", "date")
 class Option:
     """A keyword ``read`` takes, so the Import screen can draw it: text, a number (always passed
     as a float: a route that feeds it to a whole-number key converts it), one of ``choices``,
-    genes (a comma list, passed as a list or None) or a date (the screen's date or day widget,
-    passed as ``date`` or ``day``). An option left empty is not passed, except genes, which is
-    passed as None. The names ``date``, ``day`` and ``month`` belong to the date widgets: only a
-    date option may use them."""
+    genes (a comma list, passed as a list or None) or a date (the screen's date widget, or its
+    day widget for a relative file, passed as ``date`` or ``day``; so a date option is named
+    ``date``). An option left empty is not passed, except genes, which is passed as None. No
+    other option may be named ``date``, ``day`` or ``month`` (the date widgets' keywords), nor
+    ``file`` or ``filename`` (``read`` takes those already)."""
     name: str
     label: str
     kind: str = "text"
@@ -71,9 +72,14 @@ class Option:
             raise ValueError(f"option kind: {self.kind!r} is not one of {', '.join(OPTION_KINDS)}")
         if (self.kind == "choice") != bool(self.choices):
             raise ValueError("option choices: a choice option needs them, no other kind takes them")
-        if self.name in ("date", "day", "month") and self.kind != "date":
+        if self.kind == "date" and self.name != "date":
+            raise ValueError(f"option name: a date option is named 'date', not {self.name!r}: "
+                             "the Import screen passes it as date or day")
+        if self.kind != "date" and self.name in ("date", "day", "month"):
             raise ValueError(f"option name: {self.name!r} belongs to the date widgets; give this "
                              "option another name, or the kind date")
+        if self.name in ("file", "filename"):
+            raise ValueError(f"option name: {self.name!r} is passed to read already")
 
 
 @dataclass(frozen=True)

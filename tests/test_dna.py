@@ -2,7 +2,7 @@
 import pytest
 
 from tumorkit import dna
-from tumorkit.model import Entry, add_version, new_file
+from tumorkit.model import MAX_READS, Entry, add_version, new_file
 
 NOW = "2026-01-01T00:00:00+00:00"
 
@@ -27,9 +27,11 @@ def test_wilson_matches_the_hand_computed_interval():
         assert dna.wilson(alt, depth) is None
     assert dna.wilson(3, 10, z=0) is None and dna.wilson(3, 10, z=float("inf")) is None
     assert dna.wilson(3, 10, z=1e200) is None  # z squared is not finite
-    big = 10**400  # a 401-digit count loads from a hand-edited file only if the model allows it
-    assert dna.wilson(1, big) is None and dna.wilson(big, big) is None
-    assert dna.wilson(10**9, 10**9) == pytest.approx((1.0, 1.0), abs=1e-8)
+    for big in (10**400, 10**308, 10**200, 10**160, MAX_READS + 1):  # beyond the contract's bound
+        assert dna.wilson(1, big) is None and dna.wilson(big, big) is None, big
+    assert dna.wilson(MAX_READS, MAX_READS) == pytest.approx((1.0, 1.0), abs=1e-8)
+    lo, hi = dna.wilson(1, MAX_READS)
+    assert 0 < lo < 1e-9 < hi < 1e-8
 
 
 def test_ccf_matches_the_formula_and_its_worked_examples():
@@ -83,7 +85,7 @@ def test_samples_are_in_date_order_and_filtered_by_type():
 def test_a_copy_number_test_is_told_from_a_variant_test_that_found_nothing():
     cn = [{"gene": "ERBB2", "copies": 8.0}]
     assert dna.is_copy_number(seq("2026-01-05", copy_number=cn))
-    assert dna.is_copy_number(seq("2026-01-05", segments=[{"chrom": "1", "start": 0, "end": 5,
+    assert dna.is_copy_number(seq("2026-01-05", segments=[{"chrom": "1", "start": 1, "end": 5,
                                                            "log2": 0.2}]))
     assert not dna.is_copy_number(seq("2026-01-05"))                    # found nothing
     assert not dna.is_copy_number(seq("2026-01-05", copy_number=[]))
