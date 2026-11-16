@@ -1,7 +1,7 @@
 {
+  "meta": {"tag": [{"display": "Synthetic example, written by hand; not a real patient's record"}]},
   "resourceType": "Bundle",
   "type": "collection",
-  "meta": {"tag": [{"display": "Synthetic example, written by hand; not a real patient's record"}]},
   "entry": [
     {"resource": {
       "resourceType": "Patient",

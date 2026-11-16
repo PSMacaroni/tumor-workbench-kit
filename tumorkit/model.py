@@ -23,11 +23,15 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
     treatment    intent, note      (name = drug or regimen, date = start, end_date = stop)
     procedure,   note
     event
+
+The keys a workbench reads (a lab's value, a variant's gene and change, a fact's name, value and
+sentence, an imaging read) are checked when a version is added and when a file is loaded.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
@@ -252,7 +256,7 @@ class PatientFile:
         ids = [e.id for e in entries]
         if len(set(ids)) != len(ids):
             raise ValueError("entries: two entries share an id")
-        versions, added = [], set()
+        versions, added, gone = [], {}, set()  # added: entry id -> the version that added it
         for i, v in enumerate(_get(d, "versions", list)):
             where = f"versions[{i}]."
             if not isinstance(v, dict):
@@ -265,11 +269,28 @@ class PatientFile:
                 profile=_get(v, "profile", dict, where, {}))
             if version.n != i + 1:
                 raise ValueError(f"{where}n: versions are numbered 1, 2, 3 in order")
+            try:
+                datetime.fromisoformat(version.created)
+            except ValueError:
+                raise ValueError(f"{where}created: {version.created[:40]!r} is not an ISO date "
+                                 "and time") from None
             for x in version.entry_ids + version.withdrawn:
                 if x not in ids:
                     raise ValueError(f"versions: version {version.n} names entry {x!r}, which "
                                      "is not in the file")
-            added.update(version.entry_ids)
+            for x in version.withdrawn:
+                if x not in added:
+                    raise ValueError(f"versions: version {version.n} withdraws {x!r}, which is "
+                                     "not added yet")
+                if x in gone:
+                    raise ValueError(f"versions: version {version.n} withdraws {x!r}, which is "
+                                     "already withdrawn")
+                gone.add(x)
+            for x in version.entry_ids:
+                if x in added:
+                    raise ValueError(f"versions: version {version.n} adds {x!r}, which version "
+                                     f"{added[x]} added")
+                added[x] = version.n
             versions.append(version)
         if not versions:
             raise ValueError("versions: a file has at least version 1")
@@ -277,7 +298,8 @@ class PatientFile:
         if orphans:
             raise ValueError(f"entries: {orphans[0]} is not added by any version")
         f = PatientFile(
-            id=_get(d, "id", str), title=_get(d, "title", str), cancer=_get(d, "cancer", str),
+            id=_get(d, "id", str), title=_get(d, "title", str),
+            cancer=_get(d, "cancer", str).strip().lower(),  # as new_file writes it
             kind=_get(d, "kind", str), dates=_get(d, "dates", str),
             anchor=_get(d, "anchor", (str, type(None)), "", None),
             entries=tuple(entries), versions=tuple(versions))
@@ -301,6 +323,8 @@ def _check_file(f: PatientFile) -> None:
         raise ValueError("id: a file needs an id")
     if not f.title.strip():
         raise ValueError("title: a file needs a title")
+    if not f.cancer.strip():
+        raise ValueError("cancer: a file needs the name of its cancer")
     if f.kind not in FILE_KINDS:
         raise ValueError(f"kind: {f.kind!r} is not one of {', '.join(FILE_KINDS)}")
     if f.dates not in DATES:
@@ -327,6 +351,59 @@ def _check_entry(e) -> None:
         raise ValueError(f"status: {e.status!r} is not one of {', '.join(ENTRY_STATUS)}")
     if not isinstance(e.details, dict):
         raise ValueError("details: must be a dict")
+    _check_details(e.kind, e.details)
+
+
+def _finite(value) -> bool:
+    """A finite int or float, not a bool."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
+
+
+def _check_details(kind: str, d: dict) -> None:
+    """The details keys the workbenches read, by kind (the table at the top of this module).
+    A kind with no workbench (treatment, procedure, event, record) needs none."""
+    def need(ok: bool, key: str, what: str) -> None:
+        if not ok:
+            raise ValueError(f"details.{key}: {what}")
+
+    lists = (list, tuple)  # a tuple becomes a list when the details are saved
+    if kind == "lab":
+        need(_finite(d.get("value")), "value", "a finite number is needed")
+        for key in ("analyte", "unit"):
+            need(isinstance(d.get(key), str), key, "text is needed")
+        for key in ("low", "high"):
+            need(d.get(key) is None or _finite(d[key]), key, "a finite number or null")
+    elif kind == "sequencing":
+        variants = d.get("variants")
+        need(isinstance(variants, lists), "variants", "a list of variants is needed")
+        for i, v in enumerate(variants):
+            need(isinstance(v, dict), f"variants[{i}]", "an object is needed")
+            for key in ("gene", "change"):
+                need(isinstance(v.get(key), str), f"variants[{i}].{key}", "text is needed")
+            vaf = v.get("vaf")
+            need(vaf is None or (_finite(vaf) and 0 <= vaf <= 1), f"variants[{i}].vaf",
+                 "a number from 0 to 1, or null")
+    elif kind in ("document", "pathology"):
+        facts = d.get("facts", [])
+        need(isinstance(facts, lists), "facts", "a list of facts")
+        for i, f in enumerate(facts):
+            need(isinstance(f, dict), f"facts[{i}]", "an object is needed")
+            for key in ("name", "value", "sentence"):
+                need(isinstance(f.get(key), str), f"facts[{i}].{key}", "text is needed")
+        need(isinstance(d.get("text", ""), str), "text", "text, when given")
+    elif kind == "imaging":
+        read = d.get("read")
+        need(read is None or isinstance(read, dict), "read", "an object or null")
+        if read is not None:
+            need(read.get("status") is None or isinstance(read["status"], str), "read.status",
+                 "text or null")
+            for key in ("new_sites", "set_aside"):
+                need(isinstance(read.get(key, []), lists), f"read.{key}", "a list")
 
 
 def _now() -> str:
@@ -356,6 +433,8 @@ def add_version(file: PatientFile, entries=(), event: str = "", author: str = ""
     if not (entries or withdraw or patch):
         raise ValueError("nothing to add: give entries, a withdrawal or profile fields")
     active = {e.id for e in file.active}
+    if len(set(withdraw)) != len(withdraw):
+        raise ValueError("withdraw: an entry is named twice")
     for i in withdraw:
         if i not in active:
             raise ValueError(f"cannot withdraw {i!r}: it is not an active entry of this file")

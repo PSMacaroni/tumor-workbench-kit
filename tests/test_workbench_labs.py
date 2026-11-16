@@ -25,7 +25,7 @@ def test_the_egtm_rise_needs_25_percent_and_a_value_above_the_interval():
     a = labs.WORKBENCH.alerts(breast_file([28, 44]))[0]
     assert a.evidence == OBSERVED and a.threshold.kind == LITERATURE and "EGTM" in a.threshold.cite
     assert a.consequence == 2 and a.trust == "moderate" and "second specimen" in a.why_trust
-    assert a.opens == ("labs", "e0002") and a.key == "labs:CA 15-3:rise"
+    assert a.opens == ("labs", "e0002") and a.key == "labs:CA 15-3:rise:EGTM breast"
 
 
 def test_the_breast_rule_is_not_applied_to_another_cancer():
@@ -34,12 +34,17 @@ def test_the_breast_rule_is_not_applied_to_another_cancer():
         "labs:CA 15-3:latest"]
 
 
+def test_rise_rules_for_a_cancer_are_those_its_source_covers():
+    assert labs.rise_rules_for("breast") == labs.RULES
+    assert labs.rise_rules_for("colorectal") == []
+
+
 def test_series_flags_and_one_latest_finding_per_analyte():
     f = breast_file([20, 44])
     points = labs.series(f)["CA 15-3"]
     assert [p["flag"] for p in points] == ["in range", "high"]
     keys = [x.key for x in labs.WORKBENCH.findings(f)]
-    assert keys == ["labs:CA 15-3:latest", "labs:CA 15-3:rise"]
+    assert keys == ["labs:CA 15-3:latest", "labs:CA 15-3:rise:EGTM breast"]
     latest = labs.WORKBENCH.findings(f)[0]
     assert latest.evidence == OBSERVED and latest.detail["value"] == 44
     assert latest.detail["ref_source"] == "the lab report" and latest.detail["ref_cite"] == ""
@@ -72,8 +77,24 @@ def test_a_withdrawn_value_stops_counting():
     assert labs.WORKBENCH.alerts(g) == [] and len(labs.series(g)["CA 15-3"]) == 1
 
 
+def test_two_rules_on_one_analyte_give_two_findings_and_two_alerts(monkeypatch):
+    from tumorkit import timeline
+
+    other = replace(labs.RULES[0], name="second rule", pct=50.0)
+    monkeypatch.setattr(labs, "RULES", [labs.RULES[0], other])
+    f = breast_file([28, 44])  # +57 percent: both rules find it
+    keys = [a.key for a in labs.WORKBENCH.alerts(f)]
+    assert keys == ["labs:CA 15-3:rise:EGTM breast", "labs:CA 15-3:rise:second rule"]
+    rises = [x.key for x in labs.WORKBENCH.findings(f) if ":rise:" in x.key]
+    assert rises == keys
+    d = timeline.diff(add_version(f, withdraw=["e0002"], event="wrong specimen", now=NOW), 2, 3)
+    assert [a.key for a in d["alerts_cleared"]] == keys  # neither is dropped
+
+
 def test_there_is_exactly_one_rule_and_the_workbench_is_registered():
     assert len(labs.RULES) == 1 and labs.RULES[0].pct == 25.0
+    assert labs.RULES[0].name == "EGTM breast"
+    assert "latest two dated values" in labs.WORKBENCH.methods()[1]["rule"]
     assert labs.WORKBENCH.page == "app.views.labs:render" and labs.WORKBENCH.status == "implemented"
     cites = [m["source"].cite for m in labs.WORKBENCH.methods() if m["source"]]
     assert len(cites) == 1 and "EGTM" in cites[0]

@@ -24,4 +24,6 @@ def test_what_picks_the_kind():
     e = image.read(JPEG, what="photo of a report").entries[0]
     assert (e.kind, e.workbench) == ("document", "documents")
     assert "what" in image.read(JPEG, what="selfie").rejected[0].reason
+    reason = image.read(JPEG, what="s" * 5000).rejected[0].reason
+    assert "s" * 40 in reason and "s" * 41 not in reason  # a bad value quoted, never in full
     assert image.ADAPTER.accepts("x", PNG) and not image.ADAPTER.accepts("x.png", b"text")

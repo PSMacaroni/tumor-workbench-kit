@@ -69,4 +69,8 @@ else:
             st.error(f"There is no view called {ui.esc(view)}. The views are "
                      + ", ".join(ui.views()) + ".")
         else:
-            render(opened, store)
+            try:
+                render(opened, store)
+            except Exception as err:  # noqa: BLE001  a page that cannot read this file's data
+                st.error(ui.esc(f"This page cannot show the file {opened.id}: "
+                                f"{type(err).__name__}: {err}"))

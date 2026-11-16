@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 
 from tumorkit.intake import (
     Adapter,
@@ -35,17 +36,24 @@ def read(data, *, filename="", file=None) -> Result:
         check_size(data, what="vitals file")
     except ValueError as err:
         return refused(filename, str(err))
-    rows = csv.DictReader(io.StringIO(decode(data)))
-    if not {"date", "measure", "value"} <= set(rows.fieldnames or ()):
+    reader = csv.DictReader(io.StringIO(decode(data)))
+    try:
+        rows = list(reader)
+    except csv.Error as err:  # a field too long, for one
+        return refused(filename, f"not a readable CSV ({err})")
+    if not {"date", "measure", "value"} <= set(reader.fieldnames or ()):
         return refused(filename, "needs the columns date, measure and value")
     result = Result()
     for n, row in enumerate(rows, start=2):  # the header is row 1
         try:
             when = resolve_when(file, date=row["date"])
             measure = (row["measure"] or "").strip().lower()
-            if measure not in MEASURES:
-                raise ValueError(f"{row['measure']!r} is not one of {', '.join(MEASURES)}")
+            if measure not in MEASURES:  # a bad value is quoted, at most 40 characters of it
+                raise ValueError(f"{str(row['measure'])[:40]!r} is not one of "
+                                 f"{', '.join(MEASURES)}")
             value = float(row["value"])
+            if not math.isfinite(value):
+                raise ValueError(f"{row['value'][:40]!r} is not a finite number")
         except (TypeError, ValueError) as err:
             result.rejected.append(Rejected(f"row {n}", str(err)))
             continue
@@ -67,7 +75,9 @@ What the contract asks of every route:
 
 - `read(data, *, filename="", file=None, **options)` returns a `Result`. It **never raises** on
   bad input. A file it cannot use at all comes back as `refused(filename, reason)`; a row it
-  cannot use goes into `result.rejected` with the row and the reason.
+  cannot use goes into `result.rejected` with the row and the reason. That includes what the
+  parser raises (`csv.Error` for a field too long) and a number that is not finite ("inf",
+  "nan"). A reason quotes at most 40 characters of a bad value.
 - Check the size first (`check_size`) and decode text with `decode` (it handles the byte-order
   mark a spreadsheet adds).
 - Turn dates into the file's kind of date with `resolve_when(file, date=..., day=..., month=...)`.
@@ -83,8 +93,15 @@ What the contract asks of every route:
 
 ## 2. Add its name to `ROUTES`
 
-In `tumorkit/intake/__init__.py`, add `"vitals_csv"` to `ROUTES`. `load_all()` and `detect()` now
-know it, and the app's Import screen and Methods page list it without another change.
+In `tumorkit/intake/__init__.py`, add `"vitals_csv"` to `ROUTES`. The `ADAPTER`'s `key` must be
+the module's name, `"vitals_csv"` here: `load_all()` imports each module named in `ROUTES` and
+looks its adapter up by that name. `load_all()` and `detect()` now know it, and the app's Import
+screen and Methods page list it without another change.
+
+A route with options of its own (a date, a sample name, a kind of document) needs them drawn on
+the Import screen: add them to `_options(key, file)` in `app/views/imports.py`, which turns
+widgets into the keyword arguments `read` receives (a route that takes a date also goes in
+`DATED` there). Without that, the app calls `read` with none of them.
 
 ## 3. Test it
 
@@ -96,13 +113,16 @@ GOOD = b"date,measure,value\n2026-01-05,weight,71.5\n2026-02-05,ecog,1\n"
 
 
 def test_reads_good_rows_and_refuses_bad_ones():
-    r = vitals_csv.read(GOOD + b"2026-03-05,height,180\nsoon,weight,70\n", filename="vitals.csv")
+    r = vitals_csv.read(GOOD + b"2026-03-05,height,180\nsoon,weight,70\n2026-04-05,weight,inf\n",
+                        filename="vitals.csv")
     assert [e.name for e in r.entries] == ["weight", "ecog"]
-    assert [x.what for x in r.rejected] == ["row 4", "row 5"]
+    assert [x.what for x in r.rejected] == ["row 4", "row 5", "row 6"]
+    assert "finite" in r.rejected[2].reason
 
 
 def test_wrong_empty_and_oversized_files_are_refused_not_raised():
-    for data in (b"", b"\x89PNG\r\n", b"a" * (MAX_BYTES + 1)):
+    too_long = b'date,measure,value\n2026-01-05,weight,"' + b"7" * 200_000 + b'"\n'  # csv.Error
+    for data in (b"", b"\x89PNG\r\n", b"a" * (MAX_BYTES + 1), too_long):
         r = vitals_csv.read(data, filename="x")
         assert r.entries == [] and r.rejected
 

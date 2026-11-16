@@ -32,6 +32,8 @@ def test_bad_rows_are_refused_with_the_row_and_the_reason():
             b"soon,event,Later\n2026-01-03,event,\n")
     r = timeline_csv.read(data)
     assert len(r.entries) == 1 and [x.what for x in r.rejected] == ["row 3", "row 4", "row 5"]
+    [long] = timeline_csv.read(b"date,kind,name\n2026-01-01," + b"k" * 5000 + b",x\n").rejected
+    assert "k" * 40 in long.reason and "k" * 41 not in long.reason
     assert "no kind or name column" in timeline_csv.read(b"date,what\n2026-01-01,x\n") \
         .rejected[0].reason
 

@@ -44,7 +44,10 @@ make test
 make app
 ```
 
-`make app` writes the two synthetic patients into `./workspace` and opens the app.
+`make app` opens the app on the patient files in `./workspace` (or `$TUMORKIT_HOME`). An empty
+folder gets the two synthetic patients on the first start; after that, what is imported or
+withdrawn in them is kept. `python -m tumorkit.synthetic workspace --force` writes them again as
+the stories tell them.
 
 The library on its own needs nothing but Python:
 

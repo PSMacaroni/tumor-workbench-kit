@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from tumorkit import timeline
 from tumorkit.model import OBSERVED, Entry, Finding, add_version, new_file
 
@@ -19,7 +21,7 @@ def breast_file(values, cancer="breast"):   # values a month apart, all in versi
 
 def test_events_are_ordered_and_undated_come_last():                      # Review Focus 4
     f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
-        Entry(kind="event", name="undated"), Entry(kind="lab", name="b", date="2026-03-01"),
+        Entry(kind="event", name="undated"), replace(ca153(3, 20), name="b", date="2026-03-01"),
         Entry(kind="treatment", name="a", date="2026-01-01", end_date="2026-06-01")], "v",
         now=NOW)
     assert [e["name"] for e in timeline.events(f)] == ["a", "b", "undated"]
@@ -41,7 +43,7 @@ def test_diff_reports_what_changed_between_two_versions():
     assert len(d["entries_added"]) == 1
     assert [x["after"].key for x in d["findings_changed"]] == ["labs:CA 15-3:latest"]
     assert d["findings_changed"][0]["delta"] == 16 and [a.rule for a in d["alerts_raised"]]
-    assert [x.key for x in d["findings_added"]] == ["labs:CA 15-3:rise"]
+    assert [x.key for x in d["findings_added"]] == ["labs:CA 15-3:rise:EGTM breast"]
     assert timeline.diff(g, 3, 3)["entries_added"] == [] and timeline.summary_line(d)
 
 

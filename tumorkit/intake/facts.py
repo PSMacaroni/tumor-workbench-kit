@@ -44,7 +44,9 @@ def clauses(text: str) -> list[str]:
     for c in CLAUSE.split(text):
         c = " ".join((c or "").split())
         if c:
-            out += textwrap.wrap(c, MAX_CLAUSE) if len(c) > MAX_CLAUSE else [c]
+            # never cut at a hyphen, so "lympho-vascular" or "Ki-67" stays whole
+            out += (textwrap.wrap(c, MAX_CLAUSE, break_on_hyphens=False) if len(c) > MAX_CLAUSE
+                    else [c])
     return out
 
 

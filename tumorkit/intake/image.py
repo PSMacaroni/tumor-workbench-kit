@@ -27,7 +27,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None,
     if not data.startswith(MAGIC):
         return refused(filename, "not a PNG or JPEG image")
     if what not in WHAT:
-        return refused(filename, f"what: {what!r} is not one of {', '.join(WHAT)}")
+        return refused(filename, f"what: {str(what)[:40]!r} is not one of {', '.join(WHAT)}")
     try:
         when = resolve_when(file, date=date, day=day, month=month)
     except ValueError as err:

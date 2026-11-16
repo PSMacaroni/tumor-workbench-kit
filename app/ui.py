@@ -50,8 +50,10 @@ def esc(text) -> str:
 
 
 def code(text) -> str:
-    """An id, a date or a variant in monospace (no escapes inside a code span)."""
-    return f"`{str(text).replace('`', '')}`"
+    """An id, a date or a variant in monospace (no escapes inside a code span). Backticks are
+    dropped and whitespace runs, newlines included, become one space, so the text cannot leave
+    the span."""
+    return f"`{' '.join(str(text).replace('`', '').split())}`"
 
 
 def chip(label: str, color: str = "gray") -> str:

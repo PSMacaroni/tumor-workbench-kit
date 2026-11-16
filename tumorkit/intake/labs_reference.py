@@ -174,8 +174,8 @@ def _convert(analyte: str, unit: str) -> tuple[str, float, str, bool]:
     factors = ANALYTES[key]["factors"]
     factor = {_norm(u): f for u, f in factors.items()}.get(_norm(unit))
     if factor is None:
-        raise ValueError(f"unit \"{unit}\" is not one the reference table converts for {key} "
-                         f"({', '.join(factors)})")
+        raise ValueError(f"unit \"{unit[:40]}\" is not one the reference table converts for "
+                         f"{key} ({', '.join(factors)})")
     return key, factor, ANALYTES[key]["unit"], True
 
 
@@ -244,6 +244,9 @@ def lab_entry(analyte: str, value, unit: str, *, low=None, high=None, date: str 
         if found:
             low, high, ref_cite = found
             ref_source = "reference table"
+    if not all(math.isfinite(x) for x in (converted, low, high) if x is not None):
+        raise ValueError(f"the value or its reference interval is too large once converted to "
+                         f"{canonical_unit}")
     return Entry(
         kind="lab", name=name, date=date, workbench="labs", source=source,
         result=f"{converted:g} {canonical_unit}".strip() + _interval(low, high),

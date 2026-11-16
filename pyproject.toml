@@ -14,8 +14,8 @@ dependencies = []  # the library core uses the standard library only
 
 [project.optional-dependencies]
 pdf = ["pypdf>=4"]
-dicom = ["pydicom>=2.4"]
-app = ["streamlit>=1.40", "pypdf>=4", "pydicom>=2.4"]
+dicom = ["pydicom>=3.0"]
+app = ["streamlit>=1.40", "pypdf>=4", "pydicom>=3.0"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [tool.setuptools.packages.find]

@@ -21,6 +21,15 @@ _ATTACHMENT = re.compile(
 _AUTO = re.compile(r"P-(\d+)")
 
 
+def attachment_path(file_id: str, name: str, data: bytes) -> str:
+    """Where ``Store.attach`` keeps ``data``, relative to the store: the content's hash plus the
+    extension of ``name``, never ``name`` itself. Pure, so a duplicate can be found before
+    anything is written."""
+    ext = re.sub(r"[^a-z0-9]", "", Path(name).suffix.lower())[:8]
+    digest = hashlib.sha256(data).hexdigest()[:16]
+    return f"attachments/{file_id}/{digest}" + (f".{ext}" if ext else "")
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root)
@@ -65,17 +74,16 @@ class Store:
         return file
 
     def next_id(self) -> str:
-        """The next free id of the form P-0001 (for a file that arrives with a taken id)."""
+        """The next free id of the form P-0001 (for a new file, and for an imported one, whose
+        own id is not kept)."""
         taken = [int(m.group(1)) for m in map(_AUTO.fullmatch, self.ids()) if m]
         return f"P-{max(taken, default=0) + 1:04d}"
 
     def attach(self, file_id: str, name: str, data: bytes) -> str:
-        """Keep ``data`` beside the file and return its path relative to the store. The stored
-        name is the content's hash plus the extension of ``name``, never ``name`` itself."""
+        """Keep ``data`` beside the file and return its path relative to the store
+        (``attachment_path``)."""
         self._path(file_id)
-        ext = re.sub(r"[^a-z0-9]", "", Path(name).suffix.lower())[:8]
-        digest = hashlib.sha256(data).hexdigest()[:16]
-        rel = f"attachments/{file_id}/{digest}" + (f".{ext}" if ext else "")
+        rel = attachment_path(file_id, name, data)
         path = self.root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

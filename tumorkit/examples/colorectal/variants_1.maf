@@ -1,3 +1,4 @@
+# Synthetic example, written by hand; not a real patient.
 Hugo_Symbol	Variant_Classification	HGVSp_Short	Tumor_Sample_Barcode	t_alt_count	t_depth
 KRAS	Missense_Mutation	p.G12D	SYN-CRC-001-T1	88	240
 APC	Nonsense_Mutation	p.R1450*	SYN-CRC-001-T1	102	260

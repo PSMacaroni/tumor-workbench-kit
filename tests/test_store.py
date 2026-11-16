@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from tumorkit.model import Entry, add_version
@@ -29,6 +31,27 @@ def test_a_bad_id_and_a_broken_file_do_not_break_the_store(tmp_path):
     assert s.ids() == ["P-0001", "P-0009", "P-0010"]
     assert set(s.problems()) == {"P-0009", "P-0010"}
     assert s.new("Next", "breast").id == "P-0011"
+
+
+def edited_lab(tmp_path, change) -> Store:
+    """A store with one lab value, its saved file then edited by hand with ``change``."""
+    from tumorkit.intake.labs_reference import lab_entry
+
+    s = Store(tmp_path)
+    s.save(add_version(s.new("First", "breast"), [lab_entry("CEA", 3.6, "ng/mL")], "v"))
+    s.new("Second", "breast")
+    path = tmp_path / "P-0001.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data["entries"][0]["details"])
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return s
+
+
+@pytest.mark.parametrize("change", [lambda d: d.pop("value"), lambda d: d.update(value="3.6")])
+def test_a_lab_edited_out_of_the_details_contract_is_a_problem(tmp_path, change):
+    s = edited_lab(tmp_path, change)
+    assert list(s.problems()) == ["P-0001"] and "entries[0].details.value" in s.problems()["P-0001"]
+    assert s.load("P-0002").title == "Second"
 
 
 def test_a_file_saved_under_another_name_is_a_problem(tmp_path):

@@ -1,8 +1,11 @@
-"""The two synthetic patients, built by playing the stories in ``tumorkit/examples`` through the
-intake routes: one version per step, in the order things happened. A step that a route refuses
-stops the build, so this is also an end-to-end check of the routes.
+"""The synthetic patients, built by playing the stories in ``tumorkit/examples`` (every folder
+with a ``story.json``) through the intake routes: one version per step, in the order things
+happened. A step that a route refuses stops the build, so this is also an end-to-end check of the
+routes.
 
-    python -m tumorkit.synthetic <folder>     writes both files into a store (default: workspace)
+    python -m tumorkit.synthetic <folder>          writes the patients not yet in a store
+                                                   (default: workspace) and keeps the others
+    python -m tumorkit.synthetic <folder> --force  writes them all again
 
 Both patients are written by hand and are not real people. Their files say so: ``kind`` is
 "synthetic" and the title starts with "Synthetic patient".
@@ -20,7 +23,6 @@ from tumorkit.model import PatientFile, add_version, new_file
 from tumorkit.store import Store
 
 EXAMPLES = Path(__file__).resolve().parent / "examples"
-STORIES = ("breast", "colorectal")
 AUTHOR = "synthetic story"
 
 
@@ -60,22 +62,37 @@ def play(folder: Path) -> PatientFile:
     return file
 
 
+def stories() -> list[Path]:
+    """Every folder under ``EXAMPLES`` that holds a ``story.json``, in name order."""
+    return sorted(p.parent for p in EXAMPLES.glob("*/story.json"))
+
+
 def build() -> list[PatientFile]:
-    return [play(EXAMPLES / name) for name in STORIES]
+    return [play(folder) for folder in stories()]
 
 
-def write(store: Store) -> list[str]:
-    """Save both patients into ``store`` and return their ids."""
-    files = build()
-    for file in files:
-        store.save(file)
-    return [file.id for file in files]
+def write(store: Store, overwrite: bool = False) -> list[str]:
+    """Save the patients into ``store`` and return the ids written. A patient already in the
+    store is kept as it is (with what was imported or withdrawn in it) unless ``overwrite``."""
+    there = set(store.ids())
+    written = []
+    for file in build():
+        if overwrite or file.id not in there:
+            store.save(file)
+            written.append(file.id)
+    return written
 
 
 def main(argv: list[str]) -> None:
-    root = argv[1] if len(argv) > 1 else "workspace"
-    for file_id in write(Store(root)):
-        print(f"wrote {file_id} (synthetic) to {root}")
+    args = [a for a in argv[1:] if a != "--force"]
+    root = args[0] if args else "workspace"
+    store = Store(root)
+    written = write(store, overwrite="--force" in argv[1:])
+    for file in build():
+        if file.id in written:
+            print(f"wrote {file.id} (synthetic) to {root}")
+        else:
+            print(f"kept {file.id}: already in {root} (--force writes it again)")
 
 
 if __name__ == "__main__":

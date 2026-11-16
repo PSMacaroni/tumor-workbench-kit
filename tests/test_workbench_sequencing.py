@@ -62,6 +62,16 @@ def test_variants_are_grouped_across_samples_in_date_order():
     assert keys == {"seq:PIK3CA:p.H1047R", "seq:ESR1:p.Y537S"}
 
 
+def test_a_consequence_is_written_with_spaces_and_stored_as_the_file_spells_it():
+    v = {**variant("PIK3CA", "p.H1047R", 0.31), "consequence": "Missense_Mutation"}
+    f = add_version(new_file("P-0001", "Example", "breast", now=NOW),
+                    [sample("S1", "2026-01-10", [v])], "v", now=NOW)
+    texts = [x.text for x in sequencing.WORKBENCH.findings(f)]
+    texts += sequencing.WORKBENCH.summary(f)["lines"]
+    assert all("Missense Mutation" in t and "_" not in t for t in texts)
+    assert f.active[0].details["variants"][0]["consequence"] == "Missense_Mutation"
+
+
 def test_a_gene_the_first_panel_did_not_cover_lowers_the_trust():
     a = sequencing.WORKBENCH.alerts(two_samples(first_panel=["PIK3CA", "TP53"]))[0]
     assert a.trust == "weak" and "did not cover ESR1" in a.why_trust

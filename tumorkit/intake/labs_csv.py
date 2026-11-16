@@ -69,8 +69,8 @@ def _number(text: str, sep: str) -> str:
     1.234,5; 0,125 is a decimal by its leading zero)."""
     t = text.strip()
     if _THOUSANDS.fullmatch(t) and (sep != "," or "," in t):
-        raise ValueError(f"\"{t}\" could have a thousands separator or a decimal one: write it "
-                         "without a thousands separator (such as 6500 or 6.5)")
+        raise ValueError(f"\"{t[:40]}\" could have a thousands separator or a decimal one: "
+                         "write it without a thousands separator (such as 6500 or 6.5)")
     return t.replace(",", ".") if sep != "," and "." not in t else t
 
 
@@ -130,9 +130,9 @@ def _row(r: dict, sep: str, file, units: dict, source: str, out: Result) -> str 
         return f"value {err}"
     try:
         if not float(value) > 0:
-            return f"value {value} is not above 0"
+            return f"value {value[:40]} is not above 0"
     except ValueError:
-        return f"value \"{raw}\" is not a number"
+        return f"value \"{raw[:40]}\" is not a number"
     low = high = None
     if r.get("limit"):
         try:
@@ -142,8 +142,8 @@ def _row(r: dict, sep: str, file, units: dict, source: str, out: Result) -> str 
         try:
             low, high = reference_interval(limit)
         except ValueError:
-            return (f"reference \"{r['limit']}\" is not a number or an interval (3.5-5.0, <30, "
-                    ">60)")
+            return (f"reference \"{r['limit'][:40]}\" is not a number or an interval (3.5-5.0, "
+                    "<30, >60)")
     try:
         when = resolve_when(file, date=r.get("date"), day=r.get("day"), month=r.get("month"))
         e = lab_entry(name, value, unit, low=low, high=high, date=when, source=source)
@@ -154,8 +154,8 @@ def _row(r: dict, sep: str, file, units: dict, source: str, out: Result) -> str 
         if not unit:
             return f"{name} is not in the reference table, so it needs a unit"
         if units.setdefault(name.lower(), unit) != unit:
-            return (f"unit \"{unit}\" differs from this file's earlier {units[name.lower()]} for "
-                    f"{name}; not converted")
+            return (f"unit \"{unit[:40]}\" differs from this file's earlier "
+                    f"{units[name.lower()][:40]} for {name}; not converted")
     out.entries.append(e)
     return None
 

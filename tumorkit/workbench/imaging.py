@@ -33,9 +33,9 @@ def studies(file: PatientFile) -> list[dict]:
 def _what(file: PatientFile, s: dict) -> str:
     """One sentence for a stated read: "CT chest of 2026-02-20: the report states progression;
     new sites named: bone"."""
-    study = file.entry(s["entry_id"]).name.strip() or s["modality"] or "Imaging"
-    sites = (f"; new sites named: {', '.join(x.lower() for x in s['new_sites'])}"
-             if s["new_sites"] else "")
+    study = file.entry(s["entry_id"]).name.strip()  # an entry always has a name
+    names = (x if x.isupper() else x.lower() for x in s["new_sites"])  # "CNS" stays "CNS"
+    sites = f"; new sites named: {', '.join(names)}" if s["new_sites"] else ""
     read = READ.get(s["status"], s["status"])
     return f"{study} of {show_date(file, s['date'])}: the report states {read}{sites}"
 

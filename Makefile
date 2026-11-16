@@ -11,9 +11,11 @@ test:
 lint:
 	$(PY) -m ruff check .
 
-# write the two synthetic patients into ./workspace (ignored by git)
+# write the synthetic patients not yet in ./workspace (ignored by git); the others are kept.
+# `$(PY) -m tumorkit.synthetic workspace --force` writes them all again
 demo-data:
 	$(PY) -m tumorkit.synthetic workspace
 
-app: demo-data
+# an empty store gets the synthetic patients when the app starts
+app:
 	$(PY) -m streamlit run app/streamlit_app.py

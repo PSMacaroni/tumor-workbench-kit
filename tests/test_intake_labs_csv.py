@@ -168,3 +168,23 @@ def test_lab_entry_refuses_what_would_break_a_file():   # every route builds lab
         args = {"value": 3.6, **kw}
         with pytest.raises(ValueError, match=words):
             ref.lab_entry("CEA", args.pop("value"), "ng/mL", **args)
+    # finite as reported, not once converted (calcium: 4.008 mg/dL per mmol/L)
+    for kw in ({"value": 1e308}, {"value": 2.5, "low": 2.1, "high": 1e308}):
+        args = dict(kw)
+        with pytest.raises(ValueError, match="once converted"):
+            ref.lab_entry("Calcium", args.pop("value"), "mmol/L", **args)
+
+
+def test_refusals_quote_at_most_40_characters_of_a_bad_value():
+    long = "x" * 5000
+    with pytest.raises(ValueError) as refusal:
+        ref.lab_entry("CEA", 3.6, long)
+    assert "x" * 41 not in str(refusal.value) and "x" * 40 in str(refusal.value)
+    rows = (f"2026-01-05,CEA,{long},ng/mL,\n2026-01-05,CEA,3.6,ng/mL,{long}\n"
+            f"2026-01-05,Glucose,5,mmol/L,\n2026-01-05,Glucose,5,{long},\n"
+            f"2026-01-05,CEA,\"1{',000' * 2000}\",ng/mL,\n")
+    r = labs_csv.read(("date,analyte,value,unit,reference interval\n" + rows).encode(),
+                      filename="labs.csv")
+    assert [x.what for x in r.rejected] == ["row 2", "row 3", "row 5", "row 6"], r.rejected
+    for x in r.rejected:
+        assert "x" * 41 not in x.reason and len(x.reason) < 250, x.reason

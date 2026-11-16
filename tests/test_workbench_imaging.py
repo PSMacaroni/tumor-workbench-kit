@@ -28,6 +28,11 @@ def test_progression_stated_in_the_newest_report_raises_an_alert():
     assert a.what in imaging.WORKBENCH.summary(f)["lines"]
 
 
+def test_a_site_in_capitals_keeps_them():
+    [a] = imaging.WORKBENCH.alerts(scans(("2026-07-10", "progression", ("CNS", "Bone"))))
+    assert a.what.endswith("new sites named: CNS, bone.")
+
+
 def test_a_later_response_clears_the_progression_alert():
     f = scans(("2026-04-10", "progression", ("liver",)), ("2026-07-10", "response", ()),
               ("2026-08-10", None, ()))

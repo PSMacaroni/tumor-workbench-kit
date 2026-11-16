@@ -24,13 +24,15 @@ from tumorkit.workbench import Workbench, register
 @dataclass(frozen=True)
 class RiseRule:
     """A rise of ``pct`` percent or more over the previous value of one of ``analytes``, with
-    the new value above its interval when ``needs_above_interval``."""
+    the new value above its interval when ``needs_above_interval``. ``name`` is short and goes
+    into the keys (``labs:<analyte>:rise:<name>``), so two rules on one analyte stay apart."""
     analytes: tuple
     pct: float
     needs_above_interval: bool
     source: Source
     cancers: tuple
     confirm: str     # what a rise still needs before it is trusted
+    name: str
 
     def text(self) -> str:
         above = ", the new value above its reference interval" if self.needs_above_interval else ""
@@ -40,7 +42,12 @@ class RiseRule:
 RULES = [RiseRule(("CA 15-3", "CEA", "CA 27.29"), 25.0, True,
                   Source(LITERATURE, "EGTM breast cancer recommendations (egtm.eu; Molina et al., "
                          "Tumour Biol 2005)"),
-                  ("breast",), "confirm with a second specimen within a month")]
+                  ("breast",), "confirm with a second specimen within a month", "EGTM breast")]
+
+
+def rise_rules_for(cancer: str) -> list[RiseRule]:
+    """The rise rules whose source covers ``cancer``."""
+    return [r for r in RULES if cancer in r.cancers]
 
 
 def _flag(value, low, high) -> str:
@@ -95,8 +102,8 @@ def _rises(file: PatientFile) -> list[tuple]:
         if before["unit"] != after["unit"] or before["value"] <= 0:
             continue
         pct = (after["value"] - before["value"]) / before["value"] * 100
-        for rule in RULES:
-            if (file.cancer in rule.cancers and analyte in rule.analytes and pct >= rule.pct
+        for rule in rise_rules_for(file.cancer):
+            if (analyte in rule.analytes and pct >= rule.pct
                     and (not rule.needs_above_interval or after["flag"] == "high")):
                 out.append((analyte, rule, before, after, pct))
     return out
@@ -113,9 +120,9 @@ def findings(file: PatientFile) -> list[Finding]:
             OBSERVED, "labs", (p["entry_id"],),
             {"value": p["value"], "unit": p["unit"], "ref_source": p["ref_source"],
              "ref_cite": p["ref_cite"]}))
-    for analyte, _rule, before, after, pct in _rises(file):
+    for analyte, rule, before, after, pct in _rises(file):
         out.append(Finding(
-            f"labs:{analyte}:rise",
+            f"labs:{analyte}:rise:{rule.name}",
             f"{analyte} rose {pct:.0f} percent, from {before['value']:g} to {after['value']:g} "
             f"{after['unit']} ({show_date(file, before['date'])} to "
             f"{show_date(file, after['date'])}; {_interval(after)}).",
@@ -130,7 +137,7 @@ def alerts(file: PatientFile) -> list[Alert]:
         f"({_interval(after)})",
         OBSERVED, rule.text(), rule.source, after["date"], "moderate",
         f"One rise in one specimen; {rule.confirm}.", 2, ("labs", after["entry_id"]),
-        f"labs:{analyte}:rise")
+        f"labs:{analyte}:rise:{rule.name}")
         for analyte, rule, _before, after, pct in _rises(file)]
 
 
@@ -148,7 +155,8 @@ def methods() -> list[dict]:
     return [{"rule": "the latest value against the reference interval printed on the lab report, "
                      "else the kit's reference table (each value says which)",
              "source": None, "status": IMPLEMENTED, "applies_to": "every cancer"}] + [
-        {"rule": r.text(), "source": r.source, "status": IMPLEMENTED,
+        {"rule": f"{r.name}: {r.text()}; it compares the latest two dated values",
+         "source": r.source, "status": IMPLEMENTED,
          "applies_to": f"{', '.join(r.analytes)} in {', '.join(r.cancers)} cancer"}
         for r in RULES]
 

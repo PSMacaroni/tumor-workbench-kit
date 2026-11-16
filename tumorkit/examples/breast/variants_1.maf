@@ -1,3 +1,4 @@
+# Synthetic example, written by hand; not a real patient.
 Hugo_Symbol	Variant_Classification	HGVSp_Short	Tumor_Sample_Barcode	t_alt_count	t_depth
 PIK3CA	Missense_Mutation	p.H1047R	SYN-BREAST-001-T1	62	200
 GATA3	Missense_Mutation	p.M294K	SYN-BREAST-001-T1	48	190

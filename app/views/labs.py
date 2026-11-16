@@ -67,6 +67,9 @@ def _chart(df: pd.DataFrame, relative: bool):
 def render(file, store) -> None:
     wb = ui.top(file, "labs", "Lab values over time, the latest against its reference interval, "
                               "and the rise rules that apply to this cancer.")
+    if not labs.rise_rules_for(file.cancer):
+        st.caption(ui.esc(f"No rise rule with a published source is shipped for {file.cancer} "
+                          "cancer; values are compared with their interval only."))
     rows = _rows(file)
     if not rows:
         st.info("No lab results in this file. Import a lab CSV or type a value on Import.")

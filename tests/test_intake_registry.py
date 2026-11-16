@@ -42,6 +42,27 @@ def test_ingest_stores_blobs(tmp_path):
     assert h.active[0].details["attachment"] is None
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def test_the_same_image_twice_is_already_in_the_file_and_writes_nothing(tmp_path):
+    from tumorkit.intake import image
+    from tumorkit.store import attachment_path
+
+    s = Store(tmp_path)
+    f = s.new("First", "breast")
+    once, _ = ingest(f, image.read(PNG, filename="a.png", date="2026-01-05"), "image", store=s)
+    rel = once.active[0].details["attachment"]
+    assert rel == attachment_path(f.id, "file.png", PNG) and s.attachment(rel) == PNG
+    again = image.read(PNG, filename="b.png", date="2026-01-05")
+    preview, dup = ingest(once, again, "preview")  # a dry run, as the app's preview
+    assert preview is once and [d.reason for d in dup] == ["already in the file"]
+    (tmp_path / rel).unlink()
+    saved, dup = ingest(once, again, "image again", store=s)
+    assert saved is once and [d.reason for d in dup] == ["already in the file"]
+    assert not (tmp_path / rel).exists()  # the refused duplicate wrote nothing
+
+
 def test_resolve_when_follows_the_dates_rule():
     cal = new_file("P-1", "c", "breast")
     rel = new_file("T-1", "r", "breast", dates="relative")
@@ -60,6 +81,13 @@ def test_resolve_when_follows_the_dates_rule():
         with pytest.raises(ValueError) as refusal:  # a bad value is quoted, never in full
             resolve_when(file, **kw)
         assert len(str(refusal.value)) < 120
+    # an offset that is not finite, or too far from the start point for a date, is refused
+    for value in ("1e9", "99999999", "-1e6", "inf", "-inf", "nan", 10**400, float("nan")):
+        for kw in ({"day": value}, {"month": value}):
+            with pytest.raises(ValueError) as refusal:
+                resolve_when(rel, **kw)
+            reason = str(refusal.value)
+            assert len(reason) < 120 and ("finite" in reason or "too far" in reason), reason
 
 
 def test_helpers_at_the_boundary():

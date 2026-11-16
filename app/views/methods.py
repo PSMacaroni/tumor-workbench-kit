@@ -10,6 +10,7 @@ import streamlit as st
 from app import ui
 from tumorkit import intake, overview, workbench
 from tumorkit.model import DISCLAIMER, PLACEHOLDER, TRUST, Source
+from tumorkit.workbench import labs
 
 
 def render(file, store) -> None:
@@ -29,6 +30,12 @@ def render(file, store) -> None:
         st.markdown(f"Status: {ui.chip(wb.status)} · opens entries of kind "
                     + ", ".join(ui.code(k) for k in wb.kinds))
         ui.sources(wb)
+        if wb.key == "labs":
+            covered = sorted({c for r in labs.RULES for c in r.cancers})
+            st.caption(ui.esc(
+                f"A rise rule is shipped for {' and '.join(covered)} cancer only, each with its "
+                "published source. Every other cancer has none: its values are compared with "
+                "their interval only, until a rule with its own source is added."))
 
     st.markdown("#### Intake routes")
     rows = []

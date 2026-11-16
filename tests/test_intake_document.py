@@ -114,6 +114,16 @@ def test_crafted_text_returns_quickly(text):
     assert time.perf_counter() - start < 1.0
 
 
+def test_a_long_clause_is_never_cut_inside_a_hyphenated_word():
+    # 491 characters of filler, so a cut at the hyphen would fit "lympho-" in the first piece
+    text = "a " * 246 + "lympho-vascular invasion present " + "b " * 30
+    pieces = facts.clauses(text)
+    assert len(pieces) == 2 and all(len(p) <= facts.MAX_CLAUSE for p in pieces)
+    assert pieces[1].startswith("lympho-vascular")
+    assert {"name": "Lymphovascular invasion", "value": "present", "sentence": pieces[1]} in (
+        facts.find(text))
+
+
 def test_a_scanned_pdf_is_queued_and_an_ocr_function_reads_it(tmp_path):
     scan = pdf()
     r = document.read(scan, filename="scan.pdf", date="2026-01-10")

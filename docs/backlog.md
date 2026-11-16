@@ -23,6 +23,11 @@ start from. Anything lifted goes into `NOTICE.md`.
 - **A rise rule for other cancers.** Only the EGTM breast tumor-marker rule is shipped. A rule
   for another cancer needs its own published source in `tumorkit/workbench/labs.py`; until then
   that cancer's markers are shown against their interval and raise no rise alert.
+- **The rise rule compares only the latest two dated values.** Two specimens of one day are
+  compared with each other, and a rise followed by a fall raises nothing, even when the rise
+  alone met the rule.
+- **An undated imaging report never wins.** The newest stated read is taken from the dated
+  reports first, so an undated report with a stated read never outranks a dated one.
 - **Report facts are simple patterns.** A receptor is read only when its status follows its name
   ("ER positive", "HER2: negative"). "ER/PR positive", "positive for ER and PR" and "ER+" are not
   read, and a HER2 status of "equivocal" is set aside as a hedge (its IHC score is still read).
@@ -30,6 +35,17 @@ start from. Anything lifted goes into `NOTICE.md`.
   differentiated"), so a bare "Grade: 2" is not read, and neither is "TNM stage IIA". A sentence
   longer than 500 characters is cut, and a fact that falls across the cut is missed.
   MuFFLe++ `src/muffle/workbench/documents.py` has the fuller receptor rules.
+- **A negation joined to a word by punctuation can be missed.** When an edge of the
+  80-character window that looks for a negation falls inside a word, the edge moves to the next
+  space, so a negation joined to that word by punctuation ("x(no residual tumor") is cut off
+  with it, and a negated fact could be shown as stated.
+- **A DICOM file cut short inside its last element** is read with a partial value for that
+  element rather than refused.
+- **FHIR Conditions.** A Condition's diagnosis and stage are kept in the profile even when its
+  dated event is refused. With several Conditions, the profile takes the first one that has a
+  stage, so a staged comorbidity listed first would win over the cancer.
+- **Re-importing a withdrawn entry adds it back.** Duplicates are checked against the active
+  entries only, so an entry that was withdrawn comes back if the same file is imported again.
 - **Numbers that could be read two ways are refused.** In a tab or semicolon file a value with
   exactly three digits after its separator ("6,500", "2.450") could be thousands or a decimal,
   so the row is refused with that reason. Write such a value without the separator or with a
@@ -49,6 +65,20 @@ start from. Anything lifted goes into `NOTICE.md`.
   change when a rule changes. A project that needs reproducible reports should store each
   version's findings.
 - **More than one writer.** The store rewrites one JSON file per patient with no lock.
+- **No fsync.** A save writes a temporary file and replaces the old one, but does not fsync it
+  first, so a power cut just after a save can leave an empty or partial file on some file
+  systems.
+- **`timeline.inline` of two identical texts longer than 72 characters** returns only their
+  tail. A comparison shows only changed text, so nothing visible is lost.
 - **Dates.** No date shifting, and partial dates (a year, or a year and month) become "no date".
 - **Python 3.10 is the stated floor** but the kit was built and tested on 3.12 and 3.14. The CI
   workflow checks 3.10 once the repo has a remote.
+
+## Gaps in the app
+
+- **The address does not keep everything.** The patient search and the Import fields are not
+  kept in the address, so a reload clears them.
+- **Navigation is by buttons, not links**, so a view cannot be opened in a new tab.
+- **No accounts.** Versions made in the app all have the fixed author "entered in the app".
+- **No view shows a stored attachment.** An image or a scanned PDF is kept and listed as
+  queued, but not displayed.

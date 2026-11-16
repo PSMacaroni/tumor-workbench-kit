@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -24,6 +25,7 @@ from tumorkit.model import (
     from_offset,
     jsonable,
 )
+from tumorkit.store import attachment_path
 
 MAX_BYTES = 20 * 1024 * 1024
 ROUTES = ("labs_csv", "variants", "document", "imaging_report", "fhir", "form", "dicom", "image",
@@ -153,12 +155,18 @@ def resolve_when(file: PatientFile | None, *, date=None, day=None, month=None) -
     if file is None or file.anchor is None:
         raise ValueError("a day or month offset needs a file with an anchor date: give a "
                          "calendar date instead")
+    offset = str(day if day not in blank else month)[:40]
     try:
         days = float(day) if day not in blank else float(month) * DAYS_PER_MONTH
-    except (TypeError, ValueError):
-        offset = str(day if day not in blank else month)[:40]
-        raise ValueError(f"{offset!r} is not a number") from None
-    return from_offset(file, days)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{offset!r} is not a finite number") from None
+    if not math.isfinite(days):
+        raise ValueError(f"{offset!r} is not a finite number")
+    try:
+        return from_offset(file, days)
+    except OverflowError:
+        raise ValueError(f"{offset!r} is too far from the file's start point for a "
+                         "date") from None
 
 
 def _extension(data: bytes) -> str:
@@ -171,8 +179,9 @@ def _extension(data: bytes) -> str:
 def ingest(file: PatientFile, result: Result, event: str, author: str = "", store=None,
            now: str | None = None) -> tuple[PatientFile, list[Rejected]]:
     """``result`` added to ``file`` as one version. Returns the new file and the entries refused
-    as "already in the file". Blobs are stored when a ``store`` is given. The file comes back
-    unchanged when nothing new is left."""
+    as "already in the file". An entry's blob is named by the path it would be stored at, so a
+    repeated image is found with or without a store; it is stored, when a ``store`` is given, only
+    for an entry that is kept. The file comes back unchanged when nothing new is left."""
     def key(e):
         return (e.kind, e.date, e.end_date, e.name, e.result, e.details)
 
@@ -181,15 +190,20 @@ def ingest(file: PatientFile, result: Result, event: str, author: str = "", stor
     for e in result.entries:
         details = jsonable(e.details, "details")
         token = details.get("attachment")
+        data = None
         if isinstance(token, str) and token.startswith("blob:"):
             data = result.blobs.get(token)
-            details["attachment"] = (store.attach(file.id, "file" + _extension(data), data)
-                                     if store is not None and data is not None else None)
+            details["attachment"] = (None if data is None else
+                                     attachment_path(file.id, "file" + _extension(data), data))
         e = replace(e, details=details)
         if key(e) in seen:
             duplicates.append(Rejected(e.name or e.kind, ALREADY))
             continue
         seen.append(key(e))
+        if data is not None:  # kept: store the blob, or say nothing was stored
+            e = replace(e, details={**details, "attachment": (
+                store.attach(file.id, "file" + _extension(data), data)
+                if store is not None else None)})
         fresh.append(e)
     current = file.profile
     patch = {k: v for k, v in result.profile.items() if current.get(k) != v}

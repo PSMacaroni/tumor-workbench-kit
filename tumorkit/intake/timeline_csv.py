@@ -54,7 +54,7 @@ def _number(text) -> str:
 def _entry(row: dict, file, source: str) -> Entry:
     kind = row.get("kind", "").lower()
     if kind not in KINDS:
-        raise ValueError(f"kind {kind!r} is not one of {', '.join(KINDS)}")
+        raise ValueError(f"kind {kind[:40]!r} is not one of {', '.join(KINDS)}")
     name, note = row.get("name", ""), row.get("note", "")
     if not name:
         raise ValueError("no name")

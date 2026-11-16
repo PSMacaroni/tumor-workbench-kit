@@ -47,7 +47,8 @@ def findings(file: PatientFile) -> list[Finding]:
     for v in variants(file):
         vafs = [f"{x:.2f}" for x in v["vafs"] if x is not None]
         fraction = f"; allele fraction {', then '.join(vafs)}" if vafs else ""
-        kind = f" ({v['consequence']})" if v["consequence"] else ""
+        # written with spaces ("Missense Mutation"); the stored details keep the file's spelling
+        kind = f" ({v['consequence'].replace('_', ' ')})" if v["consequence"] else ""
         out.append(Finding(
             f"seq:{v['gene']}:{v['change']}",
             f"{v['gene']} {v['change']}{kind} seen in {len(v['samples'])} of {total} samples, "

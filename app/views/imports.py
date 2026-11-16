@@ -95,37 +95,23 @@ def _save(file, store, result, event: str, key: str, new: bool) -> None:
     st.rerun()
 
 
-def _id_state(store, file_id: str) -> str:
-    """"free", "taken" or "unusable" (a name the store does not accept as a file id)."""
-    try:
-        store.load(file_id)
-        return "taken"
-    except KeyError:
-        return "free"
-    except ValueError:  # not an id the store accepts, or a file there that cannot be read
-        return "taken" if file_id in store.ids() else "unusable"
-
-
 def _save_new_file(store, new) -> None:
-    st.markdown(f"#### A whole patient file: {ui.code(new.id)} {ui.synthetic_chip(new)}")
+    """A whole patient file, always saved under the store's next free id: the id it brought
+    could be a record number, so it is neither kept nor shown (docs/privacy.md)."""
+    st.markdown(f"#### A whole patient file {ui.synthetic_chip(new)}")
     st.markdown(f"**{ui.esc(new.title)}** · {ui.esc(new.cancer)} cancer · "
                 f"{len(new.active)} entries, {len(new.versions)} versions")
-    state = _id_state(store, new.id)
-    if state != "free":
-        why = ("is taken here" if state == "taken" else
-               "cannot be a file id here (letters, digits, dot, dash and underscore only)")
-        st.caption(f"{ui.code(new.id)} {why}; it is saved under the next free id, "
-                   f"{ui.code(store.next_id())}.")
+    st.caption(f"It is saved as a new patient under the next free id here, "
+               f"{ui.code(store.next_id())}; the id inside the file is not kept.")
     if not st.button("Save as a new patient", key="save-import", type="primary"):
         return
-    target = new if state == "free" else dataclasses.replace(new, id=store.next_id())
+    target = dataclasses.replace(new, id=store.next_id())
     try:
         store.save(target)
     except (ValueError, OSError) as err:
         st.error(ui.esc(f"The file could not be saved: {err}"))
         return
-    moved = f" (the file said {new.id})" if target.id != new.id else ""
-    ui.flash(f"Saved as a new patient, {target.id}{moved}.")
+    ui.flash(f"Saved as a new patient, {target.id}.")
     _done()
     ui.go(patient=target.id, view="file")
     st.rerun()
@@ -210,6 +196,8 @@ def _withdraw(file, store) -> None:
 def render(file, store) -> None:
     ui.header(file, "Import")
     st.info(NOTICE)
+    if file.kind == "synthetic":
+        st.caption("This file is synthetic: only synthetic data belongs in it.")
     files, typed, withdraw = st.tabs(["From a file", "Typed entry", "Withdraw an entry"])
     with files:
         _from_a_file(file, store)

@@ -1,3 +1,4 @@
+# Synthetic example, written by hand; not a real patient.
 date,kind,name,end date,intent,note
 2024-04-10,procedure,Lumpectomy with sentinel lymph node biopsy,,,Left breast
 2024-05-06,treatment,"Radiotherapy, left breast",2024-06-17,adjuvant,

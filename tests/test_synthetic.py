@@ -1,7 +1,7 @@
 import json
 
 from tumorkit import intake, synthetic, timeline, workbench
-from tumorkit.model import OBSERVED
+from tumorkit.model import OBSERVED, add_version
 from tumorkit.store import Store
 
 
@@ -44,6 +44,46 @@ def test_the_colorectal_story_shows_what_it_should(tmp_path):
     for identifier in ("SYN-MRN-000001", "Example Street", "555-0100", "1957-04-09", '"Example"'):
         assert identifier not in saved
     assert json.loads(saved)["kind"] == "synthetic"
+
+
+def test_write_keeps_a_patient_already_in_the_store(tmp_path, capsys):
+    store = Store(tmp_path)
+    assert synthetic.write(store) == ["SYN-BREAST-001", "SYN-CRC-001"]
+    crc = store.load("SYN-CRC-001")
+    changed = add_version(crc, withdraw=[crc.active[0].id], event="withdrawn in the app")
+    store.save(changed)
+    assert synthetic.write(store) == [] and store.load("SYN-CRC-001") == changed
+    synthetic.main(["synthetic", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "kept SYN-BREAST-001" in out and "kept SYN-CRC-001" in out and "wrote" not in out
+    assert store.load("SYN-CRC-001") == changed
+    synthetic.main(["synthetic", str(tmp_path), "--force"])
+    assert "wrote SYN-CRC-001" in capsys.readouterr().out
+    assert store.load("SYN-CRC-001") == crc
+    assert synthetic.write(store, overwrite=True) == ["SYN-BREAST-001", "SYN-CRC-001"]
+
+
+def test_the_stories_are_found_by_their_story_json(tmp_path, monkeypatch):
+    assert synthetic.stories() == [synthetic.EXAMPLES / "breast",
+                                   synthetic.EXAMPLES / "colorectal"]
+    for name in ("b", "a", "c"):
+        (tmp_path / name).mkdir()
+    for name in ("b", "a"):
+        (tmp_path / name / "story.json").write_text("{}")
+    monkeypatch.setattr(synthetic, "EXAMPLES", tmp_path)
+    assert synthetic.stories() == [tmp_path / "a", tmp_path / "b"]  # name order; c has no story
+
+
+def test_every_example_file_says_it_is_synthetic():
+    files = [p for p in synthetic.EXAMPLES.rglob("*") if p.is_file()]
+    assert len(files) > 20
+    for p in files:
+        text = p.read_text(encoding="utf-8")
+        if p.suffix == ".json":
+            first = next(iter(json.loads(text).items()))
+            assert "synthetic" in json.dumps(first).lower(), p
+        else:
+            assert "synthetic" in text.splitlines()[0].lower(), p
 
 
 def test_every_route_and_workbench_is_registered():

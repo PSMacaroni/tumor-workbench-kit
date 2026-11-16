@@ -1,3 +1,4 @@
+# Synthetic example, written by hand; not a real patient.
 date,analyte,value,unit,reference interval
 2024-09-10,CA 15-3,17,U/mL,<30
 2024-09-10,Alkaline phosphatase,81,U/L,35-104

@@ -28,7 +28,8 @@ def _new_patient(store) -> None:
                         help="relative: the record gives days from a start point, shown as "
                              "day 120")
         anchor = d.date_input("Anchor date (optional, calendar files)", value=None,
-                              key="new-anchor", format="YYYY-MM-DD")
+                              key="new-anchor", format="YYYY-MM-DD",
+                              help="the date day offsets count from; a relative file ignores it")
         st.markdown("**Profile**")
         cols, values = st.columns(3), {}
         for i, field in enumerate(form.FORMS["profile"]):
@@ -42,13 +43,17 @@ def _new_patient(store) -> None:
     if result.rejected:
         ui.refused(result.rejected)
         return
+    relative = dates == "relative"
     try:
         made = store.new(title.strip(), cancer, kind="local", profile=result.profile,
-                         dates=dates, anchor=anchor.isoformat() if anchor else None,
-                         author=ui.AUTHOR)
+                         dates=dates, anchor=anchor.isoformat() if anchor and not relative
+                         else None, author=ui.AUTHOR)
     except ValueError as err:
         st.error(ui.esc(err))
         return
+    if relative and anchor:
+        ui.flash(f"{made.id} created. The anchor date was ignored: a relative file counts days "
+                 "from a fixed start point of its own.")
     ui.go(patient=made.id, view="file")
     st.rerun()
 
@@ -61,10 +66,15 @@ def _row(root: str, file_id: str, mtime_ns: int) -> dict:
         f = Store(root).load(file_id)
     except (ValueError, KeyError) as err:  # the reasons Store.problems() gives
         return {"problem": str(err)}
+    try:
+        alerts = len(overview.queue(f))
+    except Exception as err:  # noqa: BLE001  one file a workbench cannot read stops no other
+        return {"problem": f"it loads, but a workbench cannot read it ({type(err).__name__}: "
+                           f"{err})"}
     return {"row": {"ID": f.id, "Title": f.title,
                     "Kind": "Synthetic" if f.kind == "synthetic" else f.kind,
                     "Cancer": f.cancer, "Entries": len(f.active),
-                    "Open alerts": len(overview.queue(f)), "Updated": f.latest.created[:10]}}
+                    "Open alerts": alerts, "Updated": f.latest.created[:10]}}
 
 
 def render(file, store) -> None:

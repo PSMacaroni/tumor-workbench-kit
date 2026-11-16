@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -21,7 +22,8 @@ NOW = "2026-01-01T00:00:00+00:00"
 
 
 def lab(day, value):
-    return Entry(kind="lab", name="CEA", result=f"{value} ng/mL", date=day, workbench="labs")
+    return Entry(kind="lab", name="CEA", result=f"{value} ng/mL", date=day, workbench="labs",
+                 details={"analyte": "CEA", "value": value, "unit": "ng/mL"})
 
 
 def started(**kw):
@@ -71,12 +73,101 @@ def test_round_trip_and_bad_files():
         PatientFile.from_dict("not a file")
 
 
+def test_the_cancer_name_is_read_the_way_new_file_writes_it():
+    d = started().to_dict()
+    assert PatientFile.from_dict({**d, "cancer": " Breast "}).cancer == "breast"
+    for empty in ("", "   "):
+        with pytest.raises(ValueError, match="cancer"):
+            PatientFile.from_dict({**d, "cancer": empty})
+    with pytest.raises(ValueError, match="cancer"):
+        new_file("P-1", "x", " ")
+
+
+def test_a_file_whose_versions_contradict_themselves_is_refused():
+    f = add_version(started(), [lab("2026-01-05", 3.6)], "v", now=NOW)
+    f = add_version(f, withdraw=["e0001"], event="wrong", now=NOW)
+    good = f.to_dict()
+
+    def broken(**version):  # the file with its version 3 changed
+        d = json.loads(json.dumps(good))
+        d["versions"][2].update(version)
+        return d
+
+    for d, reason in ((broken(entry_ids=["e0001"]), "adds 'e0001', which version 2 added"),
+                      (broken(withdrawn=["e0001", "e0001"]), "already withdrawn"),
+                      (broken(created="yesterday"), "created"),
+                      (broken(created=5), "created")):
+        with pytest.raises(ValueError, match=re.escape(reason)):
+            PatientFile.from_dict(d)
+    early = json.loads(json.dumps(good))
+    early["versions"][0]["withdrawn"] = ["e0001"]  # before version 2 adds it
+    with pytest.raises(ValueError, match="not added yet"):
+        PatientFile.from_dict(early)
+    with pytest.raises(ValueError, match="twice"):
+        add_version(add_version(started(), [lab("2026-01-05", 3.6)], "v", now=NOW),
+                    withdraw=["e0001", "e0001"], event="twice")
+
+
 def test_details_come_back_as_plain_json():
-    e = Entry(kind="lab", name="CEA", details={"values": (1, 2), "nested": {"ok": True}})
+    e = Entry(kind="event", name="CEA", details={"values": (1, 2), "nested": {"ok": True}})
     f = add_version(started(), [e], "v", now=NOW)
     assert f.entries[0].details == {"values": [1, 2], "nested": {"ok": True}}
     with pytest.raises(ValueError, match="details"):
-        add_version(started(), [Entry(kind="lab", name="CEA", details={"when": object()})], "v")
+        add_version(started(), [Entry(kind="event", name="CEA", details={"when": object()})],
+                    "v")
+
+
+GOOD_LAB = {"analyte": "CEA", "value": 3.6, "unit": "ng/mL", "low": None, "high": 3.0}
+VARIANT = {"gene": "PIK3CA", "change": "p.H1047R", "vaf": 0.3}
+FACT = {"name": "Grade", "value": "2", "sentence": "Nottingham grade 2."}
+READ = {"status": "progression", "new_sites": [], "set_aside": []}
+BAD_DETAILS = [  # (kind, details, the key the refusal names)
+    ("lab", {**GOOD_LAB, "value": None}, "details.value"),
+    ("lab", {k: v for k, v in GOOD_LAB.items() if k != "value"}, "details.value"),
+    ("lab", {**GOOD_LAB, "value": "3.6"}, "details.value"),
+    ("lab", {**GOOD_LAB, "value": True}, "details.value"),
+    ("lab", {**GOOD_LAB, "value": float("inf")}, "details.value"),
+    ("lab", {**GOOD_LAB, "analyte": 5}, "details.analyte"),
+    ("lab", {**GOOD_LAB, "unit": None}, "details.unit"),
+    ("lab", {**GOOD_LAB, "low": "3"}, "details.low"),
+    ("lab", {**GOOD_LAB, "high": float("nan")}, "details.high"),
+    ("sequencing", {"variants": "PIK3CA p.H1047R"}, "details.variants"),
+    ("sequencing", {}, "details.variants"),
+    ("sequencing", {"variants": ["PIK3CA"]}, "details.variants[0]"),
+    ("sequencing", {"variants": [{**VARIANT, "gene": None}]}, "details.variants[0].gene"),
+    ("sequencing", {"variants": [{"gene": "PIK3CA"}]}, "details.variants[0].change"),
+    ("sequencing", {"variants": [{**VARIANT, "vaf": 1.5}]}, "details.variants[0].vaf"),
+    ("sequencing", {"variants": [{**VARIANT, "vaf": "0.3"}]}, "details.variants[0].vaf"),
+    ("document", {"facts": {"Grade": "2"}}, "details.facts"),
+    ("document", {"facts": [{"name": "Grade", "sentence": "x"}]}, "details.facts[0].value"),
+    ("pathology", {"facts": [{**FACT, "sentence": None}]}, "details.facts[0].sentence"),
+    ("pathology", {"facts": [FACT], "text": ["a", "b"]}, "details.text"),
+    ("imaging", {"read": "progression"}, "details.read"),
+    ("imaging", {"read": {**READ, "status": 3}}, "details.read.status"),
+    ("imaging", {"read": {**READ, "new_sites": "bone"}}, "details.read.new_sites"),
+    ("imaging", {"read": {**READ, "set_aside": None}}, "details.read.set_aside"),
+]
+
+
+@pytest.mark.parametrize("kind, details, key", BAD_DETAILS)
+def test_details_the_workbenches_read_are_checked_by_kind(kind, details, key):
+    e = Entry(kind=kind, name="x", details=details)
+    with pytest.raises(ValueError, match=re.escape(key + ":")):
+        add_version(started(), [e], "v", now=NOW)
+    good = add_version(started(), [Entry(kind="event", name="x")], "v", now=NOW).to_dict()
+    good["entries"][0].update(kind=kind, details=details)
+    with pytest.raises(ValueError, match=re.escape(f"entries[0].{key}:")):
+        PatientFile.from_dict(json.loads(json.dumps(good)))
+
+
+def test_details_that_fit_the_contract_are_accepted():
+    for kind, details in (("lab", GOOD_LAB), ("lab", {**GOOD_LAB, "value": 4, "low": 1}),
+                          ("sequencing", {"variants": [VARIANT, {**VARIANT, "vaf": None}]}),
+                          ("sequencing", {"variants": []}), ("document", {}),
+                          ("pathology", {"facts": [FACT], "text": "Nottingham grade 2."}),
+                          ("imaging", {}), ("imaging", {"read": None}), ("imaging", {"read": READ}),
+                          ("treatment", {}), ("procedure", {}), ("event", {}), ("record", {})):
+        add_version(started(), [Entry(kind=kind, name="x", details=details)], "v", now=NOW)
 
 
 def test_labels_are_enforced():
@@ -103,7 +194,8 @@ def test_by_date_orders_by_date_then_by_the_order_added():
 
 def test_an_alert_has_an_optional_stable_key():
     assert Alert(what="w", evidence=OBSERVED, rule="r").key == ""
-    assert Alert(what="w", evidence=OBSERVED, rule="r", key="labs:CEA:rise").key == "labs:CEA:rise"
+    key = "labs:CEA:rise:EGTM breast"
+    assert Alert(what="w", evidence=OBSERVED, rule="r", key=key).key == key
 
 
 def test_relative_files_show_days():

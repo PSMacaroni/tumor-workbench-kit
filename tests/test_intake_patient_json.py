@@ -21,6 +21,18 @@ def test_patient_json_round_trip_and_refusal():
     assert patient_json.read(patient_json.ADAPTER.example).new_file.kind == "synthetic"
 
 
+def test_a_lab_outside_the_details_contract_is_refused():
+    f = add_version(new_file("S-0001", "Synthetic example", "breast", kind="synthetic"),
+                    [lab_entry("CEA", 3.6, "ng/mL", date="2026-01-05")])
+    for change in ({"value": "3.6"}, {"value": None}):
+        d = f.to_dict()
+        d["entries"][0]["details"].update(change)
+        if change["value"] is None:
+            del d["entries"][0]["details"]["value"]
+        r = patient_json.read(json.dumps(d).encode(), filename="x.json")
+        assert r.new_file is None and r.rejected[0].reason.startswith("entries[0].details.value:")
+
+
 def test_wrong_empty_and_oversized_files_are_refused_not_raised():   # Review Focus 5
     png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
     routes = [(fhir.read, {}), (dicom.read, {}), (timeline_csv.read, {}),
