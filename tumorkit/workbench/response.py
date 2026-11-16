@@ -25,7 +25,9 @@ for a lesion's ``state`` (``STATES``) and the roles that take each (``ROLE_STATE
 
 No state reads as "measured" for a target and "present" otherwise. A word that is not one of
 these, or not one for the lesion's role, or a state that is not text, makes that lesion not
-evaluable; ``checks`` lists it. Within a course, a lesion at its baseline is never a new lesion:
+evaluable; ``checks`` lists it. Baseline disease is what a course's baseline records in a state
+other than absent; a lesion it records as absent, seen again, is a new lesion of the course.
+Within a course, a lesion of its baseline disease is never a new lesion:
 one the baseline records as new is baseline disease, followed as a non-target, and a baseline
 lesion recorded as new later keeps its baseline role.
 Section numbers in the texts below are the paper's.
@@ -191,10 +193,12 @@ def _course(file, n: int, points: list, j: int, how: str, started, line) -> dict
     """A course of assessment from the baseline ``points[j]``; ``started`` is the treatment
     whose start it counts stable disease from, or None (from the baseline scan)."""
     base = points[j]
-    # within a course, a lesion at its baseline is never new: one the baseline records as new is
-    # baseline disease, followed as a non-target
-    roles = {x["id"]: "non-target" if x["role"] == "new" else x["role"] for x in base["lesions"]}
-    targets = {x["id"]: x for x in base["lesions"] if x["role"] == "target"}
+    # baseline disease is what the baseline records in a state other than absent; within a course
+    # it is never new, and one the baseline records as new is followed as a non-target. A lesion
+    # the baseline records as absent is not baseline disease: seen again, it is a new lesion.
+    disease = [x for x in base["lesions"] if _state(x) != "absent"]
+    roles = {x["id"]: "non-target" if x["role"] == "new" else x["role"] for x in disease}
+    targets = {x["id"]: x for x in disease if x["role"] == "target"}
     vals = {k: _value(x) for k, x in targets.items()}
     missing = [k for k, v in vals.items() if v is None]
     b_sum = sum(v for v in vals.values() if v is not None)
@@ -204,11 +208,23 @@ def _course(file, n: int, points: list, j: int, how: str, started, line) -> dict
                             if started is not None else
                             f"the baseline scan ({show_date(file, start)})"),
             "started": started, "targets": targets, "roles": roles,
-            "others": {x["id"]: _as(roles, x) for x in base["lesions"]
+            "absent": {x["id"] for x in base["lesions"]} - set(roles),
+            "others": {x["id"]: _as(roles, x) for x in disease
                        if roles[x["id"]] == "non-target"},
             "b_sum": b_sum, "base_missing": missing,
             "history": [] if missing else [(b_sum, base)],  # complete sums: the nadir among them
             "had_cr": False, "pd_date": None}
+
+
+def _seen_again(x: dict) -> bool:
+    """A lesion the baseline recorded as absent, recorded here as disease: present, too small,
+    progressing, or measured above 0 (a node at 10 mm or more)."""
+    state = _state(x)
+    if state in ("present", "too small", "unequivocal progression"):
+        return not (x["node"] and x["mm"] is not None and x["mm"] < NODE_NORMAL_MM)
+    if state == "measured" and x["mm"]:
+        return not x["node"] or x["mm"] >= NODE_NORMAL_MM
+    return False
 
 
 def _as(roles: dict, x: dict) -> dict:
@@ -289,8 +305,11 @@ def _point(c: dict, p: dict) -> dict:
     t = (_target(targets, here["target"], b_sum, base_missing, nadir, c["had_cr"]) if targets
          else None)
     nt = _non_target(c["others"], here["non-target"]) if c["others"] else None
-    new = [x["id"] for x in seen if x["role"] == "new" and _state(x) == "present"]
-    response, rule = _overall(t, nt, new, c["had_cr"])
+    new = [x["id"] for x in seen if (x["role"] == "new" and _state(x) == "present")
+           or (x["id"] in c["absent"] and _seen_again(x))]
+    named = [f"{i[:40]} (absent at the course's baseline)" if i in c["absent"] else i[:40]
+             for i in new]
+    response, rule = _overall(t, nt, named, c["had_cr"])
     s = t["sum"] if t else None
     n_sum = nadir[0] if nadir else None
     complete = bool(t) and not t["missing"] and not base_missing
@@ -345,7 +364,7 @@ def _target(targets: dict, here: dict, b_sum, base_missing: list, nadir, had_cr:
     if had_cr and back:
         return say(PD, f"target lesion(s) {_ids(back)} measured again after an overall complete "
                        "response: disease seen after a complete response is progression (Table "
-                       "3, note a)")
+                       "3, note a), for review")
     if nadir is not None:
         n = nadir[0]
         if 5 * (s - n) >= n and s - n >= 5:
@@ -385,7 +404,7 @@ def _non_target(others: dict, here: dict) -> dict:
         elif not (state == "absent" or (base["node"] and x["mm"] is not None
                                         and x["mm"] < NODE_NORMAL_MM)):
             left.append(k)
-    back = [k for k in left if not others[k]["node"]]  # nodes are left to their size
+    back = left  # a node in it is 10 mm or more, or present with no size: disease again
     if worse:
         return {"response": PD, "back": back, "rule": f"unequivocal progression of non-target "
                                                       f"lesion(s) {_ids(worse)}"}
@@ -402,9 +421,10 @@ def _non_target(others: dict, here: dict) -> dict:
 
 def _overall(t, nt, new: list, had_cr: bool) -> tuple[str, str]:
     """The time-point response from Table 1 (target disease) or Table 2 (non-target only);
-    after an overall complete response, a non-nodal lesion seen again is progression."""
+    after an overall complete response, a non-target seen again is progression. ``new`` holds
+    the new lesions as they are named in the rule."""
     if new:
-        return PD, f"new lesion(s) recorded: {_ids(new)}"
+        return PD, f"new lesion(s) recorded: {', '.join(new)}"
     if t and t["response"] == PD:
         return PD, t["rule"]
     if nt and nt["response"] == PD:
@@ -412,7 +432,7 @@ def _overall(t, nt, new: list, had_cr: bool) -> tuple[str, str]:
     if had_cr and nt and nt["back"]:
         return PD, (f"non-target lesion(s) {_ids(nt['back'])} present again after an overall "
                     "complete response: disease seen after a complete response is progression "
-                    "(Table 3, note a)")
+                    "(Table 3, note a), for review")
     if t is None:
         if nt is None:
             return NE, "no target or non-target lesion recorded at the baseline"
@@ -528,7 +548,7 @@ def courses(file: PatientFile) -> list[dict]:
 def _baseline_checks(file, c: dict) -> list[str]:
     base, out = c["base"], []
     when = show_date(file, base["date"])
-    targets = [x for x in base["lesions"] if x["role"] == "target"]
+    targets = [x for x in base["lesions"] if x["role"] == "target" and x["id"] in c["roles"]]
     if len(targets) > MAX_TARGETS:
         out.append(f"{len(targets)} target lesions at the baseline of {when}; the criteria take "
                    f"at most {MAX_TARGETS} (section 4.2)")
@@ -563,7 +583,11 @@ def _baseline_checks(file, c: dict) -> list[str]:
             out.append(f"non-target node {x['id'][:40]} is {_mm(x['mm'])} short axis at the "
                        f"baseline of {when}: a normal node, which the criteria do not record "
                        "(section 4.2)")
-        if x["role"] == "new":
+        if x["id"] in c["absent"]:
+            out.append(f"lesion {x['id'][:40]} is recorded absent at the baseline of {when}: it "
+                       "is not baseline disease of this course, and if a later scan of the course "
+                       "records it again it counts as a new lesion")
+        elif x["role"] == "new":
             out.append(f"lesion {x['id'][:40]} is recorded as new at the baseline of {when}; it is "
                        "baseline disease, followed as a non-target in this course")
     if c["started"] is not None:
@@ -598,6 +622,7 @@ def checks(file: PatientFile) -> list[str]:
                            "so the lesion is read as not evaluable")
     scans = {p["date"]: p for p in assessments(file)}
     course_roles = {c["n"]: c["roles"] for c in runs}
+    absent_of = {c["n"]: c["absent"] for c in runs}
     for t in tps:
         roles = course_roles[t["course"]]
         for x in scans[t["date"]]["lesions"]:
@@ -606,7 +631,8 @@ def checks(file: PatientFile) -> list[str]:
                 out.append(f"lesion {x['id'][:40]} on {d} is recorded as new but is at its "
                            f"course's baseline; it is followed as a {was} in this course, not "
                            "counted as a new lesion")
-            elif x["role"] in ("target", "non-target") and was != x["role"]:
+            elif x["role"] in ("target", "non-target") and was != x["role"] and (
+                    x["id"] not in absent_of[t["course"]]):
                 out.append(f"lesion {x['id'][:40]} on {d} is recorded as {x['role']} but is not "
                            "one at its course's baseline; lesions are chosen at the baseline, "
                            "so it is not counted")
@@ -693,7 +719,7 @@ def summary(file: PatientFile) -> dict:
     latest = (f"latest time point: {NAMES[tps[-1]['response']]}" if tps else
               "no time point after the baseline")
     lines = [f.text for f in findings(file)] + [f"Check: {c}" for c in checks(file)]
-    return {"headline": f"{count(len(points), 'scan', 'scans')} with lesions, {latest}",
+    return {"headline": f"{count(len(points), 'scan', 'scans')} with lesions, {latest} ({BASIS})",
             "lines": lines, "count": len(points)}
 
 

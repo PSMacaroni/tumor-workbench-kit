@@ -213,7 +213,7 @@ def test_a_target_back_after_a_target_only_cr_is_added_to_the_sum_not_progressio
     assert response.alerts(f) == []
 
 
-def test_a_non_target_back_after_an_overall_cr_is_progression_but_a_node_is_not():
+def test_a_non_target_back_after_an_overall_cr_is_progression():
     gone = les("B1", role="non-target", state="absent")
     f = file_of(scan(0, les("T1", 20), les("B1", role="non-target")),
                 scan(56, les("T1", state="absent"), gone),
@@ -221,11 +221,52 @@ def test_a_non_target_back_after_an_overall_cr_is_progression_but_a_node_is_not(
     tps = response.timepoints(f)
     assert [p["response"] for p in tps] == ["CR", "PD"]
     assert "present again after an overall complete response" in tps[1]["rule"]
-    node = file_of(scan(0, les("T1", 20), les("N1", role="non-target", node=True)),
-                   scan(56, les("T1", state="absent"),
-                        les("N1", role="non-target", node=True, state="absent")),
-                   scan(112, les("T1", state="absent"), les("N1", role="non-target", node=True)))
-    assert [p["response"] for p in response.timepoints(node)] == ["CR", "PR"]
+
+
+def test_a_target_node_after_an_overall_cr_stays_on_the_sum_rule():
+    f = file_of(scan(0, les("T1", 20), les("N1", 16, node=True)),
+                scan(56, les("T1", state="absent"), les("N1", 8, node=True)),
+                scan(112, les("T1", state="absent"), les("N1", 11, node=True)))
+    assert [p["response"] for p in response.timepoints(f)] == ["CR", "PR"]  # 11 vs 36: -69%
+
+
+@pytest.mark.parametrize("third, expected", [
+    (les("N1", 15, role="non-target", node=True), "PD"),     # disease again after a CR
+    (les("N1", 8, role="non-target", node=True), "CR"),      # under 10 mm: a normal node
+    (les("N1", role="non-target", node=True), "PD")])        # present, no size
+def test_a_non_target_node_after_an_overall_cr(third, expected):
+    """N1 (non-target node) 18, 6, then the third value, with T1 gone from day 56."""
+    f = file_of(scan(0, les("T1", 20), les("N1", 18, role="non-target", node=True)),
+                scan(56, les("T1", state="absent"), les("N1", 6, role="non-target", node=True)),
+                scan(112, les("T1", state="absent"), third))
+    tps = response.timepoints(f)
+    assert [p["response"] for p in tps] == ["CR", expected]
+    if expected == "PD":
+        assert "Table 3, note a), for review" in tps[1]["rule"]
+
+
+def test_a_lesion_absent_at_a_course_baseline_is_new_when_it_returns():
+    """X1 is new at line 1's growth scan (PD); line 2's baseline records it as new but absent;
+    back at 8 mm during line 2, it is a new lesion of line 2: PD."""
+    f = file_of(scan(0, les("T1", 40)), scan("2026-03-01", les("T1", 42), les("X1", 5, role="new")),
+                scan("2026-03-08", les("T1", 41), les("X1", role="new", state="absent")),
+                scan("2026-05-01", les("T1", 40), les("X1", 8, role="new")),
+                extra=(line("One", DAYS[0]), line("Two", "2026-03-10")))
+    tps = response.timepoints(f)
+    assert [(p["course"], p["response"]) for p in tps] == [(1, "PD"), (1, "SD"), (2, "PD")]
+    assert tps[2]["baseline_date"] == "2026-03-08"
+    assert tps[2]["rule"] == "new lesion(s) recorded: X1 (absent at the course's baseline)"
+    found = "\n".join(response.checks(f))
+    assert "X1 is recorded absent at the baseline of 2026-03-08: it is not baseline disease" in (
+        found)
+    stays = file_of(scan(0, les("T1", 40), les("B1", role="non-target", state="absent")),
+                    scan(56, les("T1", 38), les("B1", role="non-target", state="absent")))
+    assert [p["response"] for p in response.timepoints(stays)] == ["SD"]
+    assert any("B1 is recorded absent at the baseline of 2026-01-01: it is not baseline disease"
+               in c for c in response.checks(stays))
+    back = file_of(scan(0, les("T1", 40), les("B1", role="non-target", state="absent")),
+                   scan(56, les("T1", 38), les("B1", role="non-target")))
+    assert response.timepoints(back)[0]["response"] == "PD"
 
 
 def test_a_new_lesion_at_a_course_baseline_is_followed_as_baseline_disease():
@@ -272,6 +313,7 @@ def test_a_percent_next_to_a_threshold_shows_two_decimals():
     [q] = response.timepoints(sums(60, 71.99))
     assert q["response"] == "SD" and q["pct_nadir"] == 19.98
     assert response.timepoints(sums(100, 70))[0]["pct_baseline"] == -30.0
+    assert response.timepoints(sums(100, 70.004))[0]["pct_baseline"] == -29.996  # unrounded
 
 
 def test_texts_say_how_they_were_made():
@@ -508,8 +550,9 @@ def test_findings_name_their_measurements_and_say_how_they_were_made():
     assert all(x.evidence == OBSERVED and response.BASIS in x.text for x in found)
     assert found[2].entry_ids == ("e0004", "e0001", "e0003")  # the scan, the baseline, the nadir
     assert found[2].detail["value"] == "PD" and "Eisenhauer" in found[2].detail["source"]
-    assert response.summary(f)["headline"] == "4 scans with lesions, latest time point: " \
-                                              "progressive disease"
+    assert response.summary(f)["headline"] == (
+        "4 scans with lesions, latest time point: progressive disease (computed from recorded "
+        "measurements, not a radiologist's read)")
 
 
 def test_an_old_version_and_a_withdrawn_scan():

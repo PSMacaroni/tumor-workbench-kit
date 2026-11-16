@@ -35,6 +35,13 @@ No state reads as `measured` for a target and `present` otherwise. Any other wor
 role does not take, or a state that is not text, makes that lesion not evaluable, and `checks`
 lists it.
 
+Baseline disease of a course is what its baseline scan records in a state other than `absent`.
+A lesion the baseline lists as `absent`, in any role, is not baseline disease: if a later scan
+of that course records it present, too small, progressing, or measured above 0 (a node at 10 mm
+or more), it is a new lesion of that course (PD), and the rule names it ("absent at the course's
+baseline"). `checks` lists every lesion recorded absent at a baseline. This holds for course 1
+too.
+
 Within a course, a lesion present at the course's baseline in any role is never a new lesion of
 that course. One the baseline records as `new` is baseline disease and is followed as a
 non-target (it blocks a complete response while present, and listing it again is not
@@ -97,9 +104,10 @@ progressed would be read as progression again against the first line's nadir.
 | Not applied to lymphoma | 2 (p. 230) | guideline |
 
 The comparisons are exact (sizes are read as decimals), so 70.0 mm against a 100 mm baseline is a
-30% fall and a partial response, and 70.1 mm is not. Percentages are shown to one decimal, and
-to two when one decimal would show -30.0% or +20.0% for a figure that does not reach it (70.04 mm
-shows -29.96%).
+30% fall and a partial response, and 70.1 mm is not. Percentages are shown to one decimal; to
+two when one decimal would show -30.0% or +20.0% for a figure that does not reach it (70.04 mm
+shows -29.96%); and unrounded when two decimals would still show the threshold (70.004 mm shows
+-29.996%).
 
 `checks` groups target lesions by organ using the site text as recorded: "liver segment 4" and
 "liver segment 7" count as two organs, and lymph nodes at different stations are not grouped,
@@ -122,9 +130,11 @@ say).
 - **Disease seen after an overall CR** is progression at that point (Table 3, note a): a
   non-nodal target measured above 0, or a non-nodal non-target present again. Only an overall CR
   counts: after a CR of the targets alone (a non-target still present, so PR overall), a target
-  seen again goes into the sum and is progression only by the sum rule. Nodes, target or not,
-  are left to the sum rule and to their size, so a normal node's measurement does not overstate
-  progression (4.4.4).
+  seen again goes into the sum and is progression only by the sum rule. Target nodes stay on the
+  sum rule, so a normal node's measurement does not overstate progression (4.4.4). A non-target
+  node has no sum: after an overall CR, one measured at 10 mm or more, or recorded present with
+  no size, is disease again and the time point is PD (a CR needs every node under 10 mm, 4.3.3;
+  note a); one under 10 mm stays normal. Every note-a call says "for review".
 - **Time points after a course's first progression** do not count towards its best response,
   nor towards its waterfall bar.
 - **No scan on or before the first treatment:** course 1's baseline is then a scan after
