@@ -40,8 +40,6 @@ CANCERS = tuple(sorted(p.stem for p in DATA.glob("*.json")))
 ARCHETYPES = ("responds then progresses", "stable for long", "progresses early",
               "responds and stays")
 COURSE = "synthetic_course"  # the profile key that names the archetype played
-LESION_STATES = ("measured", "too small", "absent", "not evaluable", "present",
-                 "unequivocal progression")  # the words every part of the kit uses
 AUTHOR = SOURCE = "synthetic cohort"
 SCAN = "CT chest, abdomen and pelvis"
 # ponytail: ranges for drawing made-up values only, not reference intervals (lab_entry adds those)
@@ -238,7 +236,7 @@ def patient(cancer: str, index: int, seed: int = 0) -> PatientFile:
     last_scan = scans[-1]["day"]
     end_day = last_scan + (rng.randint(30, 120) if outcome == "death" else rng.randint(14, 60))
     # kept whole and never dropped: the baseline before each line, and the scan before a growth
-    # (the smallest sum the growth is measured against)
+    # (the latest sum before the growth)
     kept = {max(s["day"] for s in scans if s["day"] <= t[0]) for t in treatments}
     kept |= {a["day"] for a, b in pairwise(scans) if b["pd"]}
     quiet = [s for s in scans[1:-1] if not s["pd"] and s["day"] not in kept]

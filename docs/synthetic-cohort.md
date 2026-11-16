@@ -86,8 +86,8 @@ What agrees with what:
   progression, a margin that survives rounding each lesion to whole millimetres; a stable stretch
   stays clear of the RECIST 1.1 cut-offs (a 30% fall, a 20% and 5 mm rise), so the response
   engine reads it one way. A test checks the recorded sums against the 20% and 5 mm rise over
-  five seeds. The scan just before a growth is never dropped or left unmeasured, since the
-  growth is measured against it. The report text, at most two sentences, states the same read,
+  five seeds. The scan just before a growth, the latest sum before the growth, is never dropped
+  or left unmeasured. The report text, at most two sentences, states the same read,
   and `details.read` is what `imaging_report.imaging_read` makes of it.
 - The cancer's marker follows the target sum, and a month before a scan that shows growth it is
   already higher than the value before.
@@ -98,9 +98,15 @@ What agrees with what:
 - A lesion keeps its id from scan to scan (`L1`, `L2`, ...); a new lesion gets the next id, role
   `new`, and stays in the later scans. At most four targets and two per organ, the lymph nodes
   together counting as one organ, as in RECIST 1.1; nodes are measured by their short axis.
-- A lesion's `state` is one of the kit's words (`synthetic_cohort.LESION_STATES`): "measured" for a
-  target, "not evaluable" for a target with no measurement at a scan, "present" for a non-target
-  or a new lesion.
+- A lesion's `state` is one of the kit's words (`model.LESION_STATES`), and one the response
+  engine takes for its role (`response.ROLE_STATES`): "measured" for a target, "not evaluable"
+  for a target with no measurement at a scan, "present" for a non-target or a new lesion.
+- On a second line, the scans where the generator holds the disease steady read stable disease
+  through `response.timepoints` (a test checks this over five seeds). The second course's baseline
+  is line 1's last scan (after a progression, the scan that showed growth), with line 1's roles,
+  because that scan is also line 1's last time point. Its targets are not chosen again,
+  so a node that shrank under 15 mm or a lesion under 10 mm can stay a target, and
+  `response.checks` says so.
 - Every lab entry is built by `labs_reference.lab_entry`, so it has its unit and an interval: the
   reference table's when it has the analyte, otherwise the made-up lab report's own interval from
   the word list (for PSA and CA-125 today).

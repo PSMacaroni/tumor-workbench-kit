@@ -11,6 +11,7 @@ from tumorkit.intake.labs_reference import canonical
 from tumorkit.model import (
     EVENT_TYPES,
     LESION_ROLES,
+    LESION_STATES,
     RELATIVE_ANCHOR,
     STOP_REASONS,
     PatientFile,
@@ -140,11 +141,14 @@ def test_lesion_ids_are_stable_across_scans(sixty):
 
 
 def test_lesion_states_and_the_limits_on_targets(seeds):
+    from tumorkit.workbench import response  # the engine's words, so the two cannot drift apart
+
     for f in seeds:
         scans = _of(f, "imaging")
         for s in scans:
             for x in s.details["lesions"]:
-                assert x["state"] in sc.LESION_STATES
+                assert x["state"] in LESION_STATES
+                assert x["state"] in response.ROLE_STATES[x["role"]], (f.id, s.id, x)
                 if x["role"] == "target":
                     assert (x["mm"] is None) == (x["state"] == "not evaluable")
         targets = [x for x in scans[0].details["lesions"] if x["role"] == "target"]
@@ -162,6 +166,30 @@ def test_every_line_has_a_whole_scan_at_most_21_days_before_it_starts(seeds):
                 for s in scans), (f.id, t.name)
     assert any(t.details.get("stopped_for") == "toxicity" for f in seeds
                for t in _of(f, "treatment"))  # the switch the rule guards is in the sample
+
+
+def test_second_line_scans_held_steady_read_stable_through_the_response_engine(seeds):
+    """Within a course a lesion at its baseline is never new (response, 0a69fdd), so a scan the
+    generator holds steady on line 2 is not progressive disease. A scan with a target left
+    unmeasured on purpose may be not evaluable; every other one is stable disease or better."""
+    from tumorkit.workbench import response
+
+    better = (response.CR, response.PR, response.SD, response.NON_CR_NON_PD)
+    seen = 0
+    for f in seeds:
+        lines = _of(f, "treatment")
+        if len(lines) < 2:
+            continue
+        points = {t["date"]: t for t in response.timepoints(f)}
+        for s in _of(f, "imaging"):
+            if s.date <= lines[1].date or s.details["read"]["status"] == "progression":
+                continue
+            got = points[s.date]["response"]
+            assert got != response.PD, (f.id, s.id, points[s.date]["rule"])
+            if all(x["mm"] is not None for x in s.details["lesions"] if x["role"] == "target"):
+                assert got in better, (f.id, s.id, got, points[s.date]["rule"])
+            seen += 1
+    assert seen > 100
 
 
 def test_target_sums_stay_clear_of_the_recist_cut_offs(seeds):
