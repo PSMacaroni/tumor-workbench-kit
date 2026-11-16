@@ -10,7 +10,8 @@ a client for a real service (a later wave) must cap each reply at ``MAX_OUTPUT_T
 worst case reserved before each call assumes it.
 
 Messages are vendor-neutral: ``{"role": "system" | "user" | "assistant" | "tool", "content"}``,
-an assistant turn with ``tool_calls`` (``[{"name", "args"}]``) and a tool turn with ``name``.
+an assistant turn with ``tool_calls`` (``[{"name", "args"}]``) and one tool turn with ``name``
+per call run, in order. A notice from the loop (tool calls not run) is a user turn.
 """
 
 from __future__ import annotations
@@ -100,8 +101,9 @@ def write(file: PatientFile, client: Client, budget: Budget, *, price,
     could pass the cap, after ``max_steps`` calls, when an answer is not in the protocol's
     shape, or when a call cannot be recorded in the ledger (counted at its worst case)."""
     if file.kind not in REMOTE_OK and getattr(client, "remote", True):
-        return Note(stopped=f"this file holds {file.kind} data and the client sends data to a "
-                            "service; only synthetic or public files go to a remote client")
+        return Note(stopped=f"this file holds {str(file.kind)[:40]} data and the client sends "
+                            "data to a service; only synthetic or public files go to a remote "
+                            "client")
     if not (isinstance(price, (list, tuple)) and len(price) == 2 and all(map(_finite, price))):
         return Note(stopped="price: two finite amounts (input, output) per million tokens")
     schemas = tools.schemas()
@@ -152,9 +154,9 @@ def write(file: PatientFile, client: Client, budget: Budget, *, price,
                 if "error" not in result:
                     results.append(result)
             if len(calls) > len(run):
-                messages.append({"role": "tool", "name": "", "content": json.dumps(
-                    {"error": f"{len(calls) - len(run)} tool calls past the first "
-                              f"{MAX_CALLS_PER_STEP} in one answer were not run"})})
+                messages.append({"role": "user", "content": (
+                    f"{len(calls) - len(run)} tool calls past the first {MAX_CALLS_PER_STEP} "
+                    "in one answer were not run.")})
         else:
             text = answer.get("text", "")
             if not text.strip():
@@ -172,6 +174,9 @@ def _finish(text: str, results: list, spend: float, steps: int, stopped: str) ->
             why.append("not in the tool results: " + ", ".join(check["missing"]))
         if check["recommends"]:
             why.append("recommends: " + ", ".join(check["recommends"]))
+        if check["unpaired"]:
+            why.append("states a status with no name to look it up by: "
+                       + ", ".join(check["unpaired"]))
         stated = grounding.labels(check["sentence"])
         cited = {r["evidence"] for r in links["refs"]}
         if stated and not stated <= cited:

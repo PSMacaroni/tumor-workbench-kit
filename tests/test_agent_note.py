@@ -73,6 +73,20 @@ def test_a_sentence_that_labels_itself_against_what_it_cites_is_withheld(tmp_pat
                            "why": "it calls itself model inference; what it cites is observed"}]
 
 
+def test_a_status_with_no_name_is_withheld_with_why(tmp_path):
+    client = note.ScriptedClient([CALL, answer("The tumor is triple-negative.")])
+    n = note.write(FILES["SYN-CRC-001"], client, budget(tmp_path), price=PRICE)
+    assert n.text == "" and n.withheld == [{
+        "sentence": "The tumor is triple-negative.",
+        "why": "states a status with no name to look it up by: triple-negative"}]
+
+
+def test_a_long_kind_is_cut_in_the_refusal(tmp_path):
+    n = note.write(replace(FILES["SYN-CRC-001"], kind="x" * 500), object(), budget(tmp_path),
+                   price=PRICE)
+    assert "x" * 40 in n.stopped and "x" * 41 not in n.stopped
+
+
 def test_tool_calls_past_the_maximum_are_not_run_and_the_model_is_told(tmp_path):
     class Recorder(note.ScriptedClient):
         def complete(self, messages, tools):
@@ -84,8 +98,10 @@ def test_tool_calls_past_the_maximum_are_not_run_and_the_model_is_told(tmp_path)
     client = Recorder([many, answer("CT stable.")])
     note.write(FILES["SYN-CRC-001"], client, budget(tmp_path), price=PRICE)
     tool_turns = [m for m in client.seen if m["role"] == "tool"]
-    assert len(tool_turns) == note.MAX_CALLS_PER_STEP + 1
-    assert "2 tool calls past the first 8 in one answer were not run" in tool_turns[-1]["content"]
+    assert len(tool_turns) == note.MAX_CALLS_PER_STEP  # one per call that was run
+    assert all(m["name"] == "profile" for m in tool_turns)
+    assert client.seen[-1] == {"role": "user", "content": "2 tool calls past the first 8 in "
+                                                          "one answer were not run."}
 
 
 def test_a_ledger_that_fails_on_settle_stops_with_a_note(tmp_path):

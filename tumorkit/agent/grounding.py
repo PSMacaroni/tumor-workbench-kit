@@ -3,17 +3,22 @@ returned. Deterministic; no model.
 
 A sentence is supported when each of these that it holds is found in the tool results:
 
-* a number with a unit, at the precision the note shows (0.04 matches 0.0439) and with that
-  unit (38 U/mL needs a 38 written with U/mL, or a value 38 with unit U/mL); ``%`` is
-  ``percent``; signs are ignored;
-* a bare number, in a result item (an entry, a finding, an alert...) that also holds another
-  of the sentence's anchors, so "grade 3" does not pass because some 3 exists somewhere;
+* a number with a unit, with that unit (38 U/mL needs a 38 written with U/mL, or a value 38
+  with unit U/mL); ``%`` is ``percent``; signs are ignored;
+* a bare number, as a number with no unit, in a result item (an entry, a finding, an alert...)
+  that also holds another of the sentence's anchors, so "grade 3" does not pass on a 3 somewhere
+  else, on 2.6 cm or on a version number;
+* a whole number must be the same number (38 and 38.0, 1,200 and 1200); a number written with
+  decimals may be rounded, to the precision the note shows (0.04 matches 0.0439);
 * an ISO date, exactly;
 * a name: a token with letters and digits (ESR1, p.Y537S, pT2, e0025) or in capitals (KRAS, CT);
   a hyphenated token passes when each such part does;
 * a name with a status word after it or hyphenated to it (HER2-negative, ER positive, KRAS
-  wild-type): the name and that word together in one string of the results, or a field and its
-  value ({"HER2": "negative"});
+  wild-type), or a list of names (ER and HER2 negative, ER/PR positive, positive for ER and PR):
+  every name with that word, together in one string of an observed item of the results, or as
+  a field and its value ({"HER2": "negative"}). Reference material (a hypothesis) cannot ground
+  a status. A sentence that states a status with no name to look it up by ("triple-negative")
+  is not supported (``unpaired``);
 * a quoted value, word for word (any case), and a link, as the results give them.
 
 What "supported" does not mean: it does not check what a sentence says about these (a rise
@@ -38,8 +43,15 @@ NUMBER = re.compile(r"(?<![\w.,])[-+−]?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)"
 DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
 TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-]*[A-Za-z0-9]|[A-Za-z0-9]")
 _STATUS_WORDS = r"positive|negative|mutant|wild-type|amplified|high|low|present|absent"
-STATUS = re.compile(r"(?<![\w.])([A-Za-z0-9][A-Za-z0-9.]*)(?:-|:? |\s+(?:is|was)\s+)"
-                    r"(" + _STATUS_WORDS + r")\b", re.I)
+_NAME = r"[A-Za-z0-9][A-Za-z0-9.]{0,40}"
+_JOIN = r"(?:,? (?:and|or) |, |/)"
+_LIST = _NAME + r"(?:" + _JOIN + _NAME + r"){0,6}"  # bounded: no long backtracking
+STATUS_BEFORE = re.compile(r"(?<![\w.])(" + _LIST + r")(?:-| |: | (?:is|are|was|were) )("
+                           + _STATUS_WORDS + r")\b", re.I)
+STATUS_AFTER = re.compile(r"\b(" + _STATUS_WORDS + r") for (" + _LIST + r")", re.I)
+STATED = re.compile(r"\btriple[- ]negative\b|\b(?:" + _STATUS_WORDS + r")\b", re.I)
+_JOINER = re.compile(_JOIN)
+NOT_FACTS = ("version", "consequence", "n")  # bookkeeping numbers, not facts about the patient
 _STATUS_VALUE = re.compile(r"\s*(" + _STATUS_WORDS + r")\b", re.I)
 QUOTED = re.compile(r'"([^"\n]{1,300})"|“([^”\n]{1,300})”')
 URL = re.compile(r"https?://[^\s)\]>\"'`]+")
@@ -48,9 +60,10 @@ RECOMMENDS = re.compile(
     r"\b(?:recommend\w*|advis\w*|(?:is|are)\s+(?:indicated|warranted)|"
     r"should\s+(?:start|begin|receive|get|switch|continue|stop|undergo|consider|have|add)|"
     r"should\s+be\s+(?:started|given|treated|offered|switched|considered|stopped)|"
+    r"(?:should|could|may|might|can)\s+be\s+(?:considered|started|given|offered|tried)|"
     r"(?:consider|suggest)\s+(?:starting|switching|adding|stopping|treatment|therapy)|"
     r"treatment\s+of\s+choice|candidate\s+for|eligible\s+for|"
-    r"(?:would|may|could)\s+benefit|options?\s+(?:is|are|include\w*))\b", re.I)
+    r"(?:would|may|could|might)\s+benefit|options?\s+(?:is|are|include\w*))\b", re.I)
 LABELS = re.compile(r"\b(observed|model\s+inference|inference|inferred|hypothes[ie]s)\b", re.I)
 HYPHENS = str.maketrans("‐‑–", "---")
 QUOTE = 40  # characters of the note quoted in what was not found
@@ -93,10 +106,19 @@ def names(text: str) -> list[str]:
     return [t for t in TOKEN.findall(DATE.sub(" ", text)) if named(t)]
 
 
-def statuses_in(text: str) -> list[tuple[str, str, str]]:
-    """(name, status, as written) for each name with a status word after it."""
-    return [(m.group(1), m.group(2).lower(), m.group(0)) for m in STATUS.finditer(text)
-            if named(m.group(1))]
+def statuses_in(text: str) -> list[tuple[list[tuple[str, str]], str]]:
+    """([(name, status)], as written) for each status stated of a name or a list of names,
+    names that are not names (``named``) left out."""
+    text = " ".join(text.split())
+    found = [(m.group(1), m.group(2), m.group(0)) for m in STATUS_BEFORE.finditer(text)]
+    found += [(m.group(2), m.group(1), m.group(0)) for m in STATUS_AFTER.finditer(text)]
+    out = []
+    for names_, status, written in found:
+        listed = (n.rstrip(".") for n in _JOINER.split(names_))  # "PR." ends a sentence
+        got = [(n, status.lower()) for n in listed if named(n)]
+        if got:
+            out.append((got, written))
+    return out
 
 
 def tokens(text: str) -> set[str]:
@@ -139,10 +161,12 @@ def pairs(x) -> list[tuple[float, str | None]]:
     out = []
     if isinstance(x, dict):
         v, u = x.get("value"), x.get("unit")
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and isinstance(u, str):
+        paired = isinstance(v, (int, float)) and not isinstance(v, bool) and isinstance(u, str)
+        if paired:
             out.append((abs(float(v)), unit(u.strip()) or None))
         for k, val in x.items():
-            out += pairs(k) + pairs(val)
+            if k not in NOT_FACTS and not (paired and k == "value"):
+                out += pairs(k) + pairs(val)
     elif isinstance(x, (list, tuple)):
         for val in x:
             out += pairs(val)
@@ -158,7 +182,7 @@ def statuses(x) -> set[tuple[str, str]]:
     ({"HER2": "negative"}), or as a name and value ({"name": "HER2", "value": "negative"})."""
     out: set = set()
     if isinstance(x, str):
-        out |= {(n, s) for n, s, _ in statuses_in(x.translate(HYPHENS))}
+        out |= {p for got, _ in statuses_in(x.translate(HYPHENS)) for p in got}
     elif isinstance(x, dict):
         fields = [(k, v) for k, v in x.items() if isinstance(k, str)]
         if isinstance(x.get("name"), str):
@@ -176,8 +200,9 @@ def statuses(x) -> set[tuple[str, str]]:
 
 
 def tolerance(decimals: int) -> float:
-    """How far a number shown with ``decimals`` decimals may be from the one it rounds."""
-    return 0.5 * 10 ** -decimals + 1e-9
+    """How far a stored number may be from one the note shows with ``decimals`` decimals: a
+    whole number must be the same number; one with decimals may be rounded to them."""
+    return 0.5 * 10 ** -decimals + 1e-9 if decimals else 1e-9
 
 
 def name_found(token: str, known: set[str]) -> bool:
@@ -202,7 +227,7 @@ class Item:
 
     def __init__(self, tool: str, item: dict):
         texts = strings(item)
-        self.tool, self.ref, self.evidence = tool, item["ref"], item["evidence"]
+        self.item, self.tool, self.ref, self.evidence = item, tool, item["ref"], item["evidence"]
         self.entries = [i for i in item.get("entry_ids", []) if isinstance(i, str)]
         self.dates = {d for s in texts for d in DATE.findall(s)}
         self.tokens = {t for s in texts for t in tokens(s)}
@@ -210,7 +235,8 @@ class Item:
         self.pairs = pairs(item)
 
     def holds(self, value: float, decimals: int, u: str | None) -> bool:
-        return any((u is None or u == pu) and abs(abs(value) - pv) <= tolerance(decimals)
+        """The number with the same unit; a bare number only as a number with no unit."""
+        return any(u == pu and abs(abs(value) - pv) <= tolerance(decimals)
                    for pv, pu in self.pairs)
 
     def score(self, a: dict) -> tuple[int, int]:
@@ -250,8 +276,9 @@ class Evidence:
         self.dates = {d for s in texts for d in DATE.findall(s)}
         self.tokens = {t for s in texts for t in tokens(s)}
         self.blob = "\n".join(" ".join(s.split()).lower() for s in texts)
-        self.statuses = statuses(results)
         self.items = items(results)
+        self.statuses = {p for it in self.items if it.evidence == OBSERVED
+                         for p in statuses(it.item)}
         by_unit: dict = {}
         for v, u in pairs(results):
             if u is not None:
@@ -274,7 +301,7 @@ def _missing(sentence: str, ev: Evidence, a: dict) -> list[str]:
     out += [w for v, d, u, w in numbers(sentence) if u is not None and not ev.has_number(v, d, u)]
     out += [w for v, d, _, w in a["bare"] if not ev.has_bare(v, d, a)]
     out += [t for t in a["names"] if not name_found(t, ev.tokens)]
-    out += [w for n, s, w in statuses_in(sentence) if (n, s) not in ev.statuses]
+    out += [w for got, w in statuses_in(sentence) if not all(p in ev.statuses for p in got)]
     out += [f'"{q}"' for q in a["quotes"] if q not in ev.blob]
     out += [u for u in links(sentence) if u.lower().rstrip("/") not in ev.blob]
     return list(dict.fromkeys(x[:QUOTE] for x in out))
@@ -282,18 +309,22 @@ def _missing(sentence: str, ev: Evidence, a: dict) -> list[str]:
 
 def check(note_text: str, tool_results) -> list[dict]:
     """Per sentence: ``checked`` (it holds something to look up), ``supported``, what the tool
-    results do not hold (``missing``) and any recommending language (``recommends``)."""
+    results do not hold (``missing``), any recommending language (``recommends``) and any
+    status stated with no name to look it up by (``unpaired``)."""
     ev, memo, out = Evidence(tool_results), {}, []
     for s in sentences(note_text):
         if s not in memo:
             text = s.translate(HYPHENS)
             a = anchors(text)
             missing = _missing(text, ev, a)
+            plain = QUOTED.sub(" ", text)  # a status inside a quote is checked as the quote
+            unpaired = ([] if statuses_in(plain) else
+                        list(dict.fromkeys(m.group(0)[:QUOTE] for m in STATED.finditer(plain))))
             recommends = list(dict.fromkeys(m.group(0).strip()[:QUOTE]
                                             for m in RECOMMENDS.finditer(text)))
             checked = any(a[k] for k in ("dates", "names", "numbers", "bare", "quotes", "links"))
             memo[s] = {"sentence": s, "checked": checked,
-                       "supported": not missing and not recommends,
-                       "missing": missing, "recommends": recommends}
+                       "supported": not missing and not recommends and not unpaired,
+                       "missing": missing, "recommends": recommends, "unpaired": unpaired}
         out.append(dict(memo[s]))
     return out

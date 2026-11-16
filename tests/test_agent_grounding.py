@@ -96,6 +96,9 @@ def test_a_right_number_with_the_wrong_unit_fails():
     "The options are fulvestrant or exemestane.",
     "Options include fulvestrant.",
     "Fulvestrant is advisable.",
+    "Fulvestrant may be considered.",
+    "Fulvestrant could be considered.",
+    "She might benefit from fulvestrant.",
 ])
 def test_recommending_language_is_flagged_whatever_the_evidence(sentence):
     out = one(sentence)
@@ -120,3 +123,64 @@ def test_pathological_text_is_fast():
     grounding.check("1" * 100_000 + " " * 50_000 + '"' + "a" * 50_000, RESULTS)
     grounding.check("-" * 200_000, RESULTS)
     assert time.perf_counter() - start < 2
+
+
+def day(text):
+    """Results with one observed item of 2024-04-15 that says ``text``."""
+    return [{"tool": "t", "items": [{"ref": "x", "evidence": "observed", "date": "2024-04-15",
+                                     "text": text}]}]
+
+
+@pytest.mark.parametrize("stored, sentence, ok", [
+    ("closest margin 4 mm", "The report of 2024-04-15 states grade 4.", False),
+    ("tumor size 2.6 cm", "The report of 2024-04-15 states grade 3.", False),
+    ("Grade: 3", "The report of 2024-04-15 states grade 3.", True),
+    ("Grade: 3.0", "The report of 2024-04-15 states grade 3.", True),
+    ("count 1200", "The report of 2024-04-15 counts 1,200.", True),
+    ("fraction 0.0439", "The report of 2024-04-15 gives a fraction of 0.04.", True),
+    ("fraction 0.0439", "The report of 2024-04-15 gives a fraction of 0.05.", False),
+])
+def test_a_bare_number_matches_only_the_same_number_with_no_unit(stored, sentence, ok):
+    [out] = grounding.check(sentence, day(stored))
+    assert out["supported"] is ok, out
+
+
+def test_a_bare_number_does_not_match_a_version_number():
+    crc = next(f for f in synthetic.build() if f.id == "SYN-CRC-001")
+    result = tools.call(crc, "entry", {"id": "e0004"})  # CEA of 2025-06-13, added in version 2
+    assert result["entry"]["version"] == 2
+    [out] = grounding.check("The CEA of 2025-06-13 is listed as 2.", [result])
+    assert not out["supported"] and out["missing"] == ["2"]
+
+
+@pytest.mark.parametrize("sentence, ok", [
+    ("The profile records ER and HER2 negative.", False),   # ER is positive
+    ("The profile records ER, PR and HER2 negative.", False),
+    ("The profile records ER/PR positive.", True),
+    ("The profile records ER/HER2 positive.", False),
+    ("The tumor is positive for ER and PR.", True),
+    ("The tumor is negative for ER and HER2.", False),
+    ("The profile records ER and PR positive and HER2 negative.", True),
+])
+def test_every_name_of_a_coordinated_status_is_looked_up(sentence, ok):
+    assert one(sentence)["supported"] is ok, one(sentence)
+
+
+def test_reference_material_cannot_ground_a_status():
+    results = RESULTS + [{"tool": "t", "items": [
+        {"ref": "lit:1", "evidence": "hypothesis", "statement": "HER2 positive in a cohort"}]}]
+    [out] = grounding.check("The tumor is HER2-positive.", results)
+    assert not out["supported"]
+
+
+@pytest.mark.parametrize("sentence", ["The tumor is triple-negative.",
+                                      "The tumor is triple negative.",
+                                      "The tumor is hormone receptor positive."])
+def test_a_status_with_no_name_to_look_up_is_not_supported(sentence):
+    out = one(sentence)
+    assert not out["supported"] and out["unpaired"]
+
+
+def test_a_status_inside_a_checked_quote_is_the_quote():
+    out = one('The surgical report states "Margins: negative, closest margin 4 mm."')
+    assert out["supported"] and out["unpaired"] == []
