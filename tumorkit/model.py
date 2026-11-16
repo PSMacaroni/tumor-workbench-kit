@@ -79,6 +79,9 @@ MAX_READS = 10**9  # a read count above this is a typing error, and floats it sa
 LIST_CAPS = {"copy_number": 50_000, "segments": 50_000, "tracked": 5_000, "set_aside": 5_000}
 SET_ASIDE = ("negated", "hedged")  # why a document's match was set aside, not kept as a fact
 LESION_ROLES = ("target", "non-target", "new")
+# the words for a lesion's state; a reader treats any other word as "not evaluable" and says so
+LESION_STATES = ("measured", "too small", "absent", "not evaluable", "present",
+                 "unequivocal progression")
 EVENT_TYPES = ("diagnosis", "progression", "recurrence", "death", "last contact")
 STOP_REASONS = ("progression", "toxicity", "completed", "other")
 FILE_KINDS = ("synthetic", "public", "local")

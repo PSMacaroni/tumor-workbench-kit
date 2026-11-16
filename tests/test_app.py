@@ -55,8 +55,9 @@ def test_the_list_shows_both_synthetic_patients(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "view", ["file", "labs", "sequencing", "documents", "imaging", "note", "timeline", "import",
-             "cohort", "review"])
+    "view", ["file", "labs", "sequencing", "documents", "imaging", "response", "treatment",
+             "evidence", "crosstest", "note", "timeline", "import", "cohort", "review",
+             "outcomes"])
 @pytest.mark.parametrize("patient", ["SYN-BREAST-001", "SYN-CRC-001"])
 def test_every_view_of_both_patients_draws(tmp_path, monkeypatch, view, patient):
     at = run(tmp_path, monkeypatch, patient=patient, view=view)
@@ -64,11 +65,12 @@ def test_every_view_of_both_patients_draws(tmp_path, monkeypatch, view, patient)
     assert SYNTHETIC_CHIP in shown(at)
 
 
-@pytest.mark.parametrize("view", ["cohort", "review"])
+@pytest.mark.parametrize("view", ["cohort", "review", "outcomes", "import"])
 def test_the_pages_across_every_file_draw_with_no_patient_open(tmp_path, monkeypatch, view):
     at = run(tmp_path, monkeypatch, view=view)
     assert not at.exception and not at.error
-    assert [b.label for b in at.sidebar.button][:3] == ["All patients", "Cohort", "Review marks"]
+    assert [b.label for b in at.sidebar.button][:4] == [
+        "All patients", "Cohort", "Review marks", "Outcomes"]
     if view == "cohort":
         assert "SYN-BREAST-001" in shown(at) and "SYN-CRC-001" in shown(at)
 

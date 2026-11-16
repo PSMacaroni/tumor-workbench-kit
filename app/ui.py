@@ -84,9 +84,10 @@ def button(label: str, key: str, current: bool = False, where=st, **query) -> No
                  kwargs=query)
 
 
-ACROSS = ("cohort", "review")  # pages over every file; with a file open they show its part
+ACROSS = ("cohort", "review", "outcomes")  # pages over every file; with a file open, its part
 LABELS = {"file": "File", "timeline": "Timeline", "import": "Import", "note": "Case note",
-          "cohort": "Similar patients", "review": "Review", "methods": "Methods and sources"}
+          "cohort": "Similar patients", "review": "Review", "outcomes": "Outcomes",
+          "methods": "Methods and sources"}
 
 
 def views() -> tuple:
@@ -109,6 +110,8 @@ def sidebar(file, view: str) -> None:
            view="cohort")
     button("Review marks", "nav-all-review", current=file is None and view == "review",
            where=bar, view="review")
+    button("Outcomes", "nav-all-outcomes", current=file is None and view == "outcomes",
+           where=bar, view="outcomes")
     if file is not None:
         bar.markdown(f"**{code(file.id)}** {synthetic_chip(file)}")
         for v in views():

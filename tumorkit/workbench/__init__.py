@@ -12,7 +12,8 @@ import importlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
-WORKBENCHES = ("labs", "sequencing", "documents", "imaging", "crosstest")
+WORKBENCHES = ("labs", "sequencing", "documents", "imaging", "response", "treatment", "evidence",
+               "crosstest")  # crosstest last: it reads across the others
 
 
 def _no_methods() -> list:

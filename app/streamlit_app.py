@@ -1,8 +1,9 @@
 """The app: a thin shell over tumorkit. The address says what is open:
-``?patient=<id>&view=<file|a workbench|note|timeline|import|cohort|review>``, ``?view=methods``,
-``?view=cohort`` and ``?view=review`` for the pages across every file, nothing for the patient
-list. A workbench's view is the ``page`` its Workbench names ("app.views.labs:render"), so a new
-workbench needs no change here.
+``?patient=<id>&view=<file|a workbench|note|timeline|import|cohort|review|outcomes>``,
+``?view=methods``, ``?view=cohort``, ``?view=review`` and ``?view=outcomes`` for the pages across
+every file, ``?view=import`` to import a whole study, nothing for the patient list. A workbench's
+view is the ``page`` its Workbench names ("app.views.labs:render"), so a new workbench needs no
+change here.
 
     streamlit run app/streamlit_app.py     (patient files in $TUMORKIT_HOME, else ./workspace)
 """
@@ -18,7 +19,16 @@ if str(ROOT) not in sys.path:  # runs from a checkout without installing the pac
 import streamlit as st  # noqa: E402
 
 from app import ui  # noqa: E402
-from app.views import cohort, imports, methods, note, patients, review, timeline  # noqa: E402
+from app.views import (  # noqa: E402
+    cohort,
+    imports,
+    methods,
+    note,
+    outcomes,
+    patients,
+    review,
+    timeline,
+)
 from app.views import file as file_view  # noqa: E402
 from tumorkit import workbench  # noqa: E402
 
@@ -27,7 +37,9 @@ ui.theme()
 store = ui.store()
 view = st.query_params.get("view", "")
 patient = st.query_params.get("patient", "")
-ACROSS = {"cohort": cohort.render, "review": review.render}  # open with or without a patient
+# open with or without a patient; with none, import shows the form for a whole study
+ACROSS = {"cohort": cohort.render, "review": review.render, "outcomes": outcomes.render,
+          "import": imports.render}
 SCREENS = {"file": file_view.render, "timeline": timeline.render, "import": imports.render,
            "note": note.render, **ACROSS}
 

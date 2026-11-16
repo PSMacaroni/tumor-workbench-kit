@@ -108,3 +108,4 @@ def render(file, store) -> None:
         st.caption("Each is left as it is on disk; the other files load.")
     with st.expander("New patient"):
         _new_patient(store)
+    ui.button("Import a study (cBioPortal files)", "import-study", view="import")
