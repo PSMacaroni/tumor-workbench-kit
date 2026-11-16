@@ -23,6 +23,9 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
     treatment    intent, note      (name = drug or regimen, date = start, end_date = stop)
     procedure,   note
     event
+    evidence     source, ref, url, statement, level, about {gene, change, cancer, drug}, fetched,
+                 license      (reference material looked up for the file, not an event in the
+                 patient's course: it has no date and the timeline's lanes leave it out)
 
 The keys a workbench reads (a lab's value, a variant's gene and change, a fact's name, value and
 sentence, an imaging read) are checked when a version is added and when a file is loaded.
@@ -45,7 +48,8 @@ GUIDELINE, LITERATURE, CALIBRATION, PLACEHOLDER = (
     "guideline", "literature", "calibration", "placeholder")
 SOURCE_KINDS = (GUIDELINE, LITERATURE, CALIBRATION, PLACEHOLDER)
 KINDS = ("lab", "sequencing", "pathology", "imaging", "document", "treatment", "procedure",
-         "event", "record")
+         "event", "record", "evidence")
+REFERENCE_KINDS = ("evidence",)  # looked up for the file, not part of the patient's course
 FILE_KINDS = ("synthetic", "public", "local")
 DATES = ("calendar", "relative")
 RELATIVE_ANCHOR = "2000-01-01"  # plainly not real: relative files count days from it
@@ -404,6 +408,15 @@ def _check_details(kind: str, d: dict) -> None:
                  "text or null")
             for key in ("new_sites", "set_aside"):
                 need(isinstance(read.get(key, []), lists), f"read.{key}", "a list")
+    elif kind == "evidence":
+        for key in ("source", "ref", "statement"):
+            need(isinstance(d.get(key), str) and d[key].strip() != "", key, "text is needed")
+        for key in ("url", "level", "fetched", "license"):
+            need(isinstance(d.get(key, ""), str), key, "text, when given")
+        about = d.get("about", {})
+        need(isinstance(about, dict), "about", "an object, when given")
+        for key, value in about.items():
+            need(isinstance(value, str), f"about.{key}", "text is needed")
 
 
 def _now() -> str:

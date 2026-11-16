@@ -223,3 +223,15 @@ def test_add_version_refuses_bad_input():
         add_version(f, withdraw=["e9999"], event="v")
     with pytest.raises(ValueError):
         new_file("P-1", "x", "breast", kind="real")
+
+
+def test_an_evidence_entry_needs_its_source_ref_and_statement():
+    good = {"source": "CIViC", "ref": "EID1", "statement": "Synthetic statement.",
+            "about": {"gene": "BRAF"}}
+    f = add_version(started(), [Entry(kind="evidence", name="Synthetic evidence", details=good)],
+                    "evidence", now=NOW)
+    assert f.entries[0].date is None and PatientFile.from_dict(f.to_dict()) == f
+    for bad in ({**good, "ref": ""}, {**good, "statement": 3}, {**good, "about": {"gene": 1}},
+                {**good, "url": 5}, {**good, "about": "BRAF"}):
+        with pytest.raises(ValueError, match="details"):
+            add_version(started(), [Entry(kind="evidence", name="x", details=bad)], "e", now=NOW)
