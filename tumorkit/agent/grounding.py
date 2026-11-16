@@ -17,8 +17,11 @@ A sentence is supported when each of these that it holds is found in the tool re
   wild-type), or a list of names (ER and HER2 negative, ER/PR positive, positive for ER and PR):
   every name with that word, together in one string of an observed item of the results, or as
   a field and its value ({"HER2": "negative"}). Reference material (a hypothesis) cannot ground
-  a status. A sentence that states a status with no name to look it up by ("triple-negative")
-  is not supported (``unpaired``);
+  a status, and neither can a result that negates it ("HER2 is not positive"). Each status word
+  is decided on its own: one stated with no recognised name ("margins are positive"), a negated
+  one, and "triple-negative" (it names no marker) make the sentence not supported
+  (``unpaired``), even when another status in it pairs with a name. So a note states the value,
+  not "high" or "positive", for anything that is not a gene or a marker name the record uses;
 * a quoted value, word for word (any case), and a link, as the results give them.
 
 What "supported" does not mean: it does not check what a sentence says about these (a rise
@@ -51,7 +54,9 @@ STATUS_BEFORE = re.compile(r"(?<![\w.])(" + _LIST + r")(?:-| |: | (?:is|are|was|
 STATUS_AFTER = re.compile(r"\b(" + _STATUS_WORDS + r") for (" + _LIST + r")", re.I)
 STATED = re.compile(r"\btriple[- ]negative\b|\b(?:" + _STATUS_WORDS + r")\b", re.I)
 _JOINER = re.compile(_JOIN)
-NOT_FACTS = ("version", "consequence", "n")  # bookkeeping numbers, not facts about the patient
+NOT_FACTS = ("version", "consequence", "n", "day")  # bookkeeping, not facts about the patient
+NEGATION = re.compile(r"\b(?:not|no|never|without)\b|\bnon-?$", re.I)
+CLAUSE = re.compile(r"[;.!?\n]")
 _STATUS_VALUE = re.compile(r"\s*(" + _STATUS_WORDS + r")\b", re.I)
 QUOTED = re.compile(r'"([^"\n]{1,300})"|“([^”\n]{1,300})”')
 URL = re.compile(r"https?://[^\s)\]>\"'`]+")
@@ -106,19 +111,41 @@ def names(text: str) -> list[str]:
     return [t for t in TOKEN.findall(DATE.sub(" ", text)) if named(t)]
 
 
-def statuses_in(text: str) -> list[tuple[list[tuple[str, str]], str]]:
-    """([(name, status)], as written) for each status stated of a name or a list of names,
-    names that are not names (``named``) left out."""
+def _negated(text: str, start: int) -> bool:
+    """A negation (not, no, never, without, non-) earlier in the clause that ends at ``start``."""
+    clause = CLAUSE.split(text[:start])[-1]
+    return bool(NEGATION.search(clause))
+
+
+def statuses_in(text: str) -> list[tuple[list[tuple[str, str]], str, tuple[int, int]]]:
+    """([(name, status)], as written, the status word's span) for each status stated of a name
+    or a list of names, in ``text`` with its whitespace made single. Names that are not names
+    (``named``) are left out, and so is a status negated in its clause ("not HER2 positive",
+    "non-HER2-positive"): it is not a clean statement either way."""
     text = " ".join(text.split())
-    found = [(m.group(1), m.group(2), m.group(0)) for m in STATUS_BEFORE.finditer(text)]
-    found += [(m.group(2), m.group(1), m.group(0)) for m in STATUS_AFTER.finditer(text)]
+    found = [(m.group(1), m.group(2), m.group(0), m.span(2), m.start())
+             for m in STATUS_BEFORE.finditer(text)]
+    found += [(m.group(2), m.group(1), m.group(0), m.span(1), m.start())
+              for m in STATUS_AFTER.finditer(text)]
     out = []
-    for names_, status, written in found:
+    for names_, status, written, span, start in found:
         listed = (n.rstrip(".") for n in _JOINER.split(names_))  # "PR." ends a sentence
         got = [(n, status.lower()) for n in listed if named(n)]
-        if got:
-            out.append((got, written))
+        if got and not _negated(text, start):
+            out.append((got, written, span))
     return out
+
+
+def unpaired(text: str) -> list[str]:
+    """Each status word in ``text`` (quotes left out) that no recognised name was stated with:
+    "margins are positive", a negated status, and always "triple-negative", which names no
+    marker."""
+    text = " ".join(QUOTED.sub(" ", text).split())
+    spans = [span for _, _, span in statuses_in(text)]
+    out = [m.group(0) for m in STATED.finditer(text)
+           if m.group(0).lower().startswith("triple")
+           or not any(a <= m.start() and m.end() <= b for a, b in spans)]
+    return list(dict.fromkeys(w[:QUOTE] for w in out))
 
 
 def tokens(text: str) -> set[str]:
@@ -182,7 +209,7 @@ def statuses(x) -> set[tuple[str, str]]:
     ({"HER2": "negative"}), or as a name and value ({"name": "HER2", "value": "negative"})."""
     out: set = set()
     if isinstance(x, str):
-        out |= {p for got, _ in statuses_in(x.translate(HYPHENS)) for p in got}
+        out |= {p for got, _, _ in statuses_in(x.translate(HYPHENS)) for p in got}
     elif isinstance(x, dict):
         fields = [(k, v) for k, v in x.items() if isinstance(k, str)]
         if isinstance(x.get("name"), str):
@@ -301,7 +328,8 @@ def _missing(sentence: str, ev: Evidence, a: dict) -> list[str]:
     out += [w for v, d, u, w in numbers(sentence) if u is not None and not ev.has_number(v, d, u)]
     out += [w for v, d, _, w in a["bare"] if not ev.has_bare(v, d, a)]
     out += [t for t in a["names"] if not name_found(t, ev.tokens)]
-    out += [w for got, w in statuses_in(sentence) if not all(p in ev.statuses for p in got)]
+    out += [w for got, w, _ in statuses_in(QUOTED.sub(" ", sentence))
+            if not all(p in ev.statuses for p in got)]
     out += [f'"{q}"' for q in a["quotes"] if q not in ev.blob]
     out += [u for u in links(sentence) if u.lower().rstrip("/") not in ev.blob]
     return list(dict.fromkeys(x[:QUOTE] for x in out))
@@ -317,14 +345,12 @@ def check(note_text: str, tool_results) -> list[dict]:
             text = s.translate(HYPHENS)
             a = anchors(text)
             missing = _missing(text, ev, a)
-            plain = QUOTED.sub(" ", text)  # a status inside a quote is checked as the quote
-            unpaired = ([] if statuses_in(plain) else
-                        list(dict.fromkeys(m.group(0)[:QUOTE] for m in STATED.finditer(plain))))
+            loose = unpaired(text)  # a status inside a quote is checked as the quote
             recommends = list(dict.fromkeys(m.group(0).strip()[:QUOTE]
                                             for m in RECOMMENDS.finditer(text)))
             checked = any(a[k] for k in ("dates", "names", "numbers", "bare", "quotes", "links"))
             memo[s] = {"sentence": s, "checked": checked,
-                       "supported": not missing and not recommends and not unpaired,
-                       "missing": missing, "recommends": recommends, "unpaired": unpaired}
+                       "supported": not missing and not recommends and not loose,
+                       "missing": missing, "recommends": recommends, "unpaired": loose}
         out.append(dict(memo[s]))
     return out

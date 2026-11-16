@@ -184,3 +184,30 @@ def test_a_status_with_no_name_to_look_up_is_not_supported(sentence):
 def test_a_status_inside_a_checked_quote_is_the_quote():
     out = one('The surgical report states "Margins: negative, closest margin 4 mm."')
     assert out["supported"] and out["unpaired"] == []
+
+@pytest.mark.parametrize("sentence, loose", [
+    ("The tumor is ER positive and triple-negative.", "triple-negative"),
+    ("HER2 is negative, so the tumor is triple-negative.", "triple-negative"),
+    ("HER2 is negative and margins are positive.", "positive"),
+    ("The tumor is not HER2 positive.", "positive"),
+])
+def test_each_status_word_is_decided_on_its_own(sentence, loose):
+    out = one(sentence)
+    assert not out["supported"] and loose in out["unpaired"], out
+
+
+@pytest.mark.parametrize("stored", ["HER2 is not positive", "not HER2 positive",
+                                    "non-HER2-positive", "without HER2 positive staining"])
+def test_a_negated_status_in_the_results_grounds_nothing(stored):
+    results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed", "text": stored}]}]
+    for sentence in ("The tumor is HER2-positive.", "The tumor is HER2-negative."):
+        [out] = grounding.check(sentence, results)
+        assert not out["supported"], (stored, sentence)
+
+
+def test_a_day_number_is_not_a_bare_fact():
+    results = [{"tool": "t", "items": [{"ref": "e0001", "evidence": "observed",
+                                        "name": "Synthetic biopsy", "date": "2000-01-04",
+                                        "day": 3, "result": "Grade: 2"}]}]
+    [out] = grounding.check("The biopsy of 2000-01-04 states grade 3.", results)
+    assert not out["supported"] and out["missing"] == ["3"]

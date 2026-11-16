@@ -29,7 +29,9 @@ from tumorkit.model import PatientFile
 SYSTEM = (
     "You write a short case note about one patient file for a clinician. You cannot see the "
     "file: call the tools to read it. State only what the tools return: dates, values with their "
-    "units, gene and variant names exactly as given. Never recommend a treatment or a test; the "
+    "units, gene and variant names exactly as given. State the value, not 'high', 'low', "
+    "'positive' or 'negative', for anything that is not a gene or a marker name the record "
+    "uses. Never recommend a treatment or a test; the "
     "clinician decides. When you have what you need, reply with the "
     "note as plain sentences and no tool calls.")
 MAX_OUTPUT_TOKENS = 4096    # the worst case reserved before each call assumes no longer reply

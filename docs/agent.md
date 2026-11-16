@@ -78,8 +78,14 @@ refused. Keep the ledger on a local disk, not a network share.
   stated of a name or a list of names (HER2-negative, ER positive, ER and HER2 negative, ER/PR
   positive, positive for ER and PR): every name with that word must be found together in one
   string of an observed item, or as a field and its value. Saved reference material (a
-  hypothesis) cannot ground a status. A sentence that states a status with no name to look it up
-  by ("The tumor is triple-negative.") is withheld (`unpaired`).
+  hypothesis) cannot ground a status, and neither can a result that negates it ("HER2 is not
+  positive", "non-HER2-positive"). Each status word is decided on its own: one stated with no
+  recognised name ("margins are positive"), a negated one, and "triple-negative" (it names no
+  marker) withhold the sentence (`unpaired`), even when another status in it pairs with a name.
+  So a note should state the value, not "high", "low", "positive" or "negative", for anything
+  that is not a gene or a marker name the record uses ("Hemoglobin was 12.4 g/dL", not
+  "Hemoglobin was low"); such a sentence is withheld, which errs on the safe side. `SYSTEM` says
+  the same to the model.
 
 **What "supported" means:** every date, number with its unit, bare number, name, status, quote
 and link in the sentence was found in the tool results, and no recommending phrase was found.
@@ -127,6 +133,6 @@ one tool turn with its `name`, in order, so a vendor API that pairs results with
 each call an id. A notice from the loop (tool calls past the maximum not run) is a user turn,
 never a tool turn. `tools` is `schemas()`. The client translates both to its vendor's format,
 caps each reply at `MAX_OUTPUT_TOKENS` (the reserved worst case assumes it) and reports usage; a
-reply without usage is charged the worst case. `ScriptedClient(answers)` replays saved answers; the app's Case
-note page replays `tumorkit/examples/notes/<file id>.json`, hand-written conversations on the
-two synthetic patients, against a throwaway ledger.
+reply without usage is charged the worst case. `ScriptedClient(answers)` replays saved answers;
+the app's Case note page replays `tumorkit/examples/notes/<file id>.json`, hand-written
+conversations on the two synthetic patients, against a throwaway ledger.
