@@ -75,10 +75,10 @@ def test_a_damaged_line_is_skipped_and_counted(tmp_path):
     ledger = Ledger(tmp_path)
     ledger.add(mark(verdict="agree"))
     path = tmp_path / "reviews" / "P-0001.jsonl"
+    first = json.loads(path.read_text("utf-8").splitlines()[0])  # read before the damage goes in
     with path.open("ab") as f:
         f.write(b'{"not": "a mark"}\n[1, 2]\n\xff\xfe\n' + b"[" * 100_000 + b"\n")
-        f.write(json.dumps({**json.loads(path.read_text("utf-8").splitlines()[0]),
-                            "file_id": "P-0002"}).encode() + b"\n")
+        f.write(json.dumps({**first, "file_id": "P-0002"}).encode() + b"\n")
         f.write(b'{"file_id": "P-0001", "key": "cut sh')  # a crash in the middle of a write
     ledger.add(mark(verdict="unsure"))
     assert [m.verdict for m in ledger.marks("P-0001")] == ["agree", "unsure"]
