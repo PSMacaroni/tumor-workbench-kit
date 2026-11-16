@@ -19,10 +19,14 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
     document,    doc_type, text, facts [{name, value, sentence}], pages, attachment,
     pathology    queued_reason
     imaging      modality, body_part, description, text, read {status, new_sites, set_aside},
-                 header, attachment
-    treatment    intent, note      (name = drug or regimen, date = start, end_date = stop)
-    procedure,   note
-    event
+                 header, attachment, lesions [{id, site, role, node, mm, state}]
+                 (a lesion keeps its id from scan to scan; role is one of LESION_ROLES; mm is
+                 its longest diameter, or the short axis when node is true)
+    treatment    intent, note, drugs [name], line, stopped_for
+                 (name = drug or regimen, date = start, end_date = stop; line is the line of
+                 therapy when the record states it; stopped_for is one of STOP_REASONS)
+    procedure    note
+    event        note, type     (type, when given, is one of EVENT_TYPES)
     evidence     source, ref, url, statement, level, about {gene, change, cancer, drug}, fetched,
                  license      (reference material looked up for the file, not an event in the
                  patient's course: it has no date and the timeline's lanes leave it out)
@@ -50,6 +54,9 @@ SOURCE_KINDS = (GUIDELINE, LITERATURE, CALIBRATION, PLACEHOLDER)
 KINDS = ("lab", "sequencing", "pathology", "imaging", "document", "treatment", "procedure",
          "event", "record", "evidence")
 REFERENCE_KINDS = ("evidence",)  # looked up for the file, not part of the patient's course
+LESION_ROLES = ("target", "non-target", "new")
+EVENT_TYPES = ("diagnosis", "progression", "recurrence", "death", "last contact")
+STOP_REASONS = ("progression", "toxicity", "completed", "other")
 FILE_KINDS = ("synthetic", "public", "local")
 DATES = ("calendar", "relative")
 RELATIVE_ANCHOR = "2000-01-01"  # plainly not real: relative files count days from it
@@ -369,8 +376,8 @@ def _finite(value) -> bool:
 
 
 def _check_details(kind: str, d: dict) -> None:
-    """The details keys the workbenches read, by kind (the table at the top of this module).
-    A kind with no workbench (treatment, procedure, event, record) needs none."""
+    """The details keys the workbenches and engines read, by kind (the table at the top of this
+    module). Optional keys are checked only when present, so an older file stays valid."""
     def need(ok: bool, key: str, what: str) -> None:
         if not ok:
             raise ValueError(f"details.{key}: {what}")
@@ -408,6 +415,32 @@ def _check_details(kind: str, d: dict) -> None:
                  "text or null")
             for key in ("new_sites", "set_aside"):
                 need(isinstance(read.get(key, []), lists), f"read.{key}", "a list")
+        lesions = d.get("lesions", [])
+        need(isinstance(lesions, lists), "lesions", "a list, when given")
+        for i, les in enumerate(lesions):
+            need(isinstance(les, dict), f"lesions[{i}]", "an object is needed")
+            need(isinstance(les.get("id"), str) and les["id"].strip() != "", f"lesions[{i}].id",
+                 "text is needed")
+            need(les.get("role") in LESION_ROLES, f"lesions[{i}].role",
+                 "one of " + ", ".join(LESION_ROLES))
+            mm = les.get("mm")
+            need(mm is None or (_finite(mm) and mm >= 0), f"lesions[{i}].mm",
+                 "a number of 0 or more, or null")
+            need(isinstance(les.get("node", False), bool), f"lesions[{i}].node", "true or false")
+            for key in ("site", "state"):
+                need(isinstance(les.get(key, ""), str), f"lesions[{i}].{key}", "text, when given")
+    elif kind == "treatment":
+        drugs = d.get("drugs", [])
+        need(isinstance(drugs, lists) and all(isinstance(x, str) for x in drugs), "drugs",
+             "a list of names, when given")
+        line = d.get("line")
+        need(line is None or (isinstance(line, int) and not isinstance(line, bool) and line >= 1),
+             "line", "a whole number from 1, or null")
+        need(d.get("stopped_for") is None or d["stopped_for"] in STOP_REASONS, "stopped_for",
+             "one of " + ", ".join(STOP_REASONS) + ", or null")
+    elif kind == "event":
+        need(d.get("type") is None or d["type"] in EVENT_TYPES, "type",
+             "one of " + ", ".join(EVENT_TYPES) + ", or null")
     elif kind == "evidence":
         for key in ("source", "ref", "statement"):
             need(isinstance(d.get(key), str) and d[key].strip() != "", key, "text is needed")

@@ -225,6 +225,37 @@ def test_add_version_refuses_bad_input():
         new_file("P-1", "x", "breast", kind="real")
 
 
+def test_lesions_event_types_and_treatment_lines_are_checked_when_given():
+    lesion = {"id": "L1", "site": "liver", "role": "target", "node": False, "mm": 24.0}
+    good = [
+        Entry(kind="imaging", name="CT", date="2026-02-01", details={"lesions": [lesion]}),
+        Entry(kind="imaging", name="CT", date="2026-02-01", details={}),          # older files
+        Entry(kind="imaging", name="CT", date="2026-02-01",
+              details={"lesions": [{"id": "N1", "role": "target", "node": True, "mm": None,
+                                    "state": "not evaluable"}]}),
+        Entry(kind="treatment", name="Synthetic regimen", date="2026-01-10",
+              details={"drugs": ["drug a", "drug b"], "line": 1, "stopped_for": "progression"}),
+        Entry(kind="treatment", name="Synthetic regimen", date="2026-01-10", details={}),
+        Entry(kind="event", name="Death", date="2026-09-01", details={"type": "death"}),
+        Entry(kind="event", name="Clinic visit", date="2026-03-01", details={"note": "x"}),
+    ]
+    f = add_version(started(), good, "v", now=NOW)
+    assert PatientFile.from_dict(f.to_dict()) == f
+    bad = [
+        ("imaging", {"lesions": "L1"}), ("imaging", {"lesions": [{**lesion, "role": "main"}]}),
+        ("imaging", {"lesions": [{**lesion, "mm": -1}]}),
+        ("imaging", {"lesions": [{**lesion, "mm": float("nan")}]}),
+        ("imaging", {"lesions": [{**lesion, "id": ""}]}),
+        ("imaging", {"lesions": [{**lesion, "node": "yes"}]}),
+        ("treatment", {"drugs": "drug a"}), ("treatment", {"drugs": [1]}),
+        ("treatment", {"line": 0}), ("treatment", {"line": True}), ("treatment", {"line": 1.5}),
+        ("treatment", {"stopped_for": "bored"}), ("event", {"type": "birthday"}),
+    ]
+    for kind, details in bad:
+        with pytest.raises(ValueError, match="details"):
+            add_version(started(), [Entry(kind=kind, name="x", details=details)], "v", now=NOW)
+
+
 def test_an_evidence_entry_needs_its_source_ref_and_statement():
     good = {"source": "CIViC", "ref": "EID1", "statement": "Synthetic statement.",
             "about": {"gene": "BRAF"}}
