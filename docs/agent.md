@@ -83,24 +83,43 @@ refused. Keep the ledger on a local disk, not a network share.
   that takes the status back afterwards ("HER2 positive: not confirmed") is not seen, and still
   grounds it. A status inside a quote is looked up like any other, and whether it is negated
   is decided inside the quote; the quote's words being in the results does not ground it. Each
-  status word is decided on its own: one stated with no
-  recognised name ("margins are positive"), a negated one, and "triple-negative" (it names no
-  marker) withhold the sentence (`unpaired`), even when another status in it pairs with a name.
-  So a note should state the value, not "high", "low", "positive" or "negative", for anything
-  that is not a gene or a marker name the record uses ("Hemoglobin was 12.4 g/dL", not
-  "Hemoglobin was low"); such a sentence is withheld, which errs on the safe side. `SYSTEM` says
-  the same to the model.
+  status word outside a quote is decided on its own: one stated with no recognised name
+  ("margins are positive"), a negated one, and "triple-negative" (it names no marker) withhold
+  the sentence (`unpaired`), even when another status in it pairs with a name. So a note should
+  state the value, not "high", "low", "positive" or "negative", for anything that is not a gene
+  or a marker name the record uses ("Hemoglobin was 12.4 g/dL", not "Hemoglobin was low"); such
+  a sentence is withheld, which errs on the safe side. `SYSTEM` says the same to the model.
 
 **What "supported" means:** every date, number with its unit, bare number, name, status, quote
-and link in the sentence was found in the tool results, and no recommending phrase was found.
-**What it does not mean:** it does not check what the sentence says about them (a rise written as
-a fall, a relation between two facts), drug names in lower case, or the context of a bare number
-beyond the item that holds it. Recommending language ("should start", "our recommendation",
-"consider ...", "may be considered", "candidate for", "might benefit", "options include") is
-caught by a list of phrases, which a model can phrase around. A sentence with nothing to look up
-is not checked (`checked` False; the app shows it with a "not checked" chip). Dates written in
-words ("10 February 2026") are not read as dates; ask the model for ISO dates. Read the entries
-behind each sentence.
+and link in the sentence was found somewhere in the tool results, and no recommending phrase was
+found. It does not mean the sentence is true of the current record. Read the entries behind each
+sentence.
+
+**What the check cannot see** (each case was run against the code):
+
+- Only a status needs an observed item. A date, a number, a name, a quoted value or a link may
+  be found in saved reference material: "Ki-67 was 30%." is supported by a hypothesis item that
+  says "Ki-67 above 30% in a cohort".
+- Each item is found on its own, not together in one result. A variant held by one item and a
+  date held by another support "ESR1 p.Y537S was found on 2026-01-05."
+- A quote is grounded by its words alone when the status in it is negated inside the quote,
+  names no marker, or says "triple-negative"; reference material can hold those words.
+- A negation is a short word list (not, no, never, without, neither, nor, non-) looked for
+  before the status, in the same clause. A result that says "HER2 positive was ruled out",
+  "absence of HER2 positive staining" or "HER2 positive: not confirmed" still grounds "HER2
+  positive".
+- It does not know which result is newer. "HER2 positive in 2024, HER2 negative on rebiopsy"
+  grounds "The tumor is HER2 positive."
+- It does not check direction or relation. "CA 15-3 rose to 38 U/mL" is supported by a result
+  that says it fell to 38 U/mL.
+- Drug names in lower case and plain prose are not looked up, and neither is the context of a
+  bare number beyond the item that holds it. Dates written in words ("10 February 2026") are
+  not read as dates; ask the model for ISO dates.
+- Recommending language ("should start", "our recommendation", "consider ...", "may be
+  considered", "candidate for", "might benefit", "options include") is caught by a list of
+  phrases, which a model can phrase around.
+- A sentence with nothing to look up is not checked (`checked` False; the app shows it with a
+  "not checked" chip).
 
 ## The evidence chain (`chain.py`)
 

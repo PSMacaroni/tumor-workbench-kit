@@ -213,12 +213,12 @@ def test_a_negation_outside_a_quote_does_not_excuse_the_status_inside_it(sentenc
     assert out["supported"] is ok, out
 
 
-def test_neither_nor_in_a_result_grounds_nothing():
-    results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed",
-                                        "text": "neither ER nor PR positive"}]}]
-    for sentence in ("The tumor is PR positive.", "The tumor is ER positive."):
-        [out] = grounding.check(sentence, results)
-        assert not out["supported"], sentence
+@pytest.mark.parametrize("stored", ["neither ER nor PR positive",
+                                    "Neither ER nor PR is positive"])
+def test_neither_nor_in_a_result_grounds_nothing(stored):
+    results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed", "text": stored}]}]
+    [out] = grounding.check("The tumor is PR positive.", results)
+    assert not out["supported"], stored
 
 
 def test_a_word_for_word_quote_of_a_negated_status_is_supported():

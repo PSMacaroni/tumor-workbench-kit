@@ -28,7 +28,9 @@ A sentence is supported when each of these that it holds is found in the tool re
 * a quoted value, word for word (any case), and a link, as the results give them.
 
 What "supported" does not mean: it does not check what a sentence says about these (a rise
-written as a fall, a relation between two facts), drug names in lower case, or prose. A sentence
+written as a fall, a relation between two facts), drug names in lower case, or prose. Only a
+status needs an observed item; the rest may be found anywhere in the results, each on its own
+(docs/agent.md lists what the check cannot see). A sentence
 with none of the above is not checked at all (``checked`` False). Language that recommends a
 treatment is caught by a list of phrases, and flagged whatever the evidence.
 Adapted from MuFFLe++ ``src/muffle/report/grounding.py``.
@@ -116,7 +118,8 @@ def names(text: str) -> list[str]:
 
 
 def _negated(text: str, start: int) -> bool:
-    """A negation (not, no, never, without, non-) earlier in the clause that ends at ``start``."""
+    """A negation (not, no, never, without, neither, nor, non-) earlier in the clause that ends
+    at ``start``."""
     clause = CLAUSE.split(text[:start])[-1]
     return bool(NEGATION.search(clause))
 
