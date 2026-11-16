@@ -537,6 +537,16 @@ def test_omics_is_a_kind_and_a_test_on_the_timeline():
     assert [r["lane"] for r in timeline.events(f)] == ["Tests"]
 
 
+def test_details_nested_too_deeply_are_refused_not_raised():
+    deep = inner = []
+    for _ in range(100_000):
+        inner.append([])
+        inner = inner[0]
+    with pytest.raises(ValueError, match="nested too deeply"):
+        add_version(started(), [Entry(kind="event", name="x", details={"note": deep})], "v",
+                    now=NOW)
+
+
 def test_an_evidence_entry_needs_its_source_ref_and_statement():
     good = {"source": "CIViC", "ref": "EID1", "statement": "Synthetic statement.",
             "about": {"gene": "BRAF"}}

@@ -104,8 +104,9 @@ def jsonable(value, what: str):
     """``value`` as plain JSON types (tuples become lists), or ValueError naming ``what``."""
     try:
         return json.loads(json.dumps(value, allow_nan=False))
-    except (TypeError, ValueError) as err:
-        raise ValueError(f"{what}: holds something that cannot be saved as JSON ({err})") from None
+    except (TypeError, ValueError, RecursionError) as err:
+        why = "it is nested too deeply" if isinstance(err, RecursionError) else err
+        raise ValueError(f"{what}: holds something that cannot be saved as JSON ({why})") from None
 
 
 def _evidence(label: str) -> None:
