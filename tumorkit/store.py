@@ -15,10 +15,12 @@ from pathlib import Path
 
 from tumorkit.model import PatientFile, new_file
 
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+FILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # what a file id may be
+_ID = FILE_ID
 _ATTACHMENT = re.compile(
     r"attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[0-9a-f]{16}(\.[a-z0-9]{1,8})?")
 _AUTO = re.compile(r"P-(\d+)")
+_LAST = ".last_id"  # the highest P-number this store has given out, so none is given twice
 
 
 def attachment_path(file_id: str, name: str, data: bytes) -> str:
@@ -52,9 +54,11 @@ class Store:
             raise KeyError(file_id)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            file = PatientFile.from_dict(data)
         except (json.JSONDecodeError, UnicodeDecodeError) as err:
             raise ValueError(f"{path.name} is not valid JSON ({err})") from None
-        file = PatientFile.from_dict(data)
+        except RecursionError:
+            raise ValueError(f"{path.name} is nested too deeply to read") from None
         if file.id != file_id:
             raise ValueError(f"id: the file says {file.id!r} but is saved as {path.name}")
         return file
@@ -64,6 +68,7 @@ class Store:
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(file.to_dict(), indent=1, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)  # the old file stays whole if the write is interrupted
+        self._remember(file.id)
 
     def new(self, title: str, cancer: str, kind: str = "local", profile: dict | None = None,
             dates: str = "calendar", anchor: str | None = None, author: str = "") -> PatientFile:
@@ -74,10 +79,25 @@ class Store:
         return file
 
     def next_id(self) -> str:
-        """The next free id of the form P-0001 (for a new file, and for an imported one, whose
-        own id is not kept)."""
+        """The next id of the form P-0001 (for a new file, and for an imported one, whose own
+        id is not kept). An id is never given twice, even after its file is deleted: what is
+        kept beside the files by id (review marks, attachments) must not pass to a new patient."""
+        return f"P-{self._last() + 1:04d}"
+
+    def _last(self) -> int:
+        """The highest P-number given out so far: the counter file, or the files themselves when
+        the counter is missing or damaged (a store written before the counter existed)."""
         taken = [int(m.group(1)) for m in map(_AUTO.fullmatch, self.ids()) if m]
-        return f"P-{max(taken, default=0) + 1:04d}"
+        try:
+            counted = int((self.root / _LAST).read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            counted = 0
+        return max([counted, *taken])
+
+    def _remember(self, file_id: str) -> None:
+        m = _AUTO.fullmatch(file_id)
+        if m and int(m.group(1)) >= self._last():
+            (self.root / _LAST).write_text(m.group(1), encoding="ascii")
 
     def attach(self, file_id: str, name: str, data: bytes) -> str:
         """Keep ``data`` beside the file and return its path relative to the store
@@ -95,7 +115,10 @@ class Store:
         return (self.root / rel).read_bytes()
 
     def delete(self, file_id: str) -> None:
-        self._path(file_id).unlink(missing_ok=True)
+        path = self._path(file_id)
+        if path.exists():
+            self._remember(file_id)  # also for a store written before the counter existed
+        path.unlink(missing_ok=True)
         shutil.rmtree(self.root / "attachments" / file_id, ignore_errors=True)
 
     def problems(self) -> dict[str, str]:

@@ -452,8 +452,12 @@ def _check_details(kind: str, d: dict) -> None:
             need(isinstance(value, str), f"about.{key}", "text is needed")
 
 
-def _now() -> str:
+def now() -> str:
+    """The time now as an ISO datetime in UTC, to the second."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+_now = now  # its name before 0.2
 
 
 def new_file(id: str, title: str, cancer: str, kind: str = "local", dates: str = "calendar",
