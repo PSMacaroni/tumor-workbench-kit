@@ -7,8 +7,12 @@ from pathlib import Path
 
 REGISTRY = Path(__file__).resolve().parent.parent / "docs" / "registry.md"
 HEADER = ["Name", "What it is", "License or terms", "Access", "Verdict", "Serves", "Checked"]
-VERDICTS = ("ship", "fetch", "local only", "avoid")
-NOT_VERIFIED = "not verified on a primary page"
+VERDICT = re.compile(r"(ship|fetch|local only|avoid)(?![\w-])")
+SEPARATOR = re.compile(r"\|\s*:?-+")
+PRIMARY = "2026-11-16, primary page"
+NOT_VERIFIED = "2026-11-16, not verified on a primary page"
+EARLIER = "2026-10, earlier check, not re-read"
+NO_LICENSE = {"", "-", "—", "n/a", "na", "none", "tbd"}
 
 
 def _cells(line: str) -> list[str]:
@@ -20,7 +24,7 @@ def _rows() -> list[dict[str, str]]:
     lines = REGISTRY.read_text(encoding="utf-8").splitlines()
     rows = []
     for i, line in enumerate(lines):
-        if not line.startswith("|") or i + 1 >= len(lines) or not lines[i + 1].startswith("|---"):
+        if not line.startswith("|") or i + 1 >= len(lines) or not SEPARATOR.match(lines[i + 1]):
             continue
         assert _cells(line) == HEADER, f"line {i + 1}: a table with another header: {line}"
         for row in lines[i + 2 :]:
@@ -41,20 +45,27 @@ def test_every_row_has_a_defined_verdict_a_license_and_a_check():
     for row in _rows():
         name = row["Name"]
         verdict = row["Verdict"].replace("*", "").lower()
-        assert verdict.startswith(VERDICTS), f"{name}: verdict {row['Verdict']!r}"
-        assert row["License or terms"], f"{name}: empty license cell"
-        assert re.search(r"\b\d{4}-\d{2}\b", row["Checked"]), f"{name}: no date in Checked"
+        assert VERDICT.match(verdict), f"{name}: verdict {row['Verdict']!r}"
+        assert row["License or terms"].lower() not in NO_LICENSE, f"{name}: no license"
+        assert row["Checked"].startswith((PRIMARY, NOT_VERIFIED, EARLIER)), (
+            f"{name}: Checked {row['Checked']!r} is not a form the legend defines"
+        )
 
 
-def test_the_stated_count_of_unverified_rows_is_current():
+def test_the_stated_counts_are_current():
     rows = _rows()
-    unverified = sum(NOT_VERIFIED in row["Checked"] for row in rows)
+    counts = tuple(sum(r["Checked"].startswith(f) for r in rows) for f in (PRIMARY, EARLIER))
+    unverified = sum(r["Checked"].startswith(NOT_VERIFIED) for r in rows)
+    actual = (len(rows), *counts, unverified)
     stated = re.search(
-        r"This registry has (\d+) rows; (\d+) of them are not verified",
-        REGISTRY.read_text(encoding="utf-8"),
+        r"This registry has (\d+) rows: (\d+) were read on a primary page on 2026-11-16, "
+        r"(\d+) rest on a check in October 2026 that was not repeated, and (\d+) are not "
+        r"verified on a primary page\.",
+        " ".join(REGISTRY.read_text(encoding="utf-8").split()),
     )
     assert stated, "the count sentence near the top is missing"
-    assert (int(stated[1]), int(stated[2])) == (len(rows), unverified), (
-        f"{unverified} of {len(rows)} rows are not verified on a primary page; "
-        f"the document says {stated[2]} of {stated[1]}"
+    assert tuple(int(n) for n in stated.groups()) == actual, (
+        f"{unverified} of {len(rows)} rows are not verified on a primary page "
+        f"({counts[0]} primary, {counts[1]} earlier check); "
+        f"the document says {', '.join(stated.groups())}"
     )
