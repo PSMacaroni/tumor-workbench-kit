@@ -9,6 +9,7 @@ def test_new_save_load_and_ids(tmp_path):
     a = s.new("First", "breast")
     b = s.new("Second", "colorectal", profile={"stage": "III"})
     assert (a.id, b.id) == ("P-0001", "P-0002") and s.ids() == ["P-0001", "P-0002"]
+    assert s.next_id() == "P-0003"
     assert s.load("P-0002") == b and s.load("P-0002").profile == {"stage": "III"}
     c = add_version(a, [Entry(kind="event", name="Diagnosis", date="2026-01-05")], "one event")
     s.save(c)

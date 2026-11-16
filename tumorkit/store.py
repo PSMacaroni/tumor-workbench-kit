@@ -59,11 +59,15 @@ class Store:
     def new(self, title: str, cancer: str, kind: str = "local", profile: dict | None = None,
             dates: str = "calendar", anchor: str | None = None, author: str = "") -> PatientFile:
         """A saved new file under the next free id, P-0001, P-0002, ..."""
-        taken = [int(m.group(1)) for m in map(_AUTO.fullmatch, self.ids()) if m]
-        file = new_file(f"P-{max(taken, default=0) + 1:04d}", title, cancer, kind=kind, dates=dates,
-                        anchor=anchor, profile=profile, author=author)
+        file = new_file(self.next_id(), title, cancer, kind=kind, dates=dates, anchor=anchor,
+                        profile=profile, author=author)
         self.save(file)
         return file
+
+    def next_id(self) -> str:
+        """The next free id of the form P-0001 (for a file that arrives with a taken id)."""
+        taken = [int(m.group(1)) for m in map(_AUTO.fullmatch, self.ids()) if m]
+        return f"P-{max(taken, default=0) + 1:04d}"
 
     def attach(self, file_id: str, name: str, data: bytes) -> str:
         """Keep ``data`` beside the file and return its path relative to the store. The stored
