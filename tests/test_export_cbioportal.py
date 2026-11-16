@@ -95,7 +95,7 @@ def test_the_licenses_travel_with_the_files(tmp_path):
     assert "  ODbL 1.0 (a made-up second study): Q-0000" in notes
     assert "  (none recorded): P-0100" in notes
     assert "Id not the study's own: Q-0000: written as PATIENT_ID Q-0000: its study_patient_id " \
-           "SYNTH-P1 is taken by a file of another study" in notes
+           "SYNTH-P1 is taken by another patient or sample id" in notes
     assert "Id not the study's own: P-0100: written as PATIENT_ID P-0100: no study_patient_id" \
         in notes
 
@@ -112,6 +112,36 @@ def test_the_same_patient_twice_is_left_out_and_replaced_ids_are_said(tmp_path):
            "left out" in notes
     assert "Id not the study's own: P-0002: sample 'SYNTH-P1-T1' written as SYNTH-P2-S" in notes
     assert out["data_clinical_patient.txt"].decode().count("SYNTH-P1\t") == 1
+
+
+def test_files_with_no_study_id_are_never_the_same_patient(tmp_path):
+    files = {k: v for k, v in cbioportal.EXAMPLE.items() if k != "meta_study.txt"}
+    store = Store(tmp_path)
+    for _ in range(2):
+        cbioportal.save(cbioportal.read_study(files, license=LICENSE, cancer="breast"), store,
+                        kind="synthetic")
+    out = export.write([store.load(i) for i in store.ids()], study_id="s", name="s",
+                       description="")
+    notes = out[export.NOTES].decode()
+    assert "the same patient as" not in notes
+    assert "Id not the study's own: P-0004: written as PATIENT_ID P-0004: its study_patient_id " \
+           "SYNTH-P1 is taken by another patient or sample id" in notes
+
+
+def test_the_reasons_for_a_replaced_id_say_what_took_it(tmp_path):
+    kit_made = add_version(new_file("P-0100", "Synthetic, made in the kit", "breast",
+                                    kind="synthetic", dates="relative"),
+                           [Entry(kind="sequencing", name="no sample name", date="2000-01-10",
+                                  details={"variants": [{"gene": "TP53", "change": "p.R175H"}]})])
+    copy = replace(saved(tmp_path)[0], id="P-0101")
+    copy = replace(copy, versions=copy.versions[:1] + (replace(
+        copy.versions[1], profile={**copy.versions[1].profile, "study_patient_id": "P-0100"}),)
+        + copy.versions[2:])
+    notes = export.write([kit_made, copy], study_id="s", name="s",
+                         description="")[export.NOTES].decode()
+    assert "P-0100: a sample written as P-0100-S1: no sample name" in notes
+    assert "P-0101: written as PATIENT_ID P-0101: its study_patient_id P-0100 is taken by " \
+           "another patient or sample id" in notes
 
 
 def test_days_count_from_the_diagnosis_of_a_calendar_file():

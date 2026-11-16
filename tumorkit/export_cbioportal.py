@@ -121,13 +121,15 @@ def write(files, *, study_id, name, description) -> dict[str, bytes]:
             continue
         p = f.profile
         own, of = _text(p.get("study_patient_id")), _text(p.get("study"))
-        if own and (of, own) in written:  # the same patient of the same study, twice
+        # the same patient twice only within a study that has an id: without one, two files
+        # with the same study_patient_id may be two studies' patients
+        if own and of and (of, own) in written:
             refused.append(f"{f.id}: the same patient as {written[(of, own)]} ({own[:40]} of "
-                           f"{of[:40] or 'a study with no id'}): left out")
+                           f"{of[:40]}): left out")
             continue
         why = ("no study_patient_id (a file the kit made)" if not own else
                f"its study_patient_id {own[:40]!r} is not a plain id" if not _ID.fullmatch(own)
-               else f"its study_patient_id {own} is taken by a file of another study"
+               else f"its study_patient_id {own} is taken by another patient or sample id"
                if own in ids else "")
         pid = f.id if why else own
         if pid in ids:
@@ -135,7 +137,7 @@ def write(files, *, study_id, name, description) -> dict[str, bytes]:
             continue
         if why:
             renamed.append(f"{f.id}: written as PATIENT_ID {pid}: {why}")
-        if own:
+        if own and of:
             written[(of, own)] = f.id
         ids.add(pid)
         cancers.add(f.cancer)
@@ -185,10 +187,12 @@ def write(files, *, study_id, name, description) -> dict[str, bytes]:
                     continue
                 own = _text(d.get("sample"))
                 sid = own if _ID.fullmatch(own) and own not in ids else f"{pid}-S{len(samples) + 1}"
-                if sid != own:
+                if not own:
+                    renamed.append(f"{f.id}: a sample written as {sid}: no sample name")
+                elif sid != own:
                     renamed.append(f"{f.id}: sample {own[:40]!r} written as {sid}: " + (
                         "not a plain id" if not _ID.fullmatch(own)
-                        else "the id is taken by another sample or patient"))
+                        else "taken by another patient or sample id"))
                 ids.add(sid)
                 samples.append({"PATIENT_ID": pid, "SAMPLE_ID": sid})
                 for v in variants:

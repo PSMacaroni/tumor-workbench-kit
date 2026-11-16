@@ -175,10 +175,39 @@ def test_oversized_empty_and_wrong_files_are_refused_not_raised():
 
 def test_a_long_line_reads_quickly():
     long = cbioportal.EXAMPLE["data_timeline_events.txt"] + b"SYNTH-P1\t5\t\tSTATUS\t" + \
-        b" " * 200_000 + b"x\n"
+        b" " * 200_000 + b"x\t\t\t\t\n"  # nine cells, as the header has
     start = time.monotonic()
-    study(data_timeline_events__txt=long)
+    s = study(data_timeline_events__txt=long)
     assert time.monotonic() - start < 5
+    assert s.rejected == []
+    assert not any(r.what.startswith("data_timeline_events") for r in
+                   s.patients["SYNTH-P1"].rejected)  # read, not refused
+    assert [e.date for e in s.patients["SYNTH-P1"].results["timeline"].entries
+            if e.name == "x"] == ["2000-01-06"]
+
+
+def test_a_study_with_no_id_recognises_no_earlier_patient(tmp_path):
+    files = {k: v for k, v in cbioportal.EXAMPLE.items() if k != "meta_study.txt"}
+    store = Store(tmp_path)
+    for _ in range(2):
+        s = cbioportal.read_study(files, license=LICENSE, cancer="breast")
+        assert s.study_id == "" and cbioportal.already(s, store) == {}
+        assert len(cbioportal.save(s, store, kind="synthetic")) == 3
+        assert cbioportal.NO_STUDY_ID in s.saved
+    assert len(store.ids()) == 6  # two sets: the second import cannot be recognised
+
+
+def test_every_entry_of_a_file_keeps_the_full_file_name_as_its_source(tmp_path):
+    name = "data_clinical_patient_with_a_rather_long_name_for_this_test.txt"
+    meta = cbioportal.EXAMPLE["meta_clinical_patient.txt"].replace(
+        b"data_clinical_patient.txt", name.encode())
+    patient = cbioportal.EXAMPLE["data_clinical_patient.txt"].replace(b"\t54\t", b"\tinf\t")
+    files = {**cbioportal.EXAMPLE, "meta_clinical_patient.txt": meta, name: patient}
+    del files["data_clinical_patient.txt"]
+    s = cbioportal.read_study(files, license=LICENSE)
+    p1 = s.patients["SYNTH-P1"]
+    assert {e.source for e in p1.results["clinical"].entries} == {f"cbioportal: {name}"}
+    assert [r.what for r in p1.rejected if "AGE" in r.reason] == [f"{name[:40]} row 6"]
 
 
 def test_save_makes_one_relative_file_per_patient(tmp_path):

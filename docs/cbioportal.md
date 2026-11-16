@@ -65,7 +65,9 @@ OS_STATUS or OS_MONTHS that is not one. A study with no patient, or no cancer, s
 
 **Saving.** `save(study, store, kind="public")` (or `kind="synthetic"`) leaves out a patient that
 is a file already (`already(study, store)`: the same `study` and `study_patient_id`), so saving
-a study twice adds nothing. A study with no license saves nothing. If a write fails part-way (a
+a study twice adds nothing. A study with no id (no `cancer_study_identifier`) recognises no
+earlier file, since its patient ids alone could be another study's: importing it twice makes a
+second set, and the preview says so. A study with no license saves nothing. If a write fails part-way (a
 full disk), it returns the ids saved so far and `study.saved` says where it stopped;
 `study.saved` also says how many patients were left out and how many exact repeat rows were
 dropped.
@@ -97,9 +99,9 @@ own day 0). The patient id is `study_patient_id` when the file has one, else the
 
 It **refuses** a `local` file (the kit does not de-identify), a calendar-dated file without a
 diagnosis event, and a second file of the same patient (the same `study` and
-`study_patient_id`). A file with no `study_patient_id` (one the kit made) is written under its
-file id, and so is one whose study id is taken by a file of another study; every replaced patient
-or sample id is named. `export_notes.txt`, among the files returned whenever there is anything to
+`study_patient_id`, when the study has an id). A file with no `study_patient_id` (one the kit
+made) is written under its file id, and so is one whose id is taken by another patient or sample
+id; every replaced patient or sample id is named. `export_notes.txt`, among the files returned whenever there is anything to
 say, lists the **licenses** (each distinct license text with its files, and the files with none
 recorded), the refusals, the replaced ids and what is not written (documents, pathology, omics,
 records, evidence, planned or undated entries, sequencing without a variant). `meta_study.txt`'s

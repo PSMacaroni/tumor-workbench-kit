@@ -230,6 +230,8 @@ def _study_preview(study, kind: str, known: dict) -> None:
         shown = ", ".join(list(known.values())[:STUDY_ROWS])
         st.info(ui.esc(f"{len(known)} of these patients are already files ({shown}): they are "
                        "left out."))
+    elif study.patients and not study.study_id:
+        st.warning(ui.esc(f"{cbioportal.NO_STUDY_ID[0].upper()}{cbioportal.NO_STUDY_ID[1:]}."))
     rows = []
     for pid, p in list(study.patients.items())[:STUDY_ROWS]:
         kinds = Counter(e.kind for r in p.results.values() for e in r.entries)

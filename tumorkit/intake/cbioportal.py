@@ -379,7 +379,7 @@ def _clinical(attrs: dict, rejected: list, source: str, typed: set) -> Result:
         return next((attrs[c] for c in columns if c in attrs), None)
 
     def refuse(item, reason):
-        out.rejected.append(Rejected(f"{item[1]} row {item[2]}", reason))
+        out.rejected.append(Rejected(f"{item[1][:40]} row {item[2]}", reason))
 
     if x := get("SEX", "GENDER"):
         out.profile["sex"] = x[0].lower()
@@ -609,7 +609,7 @@ def read_study(files, *, license, cancer=None) -> Study:
                     samples[key] = pid
                 for c in CLINICAL_COLUMNS[2:]:
                     if _v(row, c) and c not in p["attrs"]:
-                        p["attrs"][c] = (row[c], base[:40], n)
+                        p["attrs"][c] = (row[c], base, n)
 
     # the mutations, one MAF per sample
     by_sample: dict = {}
@@ -695,8 +695,11 @@ def read_study(files, *, license, cancer=None) -> Study:
 def already(study: Study, store) -> dict[str, str]:
     """The study's patients that are files in ``store`` already (the same ``study`` and
     ``study_patient_id`` in the profile): study patient id -> file id. A file that cannot be read
-    is skipped (``Store.problems`` reports it)."""
+    is skipped (``Store.problems`` reports it). A study with no id recognises nothing: its
+    patient ids alone could be another study's."""
     out: dict = {}
+    if not study.study_id:
+        return out
     for file_id in store.ids():
         try:
             profile = store.load(file_id).profile
@@ -710,6 +713,8 @@ def already(study: Study, store) -> dict[str, str]:
 
 
 KINDS = ("public", "synthetic")  # what a study's files may be: real public data, or made up
+NO_STUDY_ID = ("this study has no id (no cancer_study_identifier in meta_study.txt), so patients "
+               "saved before cannot be recognised: importing it twice makes a second set")
 
 
 def save(study: Study, store, *, author: str = "", kind: str = "public") -> list[str]:
@@ -730,6 +735,8 @@ def save(study: Study, store, *, author: str = "", kind: str = "public") -> list
     if known:
         study.saved.append(f"{len(known)} of these patients are already files "
                            f"({_listed(known.values())}): left out")
+    elif not study.study_id:
+        study.saved.append(NO_STUDY_ID)
     built, repeats = [], 0
     try:
         for k, p in enumerate(study.patients.values(), start=1):
