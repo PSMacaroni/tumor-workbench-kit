@@ -209,31 +209,60 @@ def test_a_refusal_a_wrong_shape_or_an_empty_answer_is_not_cached(tmp_path, answ
 # queries: built only from derived terms
 
 
-@pytest.mark.parametrize("gene", ["BRAF", "TP53", "HLA-A", "NKX2-1", "C9orf72", "C11orf65"])
+def one_variant(gene: str, change: str):
+    """A file with one variant and a cancer name that is not sent (so only the variant can be)."""
+    return add_version(new_file("P-0001", "x", "x1"), [Entry(
+        kind="sequencing", name="s", details={"variants": [{"gene": gene, "change": change}]})],
+        "x")
+
+
+@pytest.mark.parametrize("gene", ["BRAF", "TP53", "HLA-A", "NKX2-1", "C9orf72", "C11orf65",
+                                  "ERBB2", "CDKN2A", "KMT2D", "H3-3A", "HLA-DRB1", "TMEM132D"])
 def test_real_gene_symbols_pass(gene):
-    assert evidence._GENE.fullmatch(gene)
+    assert evidence.variants(one_variant(gene, "p.V600E")) == [(gene, "p.V600E")]
 
 
 @pytest.mark.parametrize("gene", ["Smith", "SMITH JONES", "20260203", "2026-02-03", "P-SECRETID",
-                                  "P-0001", "braf", "B", "BRAF;", "A" * 30])
-def test_a_name_an_id_or_a_date_is_not_a_gene_symbol(gene):
-    file = add_version(new_file("P-0001", "x", "melanoma"), [Entry(
-        kind="sequencing", name="s", details={"variants": [{"gene": gene, "change": "p.V600E"}]})],
-        "x")
-    assert evidence.variants(file) == []
+                                  "P-0001", "braf", "B", "BRAF;", "A" * 30, "MRN-123456",
+                                  "ID12345678", "SSN123456789", "a@b.org", "C:\\x", "BRAF\nX"])
+def test_text_not_shaped_like_a_gene_symbol_is_not_a_gene(gene):
+    assert evidence.variants(one_variant(gene, "p.V600E")) == []
 
 
-@pytest.mark.parametrize("change", ["p.V600E", "V600E", "p.Val600Glu", "c.1799T>A", "p.R213*",
-                                    "p.E746_A750del", "p.K103Nfs*5", "c.-14G>A", "c.123+1G>A",
-                                    "g.140753336A>T"])
+@pytest.mark.parametrize("gene", ["SMITH", "PT-0001", "NOV2026"])
+def test_an_upper_case_word_shaped_like_a_gene_symbol_passes_the_shape_check(gene):
+    """A shape check, not a name check: the page's Sends column is the last guard."""
+    assert evidence.variants(one_variant(gene, "p.V600E")) == [(gene, "p.V600E")]
+
+
+REAL_CHANGES = ["p.H1047R", "p.E746_A750del", "p.K103Nfs*5", "p.Y537S", "p.V600E", "p.G12D",
+                "p.E545K", "p.R273H", "p.T790M", "p.L858R", "p.E746_A750delinsQ", "V600E",
+                "p.Val600Glu", "p.R213*", "p.R1450*", "c.1234+1G>A", "c.35G>A", "c.5266dupC",
+                "c.1799T>A", "c.-14G>A", "g.140753336A>T"]
+
+
+@pytest.mark.parametrize("change", REAL_CHANGES)
 def test_real_hgvs_changes_pass(change):
-    assert evidence._CHANGE.fullmatch(change)
+    assert evidence.variants(one_variant("BRAF", change)) == [("BRAF", change)]
 
 
-@pytest.mark.parametrize("change", ["Smith", "20260203", "2026-02-03", "P-SECRETID", "p.Smith",
-                                    "see note", "c.", "p.V", ""])
-def test_a_name_an_id_or_a_date_is_not_a_change(change):
-    assert not evidence._CHANGE.fullmatch(change)
+# Refused by design: a start loss with an unknown consequence and a stop-codon extension are
+# not of the forms the kit's variant route writes for the evidence lookups.
+REFUSED_REAL = ["p.M1?", "p.*342Qext*5"]
+BAD_CHANGES = ["Smith", "20260203", "2026-02-03", "P-SECRETID", "p.Smith", "see note", "c.",
+               "p.V", "", "Nov2026", "Jan032026", "Dec16", "Mar16th", "Nov16_2026", "M1234567",
+               "S123456789", "E12345678901", "P0001", "D20260203", "K1A0B1",
+               "c.1-800-555-0199", "g.2026-02-03", "n.555-1234", "c.20260203", "Jun2026=x",
+               "A1" + "bcdfghjklmnopqrstuvwxyzbcdfghj", "a@b.org", "https://x.org/a"]
+
+
+@pytest.mark.parametrize("change", BAD_CHANGES + REFUSED_REAL)
+def test_a_date_an_id_a_postcode_or_a_phone_number_is_not_a_change_and_is_not_sent(change):
+    fake = Fake()
+    result = evidence.collect(one_variant("BRAF", change), sources=tuple(evidence.SOURCES),
+                              fetch=fake)
+    assert evidence.variants(one_variant("BRAF", change)) == []
+    assert fake.calls == [] and result.entries == []
 
 
 def test_queries_send_nothing_but_genes_changes_and_the_cancer():

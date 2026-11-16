@@ -41,20 +41,28 @@ the gene` (only a gene was asked for). The finding text and the page's row say s
 change and the file's cancer, and nothing else: never the file's id, title, dates, free text,
 facts, attachments or version timestamps. Before a term is sent its **shape** is checked:
 
-- a gene must look like a gene symbol: an upper-case letter, then upper-case letters and digits,
-  an optional `orf` part (`C9orf72`) and an optional hyphenated part (`HLA-A`), at most 20
-  characters;
-- a change must look like an HGVS change: a protein change that starts with an amino acid then
-  its position (`p.V600E`, `V600E`, `p.Val600Glu`, `p.R213*`, `p.E746_A750del`), or a `c.`, `g.`
-  or `n.` change that starts with a position (`c.1799T>A`, `c.-14G>A`);
-- a cancer name must be lower-case letters, spaces, hyphens and apostrophes.
+- a gene must have the shape of a gene symbol: an upper-case letter, then upper-case letters and
+  digits, an optional `orf` part (`C9orf72`) and an optional hyphenated part (`HLA-A`), at most
+  20 characters, and no run of five or more digits;
+- a change must have the shape of an HGVS change built from real amino-acid codes and real edit
+  types: a protein change (`p.V600E`, `V600E`, `p.Val600Glu`, `p.R213*`, `p.E746_A750del`,
+  `p.E746_A750delinsQ`, `p.K103Nfs*5`) or a `c.`, `g.` or `n.` change (`c.35G>A`, `c.1234+1G>A`,
+  `c.-14G>A`, `c.5266dupC`). A start loss with an unknown consequence (`p.M1?`) and a stop-codon
+  extension (`p.*342Qext*5`) are refused too: the kit does not look them up;
+- the cancer name is the file's own cancer field, any lower-case words (letters, spaces,
+  hyphens, apostrophes, at most 60 characters). It is sent as typed, and shown in the Sends
+  column.
 
-Anything else is left out. This is a check on shape, not on meaning: it stops a surname written
-as a name (`Smith`), a date, a record id such as `P-0001`, or a sentence, but a word in capitals
-that has the shape of a gene symbol would pass. `tests/test_evidence.py` runs `collect` with all
-four sources and a recording fake and checks that none of the file's identifying text appears
-in any address, body or argument. The page shows each service and exactly what it will be sent
-before anything is sent.
+Anything else is left out. **These are checks on shape, not a name check.** They stop text
+that is not shaped like a gene symbol, a change or a cancer name: lower-case words in a gene,
+spaces, newlines, URL characters, email addresses, paths, over-long strings, a run of five
+digits in a gene (`MRN-123456`, `ID12345678`), and dates, ids, postcodes and phone numbers in a
+change (`Nov2026`, `M1234567`, `K1A0B1`, `c.1-800-555-0199`). They do not stop an upper-case
+word or id that happens to be shaped like a gene symbol: `SMITH`, `PT-0001` or `NOV2026` in a
+gene field passes. What protects the person there is the page: it shows every value it would
+send, service by service, in the Sends column before anything is sent. The Sends column is the
+last guard. `tests/test_evidence.py` runs `collect` with all four sources and a recording fake
+and checks that none of the file's identifying text appears in any address, body or argument.
 
 `evidence.fetch_json` is the one place that touches the network: `https` only, redirects
 followed only to `https`, a `tumorkit/<version>` User-Agent, no cookies, answers over 5 MB
@@ -80,7 +88,9 @@ file, _ = intake.ingest(file, result, "Evidence looked up")   # one new version
   runs offline and a service is not asked twice. Only an answer of the right shape that is not
   empty is kept, so a refusal, a wrong answer or an empty list is asked again next time.
   `Cache(folder, refresh=True)` asks the services again and keeps their new answers (the page's
-  "Look up again"). There is no expiry.
+  "Look up again"). There is no expiry. A trial search and the date of the registry's data
+  asked with it are cached together, so a search answered from the cache shows the date it was
+  fetched with.
 - `collect` refuses, each with its reason: an item the file already holds (the same source and
   ref), one withdrawn from the file earlier ("withdrawn earlier, not added again"), a lookup
   that failed, and the lookups not started once a run has used `budget` seconds (60, a

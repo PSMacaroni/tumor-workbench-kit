@@ -49,7 +49,8 @@ def test_findings_are_keyed_by_source_and_ref_and_grouped_by_variant():
     assert [f.evidence for f in found] == [HYPOTHESIS, HYPOTHESIS, INFERENCE, HYPOTHESIS,
                                            HYPOTHESIS]
     assert all(f.workbench == "evidence" and len(f.entry_ids) == 1 for f in found)
-    assert found[0].text == "CIViC EID1409, level A on BRAF p.V600E: A synthetic statement."
+    assert found[0].text == ("CIViC EID1409, level A on BRAF p.V600E (profile not given): "
+                             "A synthetic statement.")
     assert [f.detail["about"] for f in found] == [
         "BRAF p.V600E", "BRAF p.V600E", "KRAS p.G12D", "melanoma (the file's cancer)", bench.OTHER]
 
@@ -142,3 +143,11 @@ def test_odd_hand_edited_entries_do_not_crash_it():
     rows = [e for e in file.active if isinstance(e.details, dict)]
     assert all(isinstance(bench.particulars(e), str) for e in rows)  # never raises
     assert bench.summary(file)["count"] == 9 and bench.alerts(file) == []
+
+
+def test_a_civic_item_without_a_profile_says_so():
+    file = file_with(ev("civic", "EID8", extra={"match": "another profile", "profile": ""},
+                        gene="BRAF", change="p.V600E"))
+    (f,) = bench.findings(file)
+    assert "(profile not given)" in f.text and "another profile: )" not in f.text
+    assert bench.particulars(file.active[0]).startswith("profile not given")

@@ -35,19 +35,26 @@ WITHDRAWN = "withdrawn earlier, not added again"
 NOT_THIS_TIME = "not looked up this time: the time for one run was used up"
 NONE_ANSWERED = ("No service answered (no network, or the services are down): nothing was "
                  "looked up and nothing in the file changed.")
-# A gene symbol as HGNC writes it: upper-case letters, digits, a hyphenated part, the "orf" of
-# names such as C9orf72; at most 20 characters (checked in ``variants``).
-_GENE = re.compile(r"[A-Z][A-Z0-9]{1,18}(orf\d{1,4})?(-[A-Z0-9]{1,8})?")
-# A change in HGVS: a protein change starting with an amino acid then its position (p.V600E,
-# p.Val600Glu, p.R213*, p.E746_A750del, p.K103Nfs*5), or a c./g./n. change starting with a
-# position (c.1799T>A, c.-14G>A, c.123+1G>A).
-_CHANGE = re.compile(r"(p\.)?[A-Z]([a-z]{2})?\d{1,6}[A-Za-z0-9*_>=]{0,30}"
-                     r"|[cgn]\.[-*]?\d{1,9}[A-Za-z0-9*_>+=-]{0,40}")
-_CANCER = re.compile(r"[a-z][a-z' -]{0,59}")
-_SUBSTITUTION = re.compile(r"p\.([A-Z])(\d{1,5})([A-Z*])")
 THREE = {"A": "Ala", "R": "Arg", "N": "Asn", "D": "Asp", "C": "Cys", "Q": "Gln", "E": "Glu",
          "G": "Gly", "H": "His", "I": "Ile", "L": "Leu", "K": "Lys", "M": "Met", "F": "Phe",
          "P": "Pro", "S": "Ser", "T": "Thr", "W": "Trp", "Y": "Tyr", "V": "Val", "*": "Ter"}
+# The shape of a gene symbol as HGNC writes it: upper-case letters and digits, the "orf" of
+# names such as C9orf72, a hyphenated part; at most 20 characters and no run of five digits
+# (both checked in ``variants``). A shape check: an upper-case word or id of that shape passes.
+_GENE = re.compile(r"[A-Z][A-Z0-9]{1,18}(orf\d{1,4})?(-[A-Z0-9]{1,8})?")
+_DIGITS = re.compile(r"\d{5}")
+# A change in HGVS, built from real amino-acid codes and real edit types:
+# a protein change (p.V600E, p.Val600Glu, p.R213*, p.E746_A750del, p.E746_A750delinsQ,
+# p.K103Nfs*5) or a c./g./n. change (c.35G>A, c.1234+1G>A, c.-14G>A, c.5266dupC).
+_AA = "(?:" + "|".join(THREE.values()) + "|[ACDEFGHIKLMNPQRSTVWY])"
+_PROTEIN = (rf"(?:p\.)?{_AA}\d{{1,6}}(?:_{_AA}\d{{1,6}})?"
+            rf"(?:{_AA}|\*|=|del|dup|(?:del)?ins{_AA}{{1,30}}|{_AA}?fs(?:\*|Ter)\d{{0,4}})")
+_POS = r"[-*]?\d{1,9}(?:[+-]\d{1,6})?"
+_DNA = (rf"[cgn]\.{_POS}(?:_{_POS})?"
+        r"(?:[ACGT]>[ACGT]|del[ACGT]{0,50}|dup[ACGT]{0,50}|(?:del)?ins[ACGT]{1,50}|=)")
+_CHANGE = re.compile(f"{_PROTEIN}|{_DNA}")
+_CANCER = re.compile(r"[a-z][a-z' -]{0,59}")
+_SUBSTITUTION = re.compile(r"p\.([A-Z])(\d{1,5})([A-Z*])")
 
 
 class BadAnswer(ValueError):
@@ -199,9 +206,10 @@ def hgvs(gene: str, change: str) -> str | None:
 
 def variants(file: PatientFile) -> list[tuple]:
     """Each distinct sequenced (gene, change) of the active entries, in the order first seen.
-    A gene or change whose shape is not a gene symbol's or an HGVS change's is left out, so a
-    name, an id or a date typed into a hand-edited file is not sent. This is a check on shape,
-    not on meaning: a word that has the shape of a gene symbol passes."""
+    A gene or change whose shape is not a gene symbol's or an HGVS change's is left out: lower
+    case or spaces in a gene, a run of five digits, a date, id, postcode or phone number in a
+    change. This is a check on shape, not a name check: an upper-case word or id shaped like a
+    gene symbol (SMITH, PT-0001) passes; the page shows every value before it is sent."""
     out = []
     for e in file.active:
         found = e.details.get("variants") if e.kind == "sequencing" else None
@@ -210,7 +218,8 @@ def variants(file: PatientFile) -> list[tuple]:
                 continue
             gene, change = v.get("gene"), v.get("change")
             if (isinstance(gene, str) and isinstance(change, str) and len(gene) <= 20
-                    and _GENE.fullmatch(gene) and _CHANGE.fullmatch(change)
+                    and _GENE.fullmatch(gene) and not _DIGITS.search(gene)
+                    and _CHANGE.fullmatch(change)
                     and (gene, change) not in out):
                 out.append((gene, change))
     return out

@@ -85,12 +85,20 @@ def _studies_ok(answer) -> bool:
         and bool(answer["studies"])
 
 
-def _stamp(fetch, cache, today) -> str:
-    """When the registry last processed its data ("2026-11-13T10:00:06"), or "" if not known."""
-    answer, _, error = ask(fetch, cache, VERSION, today=today,
-                           keep=lambda a: isinstance(a, dict) and "dataTimestamp" in a)
-    value = answer.get("dataTimestamp") if isinstance(answer, dict) and not error else None
-    return cut(value, 40)
+def _with_stamp(fetch):
+    """``fetch`` for a search that also asks, after a non-empty answer, when the registry last
+    processed its data, and keeps the two together: ``{"answer", "stamp"}``. Cached as one, a
+    search answered from the cache shows the date it was fetched with."""
+    def call(url, **kw):
+        answer, stamp = fetch(url, **kw), ""
+        if _studies_ok(answer):
+            try:
+                version = fetch(VERSION)
+            except Exception:  # noqa: BLE001  the date is a note, never the search's failure
+                version = None
+            stamp = cut(version.get("dataTimestamp"), 40) if isinstance(version, dict) else ""
+        return {"answer": answer, "stamp": stamp}
+    return call
 
 
 def search(cancer: str, terms=(), *, status=("RECRUITING",), limit: int = 10, fetch=fetch_json,
@@ -108,17 +116,19 @@ def search(cancer: str, terms=(), *, status=("RECRUITING",), limit: int = 10, fe
     words = " ".join(t.strip() for t in terms if t.strip())
     if words:
         params["query.term"] = words
-    answer, fetched, error = ask(fetch, cache, f"{API}?{urllib.parse.urlencode(params)}",
-                                 today=today, keep=_studies_ok)
+    both, fetched, error = ask(_with_stamp(fetch), cache,
+                               f"{API}?{urllib.parse.urlencode(params)}", today=today,
+                               keep=lambda b: _studies_ok(b.get("answer")))
     if error:
         return Lookup(error=f"ClinicalTrials.gov: {error}")
+    both = both if isinstance(both, dict) else {}
+    answer, stamp = both.get("answer"), cut(both.get("stamp"), 40)
     studies = answer.get("studies") if isinstance(answer, dict) else None
     if not isinstance(studies, list):
         return Lookup(error="ClinicalTrials.gov: the answer was not of the expected shape")
     what = cut(f"{params['query.cond']} {words}".strip(), 40)
     if not studies:
         return Lookup(notes=(f"no trial of the statuses asked for lists {what}",))
-    stamp = _stamp(fetch, cache, today)
     items = [e for s in studies if isinstance(s, dict)
              for e in [_entry(s, cancer.strip(), fetched, stamp)] if e is not None]
     notes = [] if stamp else ["the date of the registry's data could not be read"]

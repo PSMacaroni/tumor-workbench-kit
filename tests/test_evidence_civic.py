@@ -111,7 +111,8 @@ def test_a_level_that_is_not_one_letter_of_text_does_not_raise(level):
     ("BRAF V600E", "this variant"), ("braf v600e", "this variant"),
     ("BRAF V600E AND BRAF Amplification", "compound profile"),
     ("(BRAF V600E OR BRAF V600K) AND NOT NRAS Q61K", "compound profile"),
-    ("BRAF V600E/K", "another profile"), ("BRAF V600", "another profile")])
+    ("BRAF V600E/K", "another profile"), ("BRAF V600", "another profile"),
+    ("", "profile not given")])
 def test_each_item_says_how_its_profile_relates_to_the_variant_asked_for(profile, says):
     node = {**NODE, "molecularProfile": {"name": profile}}
     found = civic.lookup("BRAF", "p.V600E", "melanoma",

@@ -79,8 +79,11 @@ def predictors(e) -> dict:
 
 
 def _profile_note(d: dict) -> str:
-    """For a CIViC item whose profile is not exactly the variant asked for: which profile."""
+    """For a CIViC item whose profile is not exactly the variant asked for: which profile, or
+    that CIViC gave none."""
     m, profile = _text(d, "match"), _text(d, "profile")
+    if _text(d, "source") == "civic" and not profile:
+        return " (profile not given)"
     return f" ({m}: {profile})" if m in ("compound profile", "another profile") else ""
 
 
@@ -90,7 +93,7 @@ def particulars(e) -> str:
     if source == "civic":
         level, profile, m = _text(d, "level"), _text(d, "profile"), _text(d, "match")
         flag = f" ({m})" if m in ("compound profile", "another profile") else ""
-        parts = [f"profile: {profile}{flag}" if profile else "",
+        parts = [f"profile: {profile}{flag}" if profile else "profile not given",
                  f"disease: {_text(d, 'disease')}" if _text(d, "disease") else "",
                  f"level {level}: {LEVELS[level]}" if level in LEVELS else "",
                  _text(d, "citation")]

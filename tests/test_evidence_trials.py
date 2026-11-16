@@ -158,3 +158,22 @@ def test_bad_arguments_are_an_error_not_an_exception(args):
     fetch = fake(ANSWER)
     found = trials.search(**{"cancer": "melanoma", **args}, fetch=fetch)
     assert found.error and fetch.calls == []
+
+
+def test_each_search_keeps_the_date_of_the_registrys_data_it_was_fetched_with(tmp_path):
+    stamps = iter(["2026-01-01T00:00:00", "2026-12-01T00:00:00"])
+
+    def fetch(url, data=None, **kw):
+        if url == trials.VERSION:
+            return {"dataTimestamp": next(stamps)}
+        return copy.deepcopy(ANSWER)
+
+    def stamp(found):
+        return found.items[0].details["data_timestamp"]
+
+    cache = Cache(tmp_path)
+    first = trials.search("melanoma", ["BRAF V600E"], fetch=fetch, cache=cache)
+    later = trials.search("melanoma", ["NRAS Q61K"], fetch=fetch, cache=cache)
+    again = trials.search("melanoma", ["BRAF V600E"], fetch=fetch, cache=cache)  # cached
+    assert stamp(first) == "2026-01-01T00:00:00" and stamp(later) == "2026-12-01T00:00:00"
+    assert stamp(again) == stamp(first)

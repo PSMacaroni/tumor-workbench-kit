@@ -35,6 +35,8 @@ _PARTS = re.compile(r"\s+(?:AND|OR|NOT)\s+|[()]")
 
 def match(profile: str, asked: str, gene_only: bool) -> str:
     """How an item's molecular profile relates to the profile asked for."""
+    if not profile.strip():
+        return "profile not given"
     if gene_only:
         return "a profile of the gene"
     if profile.casefold() == asked.casefold():
