@@ -26,7 +26,9 @@ def render(file, store) -> None:
                "Modality": ui.esc(s["modality"] or ""), "Body part": ui.esc(s["body_part"] or ""),
                "Stated read": ui.chip(imaging.READ.get(s["status"], s["status"]),
                                       READ_COLOR.get(s["status"], "gray"))
-               if s["status"] else "no read stated",
+               if s["status"] else
+               (f"none: {s['lesions']} lesion measurements only, read on Response"
+                if s["lesions"] else "no read stated"),
                "New sites": ui.esc(", ".join(s["new_sites"]))} for s in rows])
     st.caption(f"{ui.evidence('observed')} the read is what the report's sentences state, found "
                "by text rules; the report is the record.")
