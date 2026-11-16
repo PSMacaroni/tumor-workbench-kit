@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 
 from tumorkit.model import (
     DAYS_PER_MONTH,
@@ -38,7 +38,8 @@ DOCS = ("document", "pathology")
 OPENS = {"lab": "labs", "sequencing": "sequencing", "document": "documents",
          "pathology": "documents", "imaging": "imaging"}
 PROFILE_FIELDS = ("diagnosis", "stage")
-_STAGE = re.compile(r"\b(IV|I{1,3}|0)([ABC])?\b", re.I)
+# stage 0 only after the word "stage" (or as the whole value), so "(0/3 nodes)" is not a stage
+_STAGE = re.compile(r"\bstage\s(0)\b|\b(IV|I{1,3})([ABC])?\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -55,12 +56,18 @@ class Rule:
     why: str = ""
 
 
+BEFORE = 90  # days; a placeholder (BEFORE_SOURCE)
+BEFORE_SOURCE = Source(PLACEHOLDER, "90 days: a placeholder, not from a guideline; the biopsy, "
+                                    "staging scans and baseline labs of the work-up are often "
+                                    "dated days or weeks before the diagnosis is recorded")
+
+# doc-vs-doc raises no alert: the documents workbench raises one for the same disagreement
 RULES = [
-    Rule("doc-vs-doc", "the same fact stated with different values by two documents",
-         alerts=True, why="Both values are read from their documents by text rules and quoted "
-                          "with their sentences; which one holds needs a person to read them."),
+    Rule("doc-vs-doc", "the same fact stated with different values by two documents (the fact's "
+                       "name compared in any case)"),
     Rule("doc-vs-profile", "a fact in the newest document that states it, against the profile's "
-                           "stage, diagnosis or a biomarker", alerts=True,
+                           "stage, diagnosis or a biomarker (a biomarker's value must match "
+                           "word for word, so a difference in wording counts)", alerts=True,
          why="The document's value is read by text rules; the profile holds what was entered or "
              "imported. A later specimen, a restaging or an error on one side all look the same."),
     Rule("marker-vs-imaging", "a raised marker rise alert while the newest stated imaging read is "
@@ -73,9 +80,11 @@ RULES = [
                          "newest one", alerts=True,
          why="A variant can fall below what an assay detects, and two samples can differ (tissue "
              "or blood, another assay or panel)."),
-    Rule("treatment-open", "a treatment recorded with no end date while a later treatment line "
-                           "has started"),
-    Rule("before-diagnosis", "a test result dated before the earliest diagnosis event"),
+    Rule("treatment-open", "a treatment recorded with no end date while a later treatment has "
+                           "started (of a higher line when both state their line)"),
+    Rule("before-diagnosis", f"a test result dated more than {BEFORE} days before the earliest "
+                             "diagnosis event (an event of type diagnosis, named as one, or "
+                             "named as the profile's diagnosis)", source=BEFORE_SOURCE),
 ]
 BY_NAME = {r.name: r for r in RULES}
 
@@ -143,31 +152,37 @@ def _facts(file: PatientFile) -> dict[str, list[dict]]:
             name, value, sentence = f.get("name"), _text(f.get("value")), f.get("sentence")
             name = name.strip() if isinstance(name, str) else ""
             if name and value:
-                out.setdefault(name, []).append({
-                    "value": value, "entry": e,
+                out.setdefault(name.lower(), []).append({
+                    "name": name, "value": value, "entry": e,
                     "sentence": sentence if isinstance(sentence, str) else ""})
     return out
 
 
 def _doc_vs_doc(file: PatientFile) -> list[dict]:
     out = []
-    for name, rows in _facts(file).items():
+    for key, rows in _facts(file).items():
         new = rows[-1]
+        name = new["name"]
         old = next((r for r in reversed(rows) if r["entry"].id != new["entry"].id
                     and _norm(r["value"]) != _norm(new["value"])), None)
         if old is None:
             continue
         sides = [_side(file, r["entry"], r["value"], r["sentence"]) for r in (new, old)]
-        out.append(_item("doc-vs-doc", name,
+        out.append(_item("doc-vs-doc", key,
                          f"Two documents state {name} differently: {new['value']} in "
                          f"{sides[0]['source']}, {old['value']} in {sides[1]['source']}.", sides))
     return out
 
 
 def _stage(text: str) -> tuple | None:
-    """("II", "B") from "Stage IIB" or "IIB (pT2 pN1a M0)"; None when no stage group is named."""
+    """("II", "B") from "Stage IIB" or "IIB (pT2 pN1a M0)", ("0", "") from "Stage 0" or "0";
+    None when no stage group is named."""
+    if text.strip() == "0":
+        return ("0", "")
     m = _STAGE.search(text)
-    return (m.group(1).upper(), (m.group(2) or "").upper()) if m else None
+    if m is None:
+        return None
+    return ("0", "") if m.group(1) else (m.group(2).upper(), (m.group(3) or "").upper())
 
 
 def _same_stage(a: str, b: str) -> bool:
@@ -199,12 +214,13 @@ def _profile_fields(file: PatientFile) -> dict[str, tuple]:
 
 def _doc_vs_profile(file: PatientFile) -> list[dict]:
     fields, out = _profile_fields(file), []
-    for name, rows in _facts(file).items():
-        held = fields.get(name.lower())
+    for key, rows in _facts(file).items():
+        held = fields.get(key)
         if held is None:
             continue
         field, value, version = held
         new = rows[-1]
+        name = new["name"]
         x, y = _norm(new["value"]), _norm(value)
         if field == "stage":
             same = _same_stage(x, y)
@@ -242,17 +258,23 @@ def _marker_vs_imaging(file: PatientFile) -> list[dict]:
     out = []
     if status in ("response", "stable"):
         for a in labs.alerts(file):
-            lab = file.entry(a.opens[1]) if a.key.startswith("labs:") and "rise" in a.key else None
+            parts = a.key.split(":")  # labs:<analyte>:rise:<rule name>
+            rise = parts[0] == "labs" and parts[2:3] == ["rise"]
+            lab = file.entry(a.opens[1]) if rise else None
             if lab is not None:
-                out.append(_item("marker-vs-imaging", _text(lab.details.get("analyte")) or lab.name,
+                analyte = _text(lab.details.get("analyte")) or lab.name
+                out.append(_item("marker-vs-imaging", analyte,
                                  f"{a.what}, while the newest imaging with a stated read, "
                                  f"{read['source']}, states {imaging.READ[status]}.",
                                  [_side(file, lab, a.what), read], a.threshold))
     elif status == "progression":
+        # a marker counts when its newer value is dated on or after the previous stated read
+        since = reads[-2].date if len(reads) > 1 else ""
         series, moves = labs.series(file), []
         for analyte in dict.fromkeys(x for r in rules for x in r.analytes):
             dated = [p for p in series.get(analyte, []) if p["date"]]
-            if len(dated) >= 2 and dated[-2]["unit"] == dated[-1]["unit"]:
+            if (len(dated) >= 2 and dated[-2]["unit"] == dated[-1]["unit"]
+                    and dated[-1]["date"] >= since):
                 moves.append((analyte, dated[-2], dated[-1]))
         if moves and all(after["value"] <= before["value"] for _, before, after in moves):
             said = "; ".join(f"{x} {b['value']:g} to {a['value']:g} {a['unit']} "
@@ -311,35 +333,56 @@ def _variant_gone(file: PatientFile) -> list[dict]:
     return out
 
 
+def _line(e) -> int | None:
+    line = e.details.get("line")
+    return line if isinstance(line, int) and not isinstance(line, bool) else None
+
+
 def _treatment_open(file: PatientFile) -> list[dict]:
+    """When both entries state their line, only a later entry of a higher line counts; when
+    either does not, any later start counts and the sentence says they may be given together."""
     rx, out = _dated(file, ("treatment",)), []
     for t in rx:
-        later = next((u for u in rx if u.date > t.date), None)
+        later = next((u for u in rx if u.date > t.date and (
+            _line(t) is None or _line(u) is None or _line(u) > _line(t))), None)
         if t.end_date or later is None:
             continue
+        both = _line(t) is not None and _line(later) is not None
+        tail = (f"; line {_line(later)} after line {_line(t)}" if both else
+                "; the record does not state both lines, so the two may be given together")
         out.append(_item(
             "treatment-open", f"{t.name}:{t.date}",
             f"{t.name} (from {show_date(file, t.date)}) is recorded with no end date, and "
-            f"{later.name} started later, on {show_date(file, later.date)}.",
+            f"{later.name} started later, on {show_date(file, later.date)}{tail}.",
             [_side(file, later, f"started {show_date(file, later.date)}"),
              _side(file, t, "no end date recorded")]))
     return out
 
 
-def _is_diagnosis(e) -> bool:
-    return "diagnos" in e.name.lower() or e.source == "FHIR Condition"
+def _is_diagnosis(e, diagnosis: str) -> bool:
+    """An event of type diagnosis, one whose name says so, or one named as the profile's
+    diagnosis (a FHIR Condition of the cancer; a comorbidity's Condition is none of these)."""
+    return (e.details.get("type") == "diagnosis" or "diagnos" in e.name.lower()
+            or (bool(diagnosis) and _norm(e.name) == diagnosis))
 
 
 def _before_diagnosis(file: PatientFile) -> list[dict]:
-    first = next((e for e in _dated(file, ("event",)) if _is_diagnosis(e)), None)
+    diagnosis = _norm(_text(file.profile.get("diagnosis")) or "")
+    first = next((e for e in _dated(file, ("event",)) if _is_diagnosis(e, diagnosis)), None)
     if first is None:
         return []
     dx = _side(file, first, f"diagnosis event of {show_date(file, first.date)}")
-    return [_item("before-diagnosis", e.id,
-                  f"{_label(file, e)} is dated before the earliest diagnosis event, {first.name} "
-                  f"of {show_date(file, first.date)}.",
-                  [dx, _side(file, e, f"dated {show_date(file, e.date)}")])
-            for e in _dated(file, TESTS) if e.date < first.date]
+    out, day = [], date.fromisoformat(first.date)
+    for e in _dated(file, TESTS):
+        days = (day - date.fromisoformat(e.date)).days
+        if days > BEFORE:
+            out.append(_item(
+                "before-diagnosis", e.id,
+                f"{_label(file, e)} is dated {days} days before the earliest diagnosis event, "
+                f"{first.name} of {show_date(file, first.date)}; more than {BEFORE} days is a "
+                "placeholder cutoff, not from a guideline.",
+                [dx, _side(file, e, f"dated {show_date(file, e.date)}")], BEFORE_SOURCE))
+    return out
 
 
 _CHECKS = {"doc-vs-doc": _doc_vs_doc, "doc-vs-profile": _doc_vs_profile,
@@ -363,10 +406,14 @@ def discrepancies(file: PatientFile) -> list[dict]:
 
 def _as_of(file: PatientFile) -> tuple[date, str] | None:
     """The date staleness is counted to: the version's date, or in a relative file (whose dates
-    count from a made-up anchor) the newest dated entry."""
+    count from a made-up anchor, or when the version's date cannot be read) the newest dated
+    entry."""
     if file.dates != "relative":
-        day = date.fromisoformat(file.latest.created[:10])
-        return day, f"version {file.latest.n} of {day.isoformat()}"
+        try:
+            day = datetime.fromisoformat(file.latest.created).date()
+            return day, f"version {file.latest.n} of {day.isoformat()}"
+        except (TypeError, ValueError):
+            pass  # a hand-edited timestamp: count to the newest entry instead
     dated = _dated(file, TESTS + ("treatment", "procedure", "event", "record"))
     if not dated:
         return None
@@ -470,10 +517,12 @@ def methods() -> list[dict]:
         if r.name != "marker-vs-imaging":
             out.append(row(r, r.compares, r.source, applies))
             continue
+        # only rise rules: another kind of rule added to labs.RULES later is not read here
+        rises = [x for x in labs.RULES if isinstance(x, labs.RiseRule)]
         out += [row(r, f"{r.compares}; the rise is the labs rule {x.name}", x.source,
                     f"{', '.join(x.analytes)} in {', '.join(x.cancers)} cancer")
-                for x in labs.RULES] or [row(r, r.compares, None, "no cancer yet: no rise rule "
-                                                                  "with a source is shipped")]
+                for x in rises] or [row(r, r.compares, None, "no cancer yet: no rise rule with a "
+                                                             "source is shipped")]
     return out
 
 

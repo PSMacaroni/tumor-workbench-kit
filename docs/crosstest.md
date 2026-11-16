@@ -14,15 +14,15 @@ order in time. Reference material (`evidence` entries) is never a test here.
 
 | Rule | Compares | Alert |
 |---|---|---|
-| `doc-vs-doc` | the same fact name with a different value in two documents; the newest statement against the newest earlier one that differs, with both sentences | yes |
-| `doc-vs-profile` | the newest document's value of a fact named like a profile field (stage, diagnosis, a biomarker) against the profile; a stage is compared by group and letter, and a stage text with no group is not compared | yes |
-| `marker-vs-imaging` | a raised labs rise alert while the newest stated imaging read is response or stable; or progression while every marker with a rise rule is flat or falling. Only for a cancer the labs workbench has a rise rule with a source for (today: EGTM, breast) | yes |
+| `doc-vs-doc` | the same fact name (in any case) with a different value in two documents; the newest statement against the newest earlier one that differs, with both sentences. No alert, because the documents workbench raises `doc:<name>:conflict` for the same disagreement | no |
+| `doc-vs-profile` | the newest document's value of a fact named like a profile field (stage, diagnosis, a biomarker) against the profile; a stage is compared by group and letter (stage 0 only after the word "stage" or as the whole value), a stage text with no group is not compared, a diagnosis agrees when one text holds the other, and a biomarker must match word for word, so "positive" and "Positive (95%)" are reported | yes |
+| `marker-vs-imaging` | a raised labs rise alert while the newest stated imaging read is response or stable; or progression while every marker with a rise rule is flat or falling, counting a marker only when its newer value is dated on or after the previous stated read. Only for a cancer the labs workbench has a rise rule with a source for (today: EGTM, breast) | yes |
 | `variant-gone` | a variant in an earlier sequencing result and absent from the newest one; the sentence says whether the assays match, and when the later panel does not list the gene | yes |
-| `treatment-open` | a treatment with no end date while a later treatment line has started | no |
-| `before-diagnosis` | a test result dated before the earliest diagnosis event (an event whose name mentions a diagnosis, or a FHIR Condition) | no |
+| `treatment-open` | a treatment with no end date while a later treatment has started. When both state their `line`, only a later one of a higher line counts; when either does not, the sentence says the two may be given together | no |
+| `before-diagnosis` | a test result dated more than 90 days before the earliest diagnosis event (an event of type `diagnosis`, one whose name mentions a diagnosis, or one named as the profile's diagnosis, so a comorbidity's FHIR Condition is not taken for it). The 90 days is a placeholder (`BEFORE_SOURCE`) and the sentence says so; the work-up is routinely dated days before the diagnosis | no |
 
 A disagreement is `observed`: both sides are in the record. An alert has consequence 2, the
-rule's trust (moderate for all four, with the reason) and opens the newer of its entries. The
+rule's trust (moderate for all three, with the reason) and opens the newer of its entries. The
 marker rule's alert carries the labs rise rule's `Source` as its threshold; the others rest on
 observed facts and have none.
 
@@ -50,8 +50,9 @@ itself, with each `details` value type-checked, so a hand-edited file does not c
 calls `timeline.all_findings`, `timeline.all_alerts` or `workbench.load_all`: it is registered
 among the workbenches, so that would recurse.
 
-To add a rule, add a `Rule` to `RULES` (or `GAP_RULES`) and its function to `_CHECKS`. A rule from
-a source about one cancer sets `cancers` and a `Source`.
+To add a comparison, add a `Rule` to `RULES` and its function to `_CHECKS`. A gap check is written
+into `gaps()` itself; add its `Rule` to `GAP_RULES` so the Methods page lists it. A rule from a
+source about one cancer sets `cancers` and a `Source`.
 
 ## Where it came from
 

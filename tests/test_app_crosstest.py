@@ -65,6 +65,24 @@ def test_a_button_opens_the_side_entry_and_the_profile_side_opens_the_file(tmp_p
     assert "file" in str(at.query_params["view"])
 
 
+def test_outside_text_is_escaped_once(tmp_path, monkeypatch):
+    def report(name, day, value):
+        return Entry(kind="pathology", name=name, date=day, workbench="documents",
+                     details={"doc_type": "pathology report", "text": "",
+                              "facts": [{"name": "Margins", "value": value,
+                                         "sentence": f"Margins: {value}."}]})
+
+    file = new_file("P-0001", "Synthetic patient for a test", "breast", kind="synthetic")
+    file = add_version(file, [report("Biopsy & *core*", "2026-01-05", "clear")])
+    file = add_version(file, [report("Excision", "2026-02-10", "close & *2 mm*")])
+    Store(tmp_path).save(file)
+    at = run(tmp_path, monkeypatch, patient="P-0001", view="crosstest")
+    assert not at.exception
+    raw = shown(at)
+    assert r"close & \*2 mm\*" in raw and r"Biopsy & \*core\*" in raw  # one escape each
+    assert r"\\*" not in raw and "&amp;" not in raw
+
+
 def test_the_sidebar_names_the_page(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch, patient="SYN-CRC-001", view="file")
     assert not at.exception

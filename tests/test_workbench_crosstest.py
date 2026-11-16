@@ -80,8 +80,16 @@ def test_two_documents_that_disagree_are_shown_newest_first_with_both_sentences(
     assert (new["says"], old["says"]) == ("negative", "positive")
     assert new["date"] == "2026-02-10" and old["date"] == "2026-01-05"
     assert new["sentence"] == "HER2: negative." and old["sentence"] == "HER2: positive."
-    assert d["key"] == "crosstest:doc-vs-doc:HER2"
+    assert d["key"] == "crosstest:doc-vs-doc:her2"
     assert "Excision" in d["text"] and "Biopsy" in d["text"]
+    assert crosstest.alerts(file) == []  # the documents workbench raises this one
+
+
+def test_a_fact_name_in_another_case_is_the_same_fact():
+    file = make([doc("Biopsy", "2026-01-05", ("grade", "2"))],
+                [doc("Excision", "2026-02-10", ("Grade", "3"))])
+    [d] = rules(file, "doc-vs-doc")
+    assert d["key"] == "crosstest:doc-vs-doc:grade" and "state Grade differently" in d["text"]
 
 
 def test_documents_that_agree_or_one_document_give_nothing():
@@ -124,6 +132,9 @@ def test_a_document_that_differs_from_the_profile_is_shown_with_the_profile_side
     ("Stage III", "Stage IIB", True),
     ("Stage II", "Stage IIB", False),   # the profile names only the group
     ("cT2 cN0", "Stage IIB", False),    # no stage group to compare with
+    ("pT1 (0/3 nodes)", "Stage IIB", False),  # a node count is not stage 0
+    ("Stage 0", "Stage IIB", True),
+    ("0", "Stage IIB", True),
 ])
 def test_the_stage_is_compared_by_group_and_letter(profile_stage, stated, differ):
     file = make([doc("Excision", "2026-02-10", ("Stage", stated))],
@@ -144,6 +155,13 @@ def test_two_facts_on_one_profile_field_give_one_key():
     file = make([doc("Excision", "2026-02-10", ("HER2", "positive"), ("her2", "positive"))],
                 profile={"biomarkers": {"HER2": "negative"}})
     assert len(rules(file, "doc-vs-profile")) == 1
+
+
+def test_a_biomarker_worded_differently_is_reported():
+    file = make([doc("Excision", "2026-02-10", ("ER", "Positive (95%)"))],
+                profile={"biomarkers": {"ER": "positive"}})
+    assert len(rules(file, "doc-vs-profile")) == 1
+    assert "word for word" in crosstest.BY_NAME["doc-vs-profile"].compares
 
 
 def test_the_newest_document_is_compared_with_the_profile():
@@ -175,6 +193,15 @@ def test_a_rule_for_one_cancer_is_silent_on_another():
     assert not any(k.startswith("crosstest:one-value") for k in keys(rising("colorectal")))
 
 
+def test_the_marker_rule_ignores_a_withdrawn_scan_and_answers_as_of_a_version():
+    file = rising()
+    assert rules(file.at(2), "marker-vs-imaging") == []  # the scan, no labs yet
+    assert len(rules(file.at(3), "marker-vs-imaging")) == 1
+    scan_id = file.active[0].id
+    gone = add_version(file, withdraw=[scan_id], event="wrong file", now=NOW)
+    assert rules(gone, "marker-vs-imaging") == []
+
+
 def test_a_newer_progression_read_clears_it_and_no_rise_gives_nothing():
     later = add_version(rising(), [scan("2026-02-20", "progression")], now=NOW)
     assert rules(later, "marker-vs-imaging") == []  # CA 15-3 rose, so not "flat or falling"
@@ -190,6 +217,12 @@ def test_progression_while_every_marker_with_a_rule_is_flat_or_falling():
     assert "CA 15-3 26 to 24" in d["text"] and "CEA 2 to 2" in d["text"]
     one_up = add_version(file, [lab("2026-01-20", 2.5, "CEA", 5)], now=NOW)
     assert rules(one_up, "marker-vs-imaging") == []
+
+
+def test_markers_older_than_the_previous_read_do_not_count():
+    file = make([lab("2025-12-05", 26), lab("2026-01-10", 24), scan("2026-01-15", "stable"),
+                 scan("2026-02-01", "progression")])
+    assert rules(file, "marker-vs-imaging") == []  # 2026-01-10 is before the read of 01-15
 
 
 # ------------------------------------------------------------------------------ 4. variant gone
@@ -209,6 +242,22 @@ def test_different_assays_are_named_because_they_can_explain_it():
     assert "the assays differ (Panel A; Plasma panel)" in d["text"]
 
 
+def test_an_unrecorded_assay_and_a_panel_without_the_gene_are_said():
+    later = seq("T2", "2026-01-10", assay="")
+    later = replace(later, details={**later.details, "panel": ["PIK3CA", "ESR1"]})
+    file = make([seq("T1", "2025-01-10", ("TP53", "p.R175H"))], [later])
+    [d] = rules(file, "variant-gone")
+    assert "the assay is not recorded for both" in d["text"]
+    assert "the later sample's panel does not list TP53" in d["text"]
+
+
+def test_the_variant_rule_ignores_a_withdrawn_result_and_answers_as_of_a_version():
+    file = make([seq("T1", "2025-01-10", ("TP53", "p.R175H"))], [seq("T2", "2026-01-10")])
+    assert rules(file.at(2), "variant-gone") == [] and len(rules(file, "variant-gone")) == 1
+    gone = add_version(file, withdraw=[file.active[-1].id], event="wrong sample", now=NOW)
+    assert rules(gone, "variant-gone") == []
+
+
 def test_a_variant_seen_again_gives_nothing():
     file = make([seq("T1", "2025-01-10", ("TP53", "p.R175H"))],
                 [seq("T2", "2026-01-10", ("TP53", "p.R175H"), ("ESR1", "p.Y537S"))])
@@ -224,14 +273,64 @@ def test_a_treatment_with_no_end_date_while_a_later_line_started():
     assert not any("treatment-open" in a.key for a in crosstest.alerts(file))  # not alerted
     ended = make([rx("Letrozole", "2024-07-01", "2026-03-09"), rx("Fulvestrant", "2026-03-17")])
     assert rules(ended, "treatment-open") == []
+    assert "may be given together" in d["text"]  # neither states its line
 
 
-def test_a_result_dated_before_the_earliest_diagnosis_event():
-    file = make([event("Diagnosis: invasive carcinoma", "2026-01-10"), lab("2026-01-03", 18),
+def with_line(entry, line):
+    return replace(entry, details={**entry.details, "line": line})
+
+
+def test_two_treatments_of_one_line_give_nothing_and_a_higher_line_counts():
+    same = make([with_line(rx("Letrozole", "2024-07-01"), 1),
+                 with_line(rx("Palbociclib", "2024-08-01"), 1)])
+    assert rules(same, "treatment-open") == []
+    higher = make([with_line(rx("Letrozole", "2024-07-01"), 1),
+                   with_line(rx("Fulvestrant", "2026-03-17"), 2)])
+    [d] = rules(higher, "treatment-open")
+    assert "line 2 after line 1" in d["text"]
+
+
+@pytest.mark.parametrize("days_before, found", [(10, False), (200, True)])
+def test_a_result_long_before_the_diagnosis_event(days_before, found):
+    from datetime import date, timedelta
+
+    when = (date(2026, 1, 10) - timedelta(days=days_before)).isoformat()
+    file = make([event("Diagnosis: invasive carcinoma", "2026-01-10"), lab(when, 18),
                  lab("2026-01-12", 19), evidence()])
+    out = rules(file, "before-diagnosis")
+    assert bool(out) is found
+    if found:
+        assert out[0]["sides"][1]["date"] == when and "200 days" in out[0]["text"]
+        assert "placeholder" in out[0]["text"] and out[0]["threshold"].kind == "placeholder"
+    assert rules(make([lab(when, 18)]), "before-diagnosis") == []  # no diagnosis event
+
+
+def test_a_comorbidity_condition_is_not_taken_for_the_diagnosis():
+    import json
+
+    from tumorkit import intake
+
+    bundle = {"resourceType": "Bundle", "type": "collection", "entry": [{"resource": r} for r in [
+        {"resourceType": "Condition", "code": {"text": "Type 2 diabetes mellitus"},
+         "onsetDateTime": "2015-05-01"},
+        {"resourceType": "Condition", "code": {"text": "Adenocarcinoma of the colon"},
+         "stage": [{"summary": {"text": "Stage III"}}], "onsetDateTime": "2025-06-12"},
+        {"resourceType": "Observation", "code": {"text": "CEA"},
+         "effectiveDateTime": "2024-01-10", "valueQuantity": {"value": 3.1, "unit": "ng/mL"}}]]}
+    file = new_file("P-0001", "Synthetic test patient", "colorectal", kind="synthetic", now=NOW)
+    result = intake.load_all()["fhir"].read(json.dumps(bundle).encode(), filename="record.json",
+                                            file=file)
+    assert not result.rejected
+    file, _ = intake.ingest(file, result, "Record received", now=NOW)
     [d] = rules(file, "before-diagnosis")
-    assert d["sides"][1]["date"] == "2026-01-03"
-    assert rules(make([lab("2026-01-03", 18)]), "before-diagnosis") == []  # no diagnosis event
+    assert "Adenocarcinoma of the colon" in d["text"] and "diabetes" not in d["text"]
+    assert d["sides"][1]["date"] == "2024-01-10"
+
+
+def test_an_event_of_type_diagnosis_counts_whatever_its_name():
+    dx = replace(event("Biopsy-proven carcinoma", "2026-01-10"),
+                 details={"note": "", "type": "diagnosis"})
+    assert len(rules(make([dx, lab("2025-06-01", 18)]), "before-diagnosis")) == 1
 
 
 # -------------------------------------------------------------------------------------- gaps
@@ -272,7 +371,18 @@ def test_keys_are_stable_across_versions():
     file = make([doc("Biopsy", "2026-01-05", ("HER2", "positive"))],
                 [doc("Excision", "2026-02-10", ("HER2", "negative"))])
     later = add_version(file, [rx("Letrozole", "2026-02-15")], now=NOW)
-    assert "crosstest:doc-vs-doc:HER2" in keys(file) & keys(later)
+    assert "crosstest:doc-vs-doc:her2" in keys(file) & keys(later)
+
+
+@pytest.mark.parametrize("created, as_of", [
+    ("20260301T090000+0000", "version 3 of 2026-03-01"),  # basic ISO form
+    ("not a timestamp", "the newest entry, 2025-01-10"),  # a hand edit: falls back
+])
+def test_a_hand_edited_version_date_does_not_crash_the_staleness(created, as_of):
+    file = make([scan("2023-12-20", "stable")], [seq("T1", "2025-01-10")])
+    file = replace(file, versions=file.versions[:-1] + (replace(file.latest, created=created),))
+    [g] = [g for g in crosstest.gaps(file) if g["rule"] == "stale"]
+    assert as_of in g["text"]
 
 
 def edited(file, kind, details):
@@ -320,7 +430,7 @@ def test_a_long_stage_text_is_read_quickly():
     assert time.perf_counter() - start < 1
 
 
-def test_findings_are_observed_with_unique_keys_and_alerts_cover_rules_one_to_four():
+def test_findings_are_observed_with_unique_keys_and_alerts_cover_rules_two_to_four():
     file = make([doc("Biopsy", "2026-01-05", ("HER2", "positive")), scan("2026-01-20", "stable"),
                  seq("T1", "2025-01-10", ("TP53", "p.R175H")), rx("Letrozole", "2024-07-01")],
                 [doc("Excision", "2026-02-10", ("HER2", "negative")), lab("2026-01-05", 18),
@@ -334,9 +444,9 @@ def test_findings_are_observed_with_unique_keys_and_alerts_cover_rules_one_to_fo
         "doc-vs-doc", "doc-vs-profile", "marker-vs-imaging", "variant-gone", "treatment-open"}
     raised = crosstest.alerts(file)
     assert {a.key.split(":")[1] for a in raised} == {
-        "doc-vs-doc", "doc-vs-profile", "marker-vs-imaging", "variant-gone"}
+        "doc-vs-profile", "marker-vs-imaging", "variant-gone"}
     assert all(a.consequence == 2 and a.evidence == "observed" for a in raised)
-    [a] = [a for a in raised if a.key == "crosstest:doc-vs-doc:HER2"]
+    [a] = [a for a in raised if a.key == "crosstest:doc-vs-profile:her2"]
     assert a.opens == ("documents", file.active[4].id) and a.date == "2026-02-10"
     assert crosstest.summary(file)["count"] == len(found)
 
@@ -365,12 +475,14 @@ def test_the_workbench_entry():
 
 
 def test_both_synthetic_patients_run_at_every_version():
-    out = {}
+    found, raised = {}, {}
     for file in synthetic.build():
         for n in range(1, len(file.versions) + 1):
             crosstest.findings(file.at(n)), crosstest.alerts(file.at(n))
-        out[file.id] = sorted(a.key for a in crosstest.alerts(file))
-    assert out == {"SYN-BREAST-001": ["crosstest:doc-vs-doc:Grade",
-                                      "crosstest:doc-vs-doc:Lymphovascular invasion",
-                                      "crosstest:doc-vs-doc:Tumor size"],
-                   "SYN-CRC-001": []}
+        found[file.id] = sorted(keys(file))
+        raised[file.id] = [a.key for a in crosstest.alerts(file)]
+    assert found == {"SYN-BREAST-001": ["crosstest:doc-vs-doc:grade",
+                                        "crosstest:doc-vs-doc:lymphovascular invasion",
+                                        "crosstest:doc-vs-doc:tumor size"],
+                     "SYN-CRC-001": []}
+    assert raised == {"SYN-BREAST-001": [], "SYN-CRC-001": []}
