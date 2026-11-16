@@ -185,6 +185,32 @@ def test_a_status_inside_a_checked_quote_is_the_quote():
     out = one('The surgical report states "Margins: negative, closest margin 4 mm."')
     assert out["supported"] and out["unpaired"] == []
 
+
+@pytest.mark.parametrize("item, ok", [
+    ({"evidence": "hypothesis", "statement": "HER2 positive in a cohort"}, False),
+    ({"evidence": "observed", "text": "not HER2 positive"}, False),  # the quote is a substring
+    ({"evidence": "observed", "text": "HER2 positive"}, True),
+])
+def test_a_quote_does_not_ground_the_status_inside_it(item, ok):
+    results = [{"tool": "t", "items": [{"ref": "x", **item}]}]
+    [out] = grounding.check('The record states "HER2 positive".', results)
+    assert out["supported"] is ok, out
+
+
+def test_a_word_for_word_quote_of_a_negated_status_is_supported():
+    results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed",
+                                        "text": "not HER2 positive"}]}]
+    [out] = grounding.check('The record states "not HER2 positive".', results)
+    assert out["supported"], out
+
+
+def test_non_small_cell_is_not_a_negation():
+    results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed",
+                                        "text": "EGFR positive"}]}]
+    [out] = grounding.check("The non-small cell lung cancer is EGFR positive.", results)
+    assert out["supported"], out
+
+
 @pytest.mark.parametrize("sentence, loose", [
     ("The tumor is ER positive and triple-negative.", "triple-negative"),
     ("HER2 is negative, so the tumor is triple-negative.", "triple-negative"),
@@ -197,7 +223,8 @@ def test_each_status_word_is_decided_on_its_own(sentence, loose):
 
 
 @pytest.mark.parametrize("stored", ["HER2 is not positive", "not HER2 positive",
-                                    "non-HER2-positive", "without HER2 positive staining"])
+                                    "non-HER2-positive", "non HER2 positive",
+                                    "without HER2 positive staining"])
 def test_a_negated_status_in_the_results_grounds_nothing(stored):
     results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed", "text": stored}]}]
     for sentence in ("The tumor is HER2-positive.", "The tumor is HER2-negative."):

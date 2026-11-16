@@ -17,7 +17,10 @@ A sentence is supported when each of these that it holds is found in the tool re
   wild-type), or a list of names (ER and HER2 negative, ER/PR positive, positive for ER and PR):
   every name with that word, together in one string of an observed item of the results, or as
   a field and its value ({"HER2": "negative"}). Reference material (a hypothesis) cannot ground
-  a status, and neither can a result that negates it ("HER2 is not positive"). Each status word
+  a status, and neither can a result that negates it ("HER2 is not positive"); a negation after
+  the status in a result ("HER2 positive: not confirmed") is not seen. A status inside a quote
+  is looked up like any other: the quote's words being in the results does not ground it. Each
+  status word
   is decided on its own: one stated with no recognised name ("margins are positive"), a negated
   one, and "triple-negative" (it names no marker) make the sentence not supported
   (``unpaired``), even when another status in it pairs with a name. So a note states the value,
@@ -55,7 +58,8 @@ STATUS_AFTER = re.compile(r"\b(" + _STATUS_WORDS + r") for (" + _LIST + r")", re
 STATED = re.compile(r"\btriple[- ]negative\b|\b(?:" + _STATUS_WORDS + r")\b", re.I)
 _JOINER = re.compile(_JOIN)
 NOT_FACTS = ("version", "consequence", "n", "day")  # bookkeeping, not facts about the patient
-NEGATION = re.compile(r"\b(?:not|no|never|without)\b|\bnon-?$", re.I)
+# "non" counts only right before the name: "non-small cell ... EGFR positive" is no negation
+NEGATION = re.compile(r"\b(?:not|no|never|without)\b|\bnon[- ]?$", re.I)
 CLAUSE = re.compile(r"[;.!?\n]")
 _STATUS_VALUE = re.compile(r"\s*(" + _STATUS_WORDS + r")\b", re.I)
 QUOTED = re.compile(r'"([^"\n]{1,300})"|“([^”\n]{1,300})”')
@@ -328,7 +332,7 @@ def _missing(sentence: str, ev: Evidence, a: dict) -> list[str]:
     out += [w for v, d, u, w in numbers(sentence) if u is not None and not ev.has_number(v, d, u)]
     out += [w for v, d, _, w in a["bare"] if not ev.has_bare(v, d, a)]
     out += [t for t in a["names"] if not name_found(t, ev.tokens)]
-    out += [w for got, w, _ in statuses_in(QUOTED.sub(" ", sentence))
+    out += [w for got, w, _ in statuses_in(sentence)  # quoted or not: a quote grounds no status
             if not all(p in ev.statuses for p in got)]
     out += [f'"{q}"' for q in a["quotes"] if q not in ev.blob]
     out += [u for u in links(sentence) if u.lower().rstrip("/") not in ev.blob]
@@ -345,7 +349,7 @@ def check(note_text: str, tool_results) -> list[dict]:
             text = s.translate(HYPHENS)
             a = anchors(text)
             missing = _missing(text, ev, a)
-            loose = unpaired(text)  # a status inside a quote is checked as the quote
+            loose = unpaired(text)  # leaves quotes out; _missing looks a quoted status up
             recommends = list(dict.fromkeys(m.group(0).strip()[:QUOTE]
                                             for m in RECOMMENDS.finditer(text)))
             checked = any(a[k] for k in ("dates", "names", "numbers", "bare", "quotes", "links"))

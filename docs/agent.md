@@ -79,7 +79,10 @@ refused. Keep the ledger on a local disk, not a network share.
   positive, positive for ER and PR): every name with that word must be found together in one
   string of an observed item, or as a field and its value. Saved reference material (a
   hypothesis) cannot ground a status, and neither can a result that negates it ("HER2 is not
-  positive", "non-HER2-positive"). Each status word is decided on its own: one stated with no
+  positive", "non-HER2-positive"). The negation is looked for before the status only: a result
+  that takes the status back afterwards ("HER2 positive: not confirmed") is not seen, and still
+  grounds it. A status inside a quote is looked up like any other; the quote's words being in
+  the results does not ground it. Each status word is decided on its own: one stated with no
   recognised name ("margins are positive"), a negated one, and "triple-negative" (it names no
   marker) withhold the sentence (`unpaired`), even when another status in it pairs with a name.
   So a note should state the value, not "high", "low", "positive" or "negative", for anything
