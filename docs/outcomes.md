@@ -14,17 +14,23 @@ An event's `details.type` is one of `diagnosis`, `progression`, `recurrence`, `d
 reads a treatment's `drugs` (names separated by `;`), `line` (a whole number from 1) and
 `stopped for` (one of `model.STOP_REASONS`). A bad value, or one of these columns filled on a row
 of another kind, refuses the row with the reason; a file without these columns reads exactly as
-before. A file with no typed events still has endpoints, but nothing in it counts as an event.
+before. A row with more filled cells than the header has columns is refused: in a file split by
+semicolons, a drugs cell such as `"drug a;drug b"` must be in quotes. A file with no typed events still has endpoints, but nothing in it counts as an event.
 
 ## `endpoints(file, *, origin="diagnosis")`
 Planned entries and reference material (evidence) are not part of the course and are skipped.
 
 | Part | Rule |
 |---|---|
-| origin | the earliest event of type diagnosis (`origin="diagnosis"`) or the first treatment's start (`origin="treatment"`); else the earliest dated entry. `origin.how` says which and `origin.fallback` is true for the last case |
-| death | the earliest event of type death; one dated before the origin makes the file unusable (a `reason`) |
+| origin | the earliest dated event of type diagnosis (`origin="diagnosis"`; with two or more, `origin.how` says the earliest was used) or the first treatment's start (`origin="treatment"`); else the earliest dated entry. `origin.how` says which and `origin.fallback` is true for the last case |
+| death | the event of type death; one dated before the origin makes the file unusable (a `reason`) |
 | progression | the earliest event of type progression or recurrence dated after the origin |
-| last contact | the latest dated entry: the last event of type last contact when it is the latest; an entry dated later shows the patient was seen later, and its date is used (`last_contact.how` says so) |
+| last contact | the latest date an entry records (its date, or a treatment's end date): the last event of type last contact when it is the latest; an entry dated later shows the patient was seen later, and its date is used. Never after the death: entries dated later are counted in `last_contact.how` |
+
+**What the record cannot decide gets a reason, not numbers.** A death event with no date, or
+death events giving different dates: `os` and `pfs` are `{reason}`. A progression or recurrence
+event with no date, or one dated after the death: `pfs` is `{reason}`. An undated death is never
+read as "no death recorded".
 
 Each of `os` and `pfs` is `{days, event, censored_at, entry_ids, how}`:
 
@@ -79,29 +85,34 @@ V_jl = −d n_j n_l (n − d) / (n² (n − 1)). The statistic is (O − E)' V�
 but the last, with groups − 1 degrees of freedom (for two groups, (O − E)² / V). The p-value is
 the chi-square tail, the regularized upper incomplete gamma function Q(df/2, x/2): `math.erfc`
 for one degree of freedom, else its series or continued fraction (Press et al., Numerical
-Recipes, 3rd ed., 2007, section 6.2). A reason instead when there are fewer than two groups, a
+Recipes, 3rd ed., 2007); 0 for an infinite statistic, NaN for NaN. A reason instead when there are fewer than two groups, a
 group is empty, no one has an event, a group has nobody at risk at any event time, or the input
 is refused.
 
 ### Restricted mean survival time (Royston and Parmar 2013)
-The area under the step curve from 0 to `tau`. Standard error (Klein and Moeschberger 2003,
-section 4.5): sqrt(Σ over event times t_i < tau of A_i² d_i / (n_i (n_i − d_i))), A_i the area
+The area under the step curve from 0 to `tau`. Standard error (Klein and Moeschberger 2003):
+sqrt(Σ over event times t_i < tau of A_i² d_i / (n_i (n_i − d_i))), A_i the area
 from t_i to `tau`. `tau` above 0 and not past the longest follow-up (unless the curve has reached
 0). Choose `tau` before looking at the curves; the page does not show a restricted mean for that
 reason.
 
 ### `compare` and the guard against immortal time
 `by` is a profile key (its value as text, a number or yes/no names the group) or a function of a
-file. Files are left out, each with its reason, when they have no usable endpoint, no value for
-the grouping, or the grouping raises on them.
+file. Files are left out, each with its reason, when they have no usable origin, the chosen
+endpoint has a reason (above), there is no value for the grouping, or the grouping raises on
+them.
 
 **A grouping known only after time zero** (a response, a later treatment) is flagged by the
-caller with `after_origin=True` and refused without `landmark_days`: compared from time zero,
-one group gets the event-free time it had to survive to join it (immortal time bias; Suissa
-2008). With a landmark L (Anderson, Cain and Gelber 1983): a file whose event or censoring is on
-or before day L is left out, time starts at L, and a grouping function is given a copy of the
-file holding only the entries dated up to day L, so it can only use what was known then. A
-profile key has no date in the patient's course; the result says it is read as it is now.
+caller with `after_origin=True`. It must be a function of the file, and it is refused without
+`landmark_days`: compared from time zero, one group gets the event-free time it had to survive
+to join it (immortal time bias; Suissa 2008). With a landmark L (Anderson, Cain and Gelber
+1983): a file whose event or censoring is on or before day L is left out, time starts at L, and
+the grouping function is given a copy of the file holding only the entries dated up to day L,
+so it can only use what was known then. A profile key flagged `after_origin` is refused even
+with a landmark: the profile holds what the file says today and has no date in the patient's
+course, so a patient who responded on day 200 would count as a responder at a day-120
+landmark. An unflagged profile key with a landmark is allowed, and the result says the profile
+is read as it is now.
 
 **Synthetic files are never mixed with public or local files in one curve**: when both are
 present the synthetic ones are left out and the result says so. When every file is synthetic,
@@ -112,25 +123,30 @@ little. That 10 is a display rule of this kit (`SMALL_GROUP`, a placeholder), no
 
 ## The page
 With no file open: a field to group by (cancer, or any profile key holding text, a number or
-yes/no), the endpoint (OS or PFS), a box to flag a field known only after the origin, and a
-landmark in days. Then the curves with their 95% bands and censoring ticks, the risk table
-(number at risk with events so far in brackets), the medians with their intervals, the log-rank
+yes/no), the endpoint (OS or PFS), and a box to flag a field known only after the origin. A
+landmark in days is offered only for a grouping the kit can read as at the landmark (cancer,
+a function of the file); a flagged profile field shows the reason instead. Then the curves with
+their 95% bands and censoring ticks, the risk table (number at risk with events so far in
+brackets), the medians with their intervals, the log-rank
 test with observed and expected events, the files left out with their reasons, and the sources.
 With a file open: its origin, death, progression and last contact with the entry each comes
-from, and its OS and PFS with how each was decided.
+from, and its OS and PFS with how each was decided, or a warning naming what the record cannot
+decide.
 
 ## Checked against
-The 6-MP leukemia remission data (Freireich et al. 1963, as listed by Gehan 1965), weeks:
+The 6-MP leukemia remission data (Freireich et al. 1963, as listed by Gehan 1965), weeks, the
+example most survival textbooks use. Every value below was reproduced by independent
+computation: lifelines 0.30.3, run outside the suite, and hand arithmetic.
 
-| Quantity | Value | Reference |
+| Quantity | Value | Reproduced by |
 |---|---|---|
-| S(t), Greenwood SE, 6-MP arm | 0.857 (0.076) … 0.448 (0.135) | Klein and Moeschberger 2003, Table 4.1B |
-| log(−log) 95% intervals | 6 weeks: 0.620 to 0.952; 23 weeks: 0.188 to 0.680 | lifelines 0.30.3, run outside the suite |
-| medians | 6-MP 23 (13 to not reached); placebo 8 (4 to 11) | Kleinbaum and Klein 2012 (medians); lifelines (intervals) |
-| log-rank | chi-square 16.793, 1 df, p = 0.0000417; observed 9 and 21, expected 19.25 and 10.75 | Kleinbaum and Klein 2012, chapter 2 |
+| S(t), Greenwood SE, 6-MP arm | 0.857 (0.076) … 0.448 (0.135) | lifelines `KaplanMeierFitter` |
+| log(−log) 95% intervals | 6 weeks: 0.620 to 0.952; 23 weeks: 0.188 to 0.680 | lifelines (its exponential Greenwood interval) |
+| medians | 6-MP 23 (13 to not reached); placebo 8 (4 to 11) | lifelines `median_survival_times` |
+| log-rank | chi-square 16.793, 1 df, p = 0.0000417; observed 9 and 21, expected 19.25 and 10.75 | lifelines `logrank_test` |
 | three groups | 24.353, 2 df | lifelines `multivariate_logrank_test` |
-| restricted mean to 35 weeks | 23.287 (SE 2.827) | the area by hand; the SE by Klein and Moeschberger's formula |
-| chi-square tail | 0.05 at the tabled 95th percentiles for 1, 2, 3, 4, 10 df | standard tables; closed forms for 2 and 4 df |
+| restricted mean to 35 weeks | 23.287 (SE 2.827) | the area by hand and lifelines; the SE by hand with Klein and Moeschberger's formula |
+| chi-square tail | 0.05 at the tabled 95th percentiles for 1, 2, 3, 4, 10 df | scipy `chi2.sf`; closed forms for 1, 2 and 4 df |
 
 ## Known limits
 - PFS does not apply the FDA's further censoring rules: a new anticancer therapy started before
@@ -139,5 +155,8 @@ The 6-MP leukemia remission data (Freireich et al. 1963, as listed by Gehan 1965
   count.
 - One origin per call; `compare` always counts from the diagnosis event (else the earliest dated
   entry) and its notes say how many files fell back.
+- No intake route dates an entry with the day of import (the routes take the date the source
+  gives, or none), so the last contact is not stretched to an import day; evidence entries carry
+  their lookup day in `details.fetched`, have no date and are skipped anyway.
 - No Cox regression, competing risks (Aalen-Johansen) or confidence interval for a difference in
   restricted means yet.

@@ -106,6 +106,18 @@ def test_bad_values_in_the_new_columns_refuse_the_row_with_the_reason():
     assert "t" * 40 in long.reason and "t" * 41 not in long.reason
 
 
+def test_a_row_with_more_cells_than_the_header_is_refused():
+    data = (b"date;kind;name;drugs\n"
+            b"2025-02-01;treatment;Synthetic doublet;drug a;drug b\n"       # row 2: not quoted
+            b'2025-03-01;treatment;Synthetic doublet;"drug a;drug b"\n'     # row 3: quoted
+            b"2025-04-01;event;Synthetic event;;\n")                        # row 4: empty extra
+    r = timeline_csv.read(data)
+    assert [x.what for x in r.rejected] == ["row 2"]
+    assert "5 cells under 4 columns" in r.rejected[0].reason
+    assert "must be in quotes" in r.rejected[0].reason
+    assert [e.details.get("drugs") for e in r.entries] == [["drug a", "drug b"], None]
+
+
 def test_files_without_the_new_columns_read_as_before():
     r = timeline_csv.read(timeline_csv.ADAPTER.example)
     assert [e.details for e in r.entries] == [

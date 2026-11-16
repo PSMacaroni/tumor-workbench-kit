@@ -5,8 +5,10 @@ optional ``end date`` or ``end day`` or ``end month``, ``intent``, ``note``. Opt
 ``type`` (one of ``model.EVENT_TYPES``, which ``tumorkit.outcomes`` reads). Optional for a
 treatment: ``drugs`` (names separated by ``;``), ``line`` (a whole number from 1) and
 ``stopped for`` (one of ``model.STOP_REASONS``). A bad value, or one of these on a row of another
-kind, refuses the row with the reason. Lines starting with ``#`` before the header are skipped. A
-spreadsheet export reads as well: a byte-order mark, semicolons or tabs, CRLF and blank lines.
+kind, refuses the row with the reason. A row with more filled cells than the header has columns
+is refused: in a file split by semicolons, a drugs cell must be in quotes. Lines starting with
+``#`` before the header are skipped. A spreadsheet export reads as well: a byte-order mark,
+semicolons or tabs, CRLF and blank lines.
 """
 
 from __future__ import annotations
@@ -136,6 +138,11 @@ def read(data, *, filename="", file=None) -> Result:
                          f"{', '.join(COLUMNS)})")
     for n, cells in enumerate(rows[1:], start=2):  # the header is row 1
         if not any(c.strip() for c in cells):
+            continue
+        if any(c.strip() for c in cells[len(header):]):
+            out.rejected.append(Rejected(f"row {n}", f"{len(cells)} cells under {len(header)} "
+                                         "columns (a value holding the delimiter, such as drugs "
+                                         "in a file split by ;, must be in quotes)"))
             continue
         row = {h: c.strip() for h, c in zip(header, cells, strict=False)}
         try:

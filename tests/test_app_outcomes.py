@@ -66,10 +66,26 @@ def test_a_grouping_known_after_the_origin_needs_a_landmark(tmp_path, monkeypatc
     at = run(tmp_path, monkeypatch)
     at.selectbox(key="outcomes-by").set_value("responded").run()
     at.checkbox(key="outcomes-after").check().run()
+    # a profile field cannot be read as at a landmark: no landmark is offered, the reason is
+    assert "has no date in the patient's course" in said(at.warning)
+    assert not at.get("vega_lite_chart") and not at.number_input
+    at.selectbox(key="outcomes-by").set_value("cancer").run()   # a grouping function
     assert "immortal time bias" in said(at.warning) and not at.get("vega_lite_chart")
+    assert "landmark_days" not in said(at.warning)
     at.number_input(key="outcomes-landmark").set_value(120).run()
     assert not at.exception and "immortal time bias" not in said(at.warning)
     assert "Landmark analysis" in text(at) and at.get("vega_lite_chart")
+
+
+def test_an_endpoint_the_record_cannot_decide(tmp_path, monkeypatch):
+    f = make("SYN-D1", [event("2024-01-10", "Dx", "diagnosis"), lab("2024-03-01"),
+                        event(None, "Synthetic death, date not given", "death")])
+    at = run(tmp_path, monkeypatch, patient="SYN-D1", files=[f])
+    assert not at.exception
+    assert "the death event e0003 has no date" in said(at.warning)
+    assert "no numbers" in text(at) and "unclear" in text(at)
+    at = run(tmp_path, monkeypatch, files=[f, *cohort()])
+    assert "overall survival: the death event e0003 has no date" in text(at)
 
 
 def test_files_left_out_say_why(tmp_path, monkeypatch):

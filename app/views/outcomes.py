@@ -109,8 +109,10 @@ def _across(store) -> None:
                        key="outcomes-endpoint")
     after = st.checkbox("This field is known only after the origin (a response, a later "
                         "treatment)", key="outcomes-after")
-    landmark = st.number_input("Landmark, days after the origin (0: none)", min_value=0,
-                               value=0, step=30, key="outcomes-landmark")
+    landmark = 0  # offered only for a grouping that can be read as at the landmark (a function)
+    if after and field == "cancer":
+        landmark = st.number_input("Landmark, days after the origin (0: none)", min_value=0,
+                                   value=0, step=30, key="outcomes-landmark")
     r = outcomes.compare(files, cancer if field == "cancer" else field, endpoint=endpoint,
                          landmark_days=landmark or None, after_origin=after)
     if "reason" in r:
@@ -153,7 +155,12 @@ def _one(file) -> None:
         st.warning(ui.esc(f"No endpoints for this file: {ep['reason']}."))
         return
     st.markdown(f"{ui.evidence(ep['evidence'])} {ui.esc(ep['text'])}")
-    if ep["origin"]["fallback"] and ep["death"] is None and ep["progression"] is None:
+    unclear = {"os": ep["os"].get("reason"), "pfs": ep["pfs"].get("reason")}
+    for k, why in unclear.items():
+        if why:
+            st.warning(ui.esc(f"{LABEL[k]}: the record cannot decide it ({why})."))
+    if (ep["origin"]["fallback"] and ep["death"] is None and ep["progression"] is None
+            and not any(unclear.values())):
         st.caption("This file records no event with a type (diagnosis, progression, recurrence, "
                    "death, last contact): time counts from its earliest entry and nothing counts "
                    "as an event. A timeline CSV's type column records them.")
@@ -161,19 +168,23 @@ def _one(file) -> None:
     def when(d):
         return ui.code(show_date(file, d)) if d else ""
 
-    rows = [("Origin", ep["origin"], ep["origin"]["how"]),
-            ("Death", ep["death"], "an event of type death"),
+    rows = [("Origin", ep["origin"], ep["origin"]["how"], None),
+            ("Death", ep["death"], "an event of type death", unclear["os"]),
             ("Progression", ep["progression"], "the first event of type progression or "
-                                               "recurrence after the origin"),
-            ("Last contact", ep["last_contact"], ep["last_contact"]["how"])]
-    ui.table([{"What": ui.esc(what), "Date": when(x["date"]) if x else "none recorded",
-               "Entry": ui.code(x["entry_id"]) if x else "", "From": ui.esc(how)}
-              for what, x, how in rows])
+                                               "recurrence after the origin", unclear["pfs"]),
+            ("Last contact", ep["last_contact"], ep["last_contact"]["how"], None)]
+    ui.table([{"What": ui.esc(what),
+               "Date": when(x["date"]) if x else ("unclear" if problem else "none recorded"),
+               "Entry": ui.code(x["entry_id"]) if x else "", "From": ui.esc(problem or how)}
+              for what, x, how, problem in rows])
     st.markdown("#### Endpoints")
     ui.table([{"Endpoint": ui.esc(LABEL[k]), "Days": ui.esc(ep[k]["days"]),
                "Status": "event" if ep[k]["event"] else f"censored at {when(ep[k]['censored_at'])}",
                "Entries": " ".join(ui.code(i) for i in ep[k]["entry_ids"]),
-               "How": ui.esc(ep[k]["how"])} for k in ("os", "pfs")])
+               "How": ui.esc(ep[k]["how"])} if not unclear[k] else
+              {"Endpoint": ui.esc(LABEL[k]), "Days": "", "Status": "no numbers",
+               "Entries": "", "How": ui.esc(f"The record cannot decide it: {unclear[k]}.")}
+              for k in ("os", "pfs")])
     st.caption("Rule: " + ui.source(ep["source"]))
     ui.button("Curves across every file", "outcomes-across", view="outcomes")
 

@@ -53,17 +53,17 @@ SOURCES = {
     "greenwood": Source(LITERATURE, "Greenwood M. The natural duration of cancer. Reports on "
                                     "Public Health and Medical Subjects 33. London: HMSO, 1926"),
     "log-log interval": Source(LITERATURE, "Kalbfleisch JD, Prentice RL. The Statistical Analysis "
-                                           "of Failure Time Data, 2nd ed. Wiley, 2002, section "
-                                           "4.3 (the log(-log) transform)"),
+                                           "of Failure Time Data, 2nd ed. Wiley, 2002 (the "
+                                           "log(-log) transform)"),
     "median interval": Source(LITERATURE, "Brookmeyer R, Crowley J. A confidence interval for the "
                                           "median survival time. Biometrics 1982;38:29-41"),
     "log-rank": Source(LITERATURE, "Mantel N. Evaluation of survival data and two new rank order "
                                    "statistics arising in its consideration. Cancer Chemother Rep "
                                    "1966;50:163-170; Peto R, Peto J. Asymptotically efficient rank "
                                    "invariant test procedures. J R Stat Soc A 1972;135:185-207"),
-    "rmst": Source(LITERATURE, "Royston P, Parmar MKB. Restricted mean survival time. BMC Med Res "
-                               "Methodol 2013;13:152; variance: Klein JP, Moeschberger ML. "
-                               "Survival Analysis, 2nd ed. Springer, 2003, section 4.5"),
+    "rmst": Source(LITERATURE, "Royston P, Parmar MKB. BMC Med Res Methodol 2013;13:152; "
+                               "variance: Klein JP, Moeschberger ML. Survival Analysis, 2nd ed. "
+                               "Springer, 2003"),
     "landmark": Source(LITERATURE, "Anderson JR, Cain KC, Gelber RD. Analysis of survival by "
                                    "tumor response. J Clin Oncol 1983;1:710-719; Suissa S. "
                                    "Immortal time bias in pharmaco-epidemiology. Am J Epidemiol "
@@ -71,9 +71,13 @@ SOURCES = {
 }
 GUARD = ("This grouping is known only after time zero (a response, a later treatment). Compared "
          "from time zero, one group gets the event-free time it had to survive to join it "
-         "(immortal time bias, Suissa 2008). Give landmark_days: patients still followed at the "
-         "landmark are grouped by what is known then, and time starts there (Anderson, Cain and "
-         "Gelber 1983).")
+         "(immortal time bias, Suissa 2008). Give a landmark in days after the origin: patients "
+         "still followed then are grouped by what is known then, and time starts there "
+         "(Anderson, Cain and Gelber 1983).")
+PROFILE_AFTER = ("A profile field holds what the file says today and has no date in the "
+                 "patient's course, so it cannot show what was known at a landmark. A grouping "
+                 "known only after the origin needs a function of the file, which is given the "
+                 "file as it stood at the landmark.")
 DESCRIBES = "a description of these records, not a prediction for any patient"
 
 
@@ -92,86 +96,133 @@ def endpoints(file: PatientFile, *, origin: str = "diagnosis") -> dict:
     """The file's origin, death, progression and last contact, and its ``os`` and ``pfs``, each
     {days, event, censored_at, entry_ids, how}; or {file, reason} when there is no usable
     origin. Planned entries and reference material are not part of the course and are skipped.
+    An endpoint the record cannot decide is {reason} instead of numbers: an undated or a
+    conflicting death (both endpoints), an undated progression or one dated after the death
+    (``pfs``).
 
     Origin: the earliest event of type diagnosis (``origin="diagnosis"``) or the first
-    treatment's start (``origin="treatment"``), else the earliest dated entry. Death: the
-    earliest event of type death. Progression: the earliest event of type progression or
-    recurrence after the origin. Last contact: the latest dated entry, which is the last event of
-    type last contact when one is the latest (an entry dated later shows the patient was seen
-    later, and its date is used)."""
+    treatment's start (``origin="treatment"``), else the earliest dated entry. Death: the event
+    of type death. Progression: the earliest event of type progression or recurrence after the
+    origin. Last contact: the latest date an entry records (its date, or a treatment's end
+    date), the last event of type last contact when one is the latest; never after the death."""
     if origin not in ORIGINS:
         return {"file": file.id, "reason": f"origin {str(origin)[:40]!r} is not one of "
                                            f"{', '.join(ORIGINS)}"}
-    dated = [e for e in by_date(file.active)
-             if e.kind not in REFERENCE_KINDS and e.status != PLANNED and is_date(e.date)]
+    course = [e for e in by_date(file.active)
+              if e.kind not in REFERENCE_KINDS and e.status != PLANNED]
+    dated = [e for e in course if is_date(e.date)]
     if not dated:
         return {"file": file.id, "reason": "no dated entry to count time from"}
-    typed = {t: [e for e in dated if e.kind == "event" and _type(e) == t] for t in EVENT_TYPES}
+    typed = {t: [e for e in course if e.kind == "event" and _type(e) == t] for t in EVENT_TYPES}
 
-    def when(e) -> str:
-        return show_date(file, e.date)
+    def when(d: str) -> str:
+        return show_date(file, d)
 
     def pick(e) -> dict | None:
         return None if e is None else {"date": e.date, "entry_id": e.id}
 
+    def seen(e) -> str:
+        """The latest date an entry shows the patient alive: a treatment's end date counts."""
+        return max(e.date, e.end_date) if is_date(e.end_date) else e.date
+
     if origin == "diagnosis":
-        found, what, missing = typed["diagnosis"], "the diagnosis event", "no diagnosis event"
+        found = [e for e in typed["diagnosis"] if is_date(e.date)]
+        what, missing = "the diagnosis event", "no dated diagnosis event"
+        if len(found) > 1:
+            what = f"the earliest of {len(found)} diagnosis events"
     else:
         found = [e for e in dated if e.kind == "treatment"]
         what, missing = "the start of the first treatment", "no treatment"
     start = found[0] if found else dated[0]
     start_how = what if found else f"the earliest dated entry ({missing} is recorded)"
-    death = typed["death"][0] if typed["death"] else None
-    progression = next((e for e in dated if _type(e) in ("progression", "recurrence")
-                        and e.kind == "event" and e.date > start.date), None)
-    last = dated[-1]
-    recorded = typed["last contact"][-1] if typed["last contact"] else None
-    if recorded is not None and recorded.date == last.date:
-        last, last_how = recorded, "the last contact event"
-    elif recorded is not None:
+
+    os_reason = pfs_reason = None
+    deaths = typed["death"]
+    undated = next((e for e in deaths if not is_date(e.date)), None)
+    death_dates = sorted({e.date for e in deaths if is_date(e.date)})
+    if undated is not None:
+        os_reason = f"the death event {undated.id} has no date"
+    elif len(death_dates) > 1:
+        os_reason = (f"{len(deaths)} death events give different dates "
+                     f"({', '.join(when(d) for d in death_dates)})")
+    death = deaths[0] if deaths and os_reason is None else None
+    if death is not None and death.date < start.date:
+        return {"file": file.id, "reason": f"the death ({when(death.date)}) is dated before the "
+                                           f"origin ({when(start.date)})"}
+    progressions = [e for e in course if e.kind == "event"
+                    and _type(e) in ("progression", "recurrence")]
+    undated = next((e for e in progressions if not is_date(e.date)), None)
+    late = next((e for e in progressions if death is not None and is_date(e.date)
+                 and e.date > death.date), None)
+    if os_reason is not None:
+        pfs_reason = os_reason
+    elif undated is not None:
+        pfs_reason = f"the {_type(undated)} event {undated.id} has no date"
+    elif late is not None:
+        pfs_reason = (f"the {_type(late)} of {when(late.date)} is dated after the death of "
+                      f"{when(death.date)}")
+    progression = next((e for e in progressions if is_date(e.date) and e.date > start.date),
+                       None)
+
+    last_date = max(seen(e) for e in dated)
+    at_last = [e for e in dated if seen(e) == last_date]
+    last = next((e for e in reversed(at_last) if e.kind == "event"
+                 and _type(e) == "last contact"), at_last[-1])
+    recorded = [e for e in typed["last contact"] if is_date(e.date)]
+    if _type(last) == "last contact" and last.kind == "event":
+        last_how = "the last contact event"
+    elif recorded:
         last_how = (f"the latest dated entry, later than the recorded last contact of "
-                    f"{when(recorded)}")
+                    f"{when(recorded[-1].date)}")
     else:
         last_how = "the latest dated entry (no last contact event is recorded)"
-    if death is not None and death.date < start.date:  # the last contact is never earlier
-        return {"file": file.id, "reason": f"the death ({when(death)}) is dated before the "
-                                           f"origin ({when(start)})"}
+    if last_date != last.date:
+        last_how += ", by the end date it records"
+    if death is not None and last_date > death.date:
+        later = sum(seen(e) > death.date for e in dated)
+        last, last_date = death, death.date
+        last_how = (f"the death; {count(later, 'entry records', 'entries record')} a later "
+                    "date")
 
-    if death is not None:
+    if os_reason is not None:
+        os_ = {"reason": os_reason}
+    elif death is not None:
         os_ = {"days": _days(start.date, death.date), "event": True, "censored_at": None,
                "entry_ids": [start.id, death.id], "how": f"from the origin to the recorded death "
-                                                        f"of {when(death)}"}
+                                                        f"of {when(death.date)}"}
     else:
-        os_ = {"days": _days(start.date, last.date), "event": False, "censored_at": last.date,
+        os_ = {"days": _days(start.date, last_date), "event": False, "censored_at": last_date,
                "entry_ids": [start.id, last.id],
-               "how": f"no death is recorded: censored at the last contact, {when(last)}, the "
-                      "latest date the record shows the patient alive"}
+               "how": f"no death is recorded: censored at the last contact, {when(last_date)}, "
+                      "the latest date the record shows the patient alive"}
     first = min((e for e in (progression, death) if e is not None), key=lambda e: e.date,
                 default=None)
-    scans = [e for e in dated if e.kind == "imaging" and start.date < e.date <= last.date]
-    if first is not None:
+    scans = [e for e in dated if e.kind == "imaging" and start.date < e.date <= last_date]
+    if pfs_reason is not None:
+        pfs = {"reason": pfs_reason}
+    elif first is not None:
         what = "death" if first is death else _type(first)
         pfs = {"days": _days(start.date, first.date), "event": True, "censored_at": None,
                "entry_ids": [start.id, first.id],
-               "how": f"from the origin to the recorded {what} of {when(first)}, the first of "
-                      "progression, recurrence or death"}
+               "how": f"from the origin to the recorded {what} of {when(first.date)}, the first "
+                      "of progression, recurrence or death"}
     elif scans:
         pfs = {"days": _days(start.date, scans[-1].date), "event": False,
                "censored_at": scans[-1].date, "entry_ids": [start.id, scans[-1].id],
                "how": f"no progression or death is recorded: censored at the last scan, "
-                      f"{when(scans[-1])}, the last disease assessment in the record"}
+                      f"{when(scans[-1].date)}, the last disease assessment in the record"}
     else:
-        pfs = {"days": _days(start.date, last.date), "event": False, "censored_at": last.date,
+        pfs = {"days": _days(start.date, last_date), "event": False, "censored_at": last_date,
                "entry_ids": [start.id, last.id],
                "how": f"no progression or death is recorded and no scan after the origin: "
-                      f"censored at the last contact, {when(last)}; with no assessment then, "
-                      "a progression may have gone unrecorded"}
+                      f"censored at the last contact, {when(last_date)}; with no assessment "
+                      "then, a progression may have gone unrecorded"}
     return {
         "file": file.id, "kind": file.kind,
         "origin": {"date": start.date, "entry_id": start.id, "how": start_how,
                    "fallback": not found},
         "death": pick(death), "progression": pick(progression),
-        "last_contact": {"date": last.date, "entry_id": last.id, "how": last_how},
+        "last_contact": {"date": last_date, "entry_id": last.id, "how": last_how},
         "os": os_, "pfs": pfs, "evidence": OBSERVED, "source": SOURCES["endpoints"],
         "text": f"Days from {start_how}, as the record states them. Censoring: overall "
                 "survival at the last date the record shows the patient alive; progression-"
@@ -306,7 +357,7 @@ def risk_table(curve, at_times) -> list[dict]:
 
 def rmst(curve, tau) -> dict:
     """The area under the curve from 0 to ``tau`` (the restricted mean survival time), with its
-    standard error (Klein and Moeschberger 4.5: the sum over event times up to ``tau`` of
+    standard error (Klein and Moeschberger 2003: the sum over event times up to ``tau`` of
     A² d / (n (n - d)), A the area from that time to ``tau``). ``tau`` must not pass the longest
     follow-up, unless the curve has reached 0."""
     if not _time_ok(tau) or tau == 0:
@@ -333,7 +384,11 @@ def rmst(curve, tau) -> dict:
 def _chi2_tail(x: float, df: int) -> float:
     """P(chi-square with ``df`` degrees of freedom > ``x``): the regularized upper incomplete
     gamma Q(df/2, x/2), by its series below a + 1 and its continued fraction above (Press WH et
-    al. Numerical Recipes, 3rd ed., 2007, section 6.2); erfc for one degree of freedom."""
+    al. Numerical Recipes, 3rd ed., 2007); erfc for one degree of freedom. NaN for NaN."""
+    if math.isnan(x):
+        return math.nan
+    if x == math.inf:
+        return 0.0
     if x <= 0:
         return 1.0
     if df == 1:
@@ -460,11 +515,12 @@ def _up_to(file: PatientFile, origin: str, days: float) -> PatientFile:
 def compare(files, by, *, endpoint: str = "os", landmark_days=None,
             after_origin: bool = False) -> dict:
     """Each group's curve, median and size, and the log-rank test across the groups, for files
-    grouped by ``by`` (a profile key, or a function of a file). Refuses a grouping flagged
-    ``after_origin`` unless ``landmark_days`` is given; with a landmark, files whose event or
-    censoring is on or before it are left out, time starts at it, and a function sees only the
-    entries dated up to it. Synthetic files are left out when other files are present. Says how
-    many files were left out and why, and when every file is synthetic."""
+    grouped by ``by`` (a profile key, or a function of a file). A grouping flagged
+    ``after_origin`` must be a function and needs ``landmark_days``; with a landmark, files whose
+    event or censoring is on or before it are left out, time starts at it, and a function sees
+    only the entries dated up to it. Files whose endpoint has a reason, and synthetic files when
+    other files are present, are left out. Says how many files were left out and why, and when
+    every file is synthetic."""
     if endpoint not in ENDPOINTS:
         return {"reason": f"endpoint {str(endpoint)[:40]!r} is not one of {', '.join(ENDPOINTS)}"}
     if isinstance(by, str):
@@ -474,8 +530,10 @@ def compare(files, by, *, endpoint: str = "os", landmark_days=None,
     else:
         return {"reason": "by: a profile key or a function of a file"}
     if landmark_days is not None and not (_time_ok(landmark_days) and landmark_days > 0):
-        return {"reason": f"landmark_days ({str(landmark_days)[:40]!r}) is not a finite number "
-                          "above 0"}
+        return {"reason": f"the landmark ({str(landmark_days)[:40]!r}) is not a finite number of "
+                          "days above 0"}
+    if after_origin and not callable(by):
+        return {"reason": PROFILE_AFTER, "source": SOURCES["landmark"]}
     if after_origin and landmark_days is None:
         return {"reason": GUARD, "source": SOURCES["landmark"]}
     files = list(files)
@@ -490,6 +548,10 @@ def compare(files, by, *, endpoint: str = "os", landmark_days=None,
         ep = endpoints(f)
         if "reason" in ep:
             left_out.append({"file": f.id, "reason": ep["reason"]})
+            continue
+        if "reason" in ep[endpoint]:
+            left_out.append({"file": f.id, "reason": f"{NAMES[endpoint]}: "
+                                                     f"{ep[endpoint]['reason']}"})
             continue
         days, event = ep[endpoint]["days"], ep[endpoint]["event"]
         seen = f

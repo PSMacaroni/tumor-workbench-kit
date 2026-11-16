@@ -1,6 +1,10 @@
 """Endpoints from a file's record, and Kaplan-Meier, the median, the log-rank test and the
 restricted mean across files, checked against the 6-MP leukemia remission data (Freireich EJ et
-al. Blood 1963;21:699-716; as listed by Gehan EA. Biometrika 1965;52:203-223), weeks."""
+al. Blood 1963;21:699-716; as listed by Gehan EA. Biometrika 1965;52:203-223), weeks, the example
+of most survival textbooks. Every expected value below was reproduced by independent computation:
+lifelines 0.30.3 (KaplanMeierFitter, median_survival_times, logrank_test,
+multivariate_logrank_test, restricted_mean_survival_time), run outside this suite, and the hand
+arithmetic shown in the comments."""
 
 import math
 import statistics
@@ -21,8 +25,8 @@ PL_E = [1] * 21
 
 
 def test_kaplan_meier_matches_the_textbook_6mp_table():
-    # Klein JP, Moeschberger ML. Survival Analysis, 2nd ed. 2003, Table 4.1B (6-MP group):
-    # S(t) and Greenwood's standard error at each relapse time
+    # 6-MP arm: S(t) and Greenwood's standard error at each relapse time, to 3 decimals, as the
+    # textbooks print them for this data set (reproduced by lifelines)
     book = {6: (0.857, 0.076), 7: (0.807, 0.087), 10: (0.753, 0.096), 13: (0.690, 0.107),
             16: (0.627, 0.114), 22: (0.538, 0.128), 23: (0.448, 0.135)}
     curve = outcomes.kaplan_meier(MP_T, MP_E)
@@ -55,8 +59,8 @@ def test_the_log_log_interval_matches_lifelines():
 
 
 def test_the_median_and_its_interval():
-    # medians 23 and 8 weeks (Kleinbaum DG, Klein M. Survival Analysis: A Self-Learning Text,
-    # 3rd ed. 2012, chapter 2); intervals as lifelines' median_survival_times gives them
+    # medians 23 and 8 weeks, as the textbooks give them for this data set; the intervals as
+    # lifelines' median_survival_times computes them
     m = outcomes.median(outcomes.kaplan_meier(MP_T, MP_E))
     assert (m["median"], m["lower"], m["upper"]) == (23, 13, outcomes.NOT_REACHED)
     p = outcomes.median(outcomes.kaplan_meier(PL_T, PL_E))
@@ -67,8 +71,8 @@ def test_the_median_and_its_interval():
 
 
 def test_the_log_rank_test_matches_the_textbook():
-    # Kleinbaum and Klein 2012, chapter 2: log-rank chi-square 16.79, 1 df, P = 0.0000417;
-    # observed 9 and 21, expected 19.25 and 10.75 relapses
+    # the textbook log-rank result for this data set, reproduced by lifelines' logrank_test:
+    # chi-square 16.79, 1 df, P = 0.0000417; observed 9 and 21, expected 19.25 and 10.75
     r = outcomes.logrank({"6-MP": (MP_T, MP_E), "placebo": (PL_T, PL_E)})
     assert r["statistic"] == pytest.approx(16.793, abs=5e-4) and r["df"] == 1
     assert r["p"] == pytest.approx(0.0000417, abs=5e-7)
@@ -102,8 +106,10 @@ def test_the_log_rank_test_says_why_it_cannot_run():
 
 def test_restricted_mean_survival_time():
     # 6-MP to 35 weeks: 6(1) + 1(0.857) + 3(0.807) + 3(0.753) + 3(0.690) + 6(0.627) + 1(0.538)
-    # + 12(0.448) = 23.287 (lifelines' restricted_mean_survival_time agrees); its standard error
-    # by Klein and Moeschberger 2003 section 4.5, the sum of A^2 d / (n (n - d)), is 2.827
+    # + 12(0.448) = 23.287 (lifelines' restricted_mean_survival_time agrees); its standard error,
+    # sqrt of the sum of A^2 d / (n (n - d)) (Klein and Moeschberger 2003), is 2.827 by hand:
+    # 17.287^2 3/378 + 16.430^2/272 + 14.010^2/210 + 11.751^2/132 + 9.681^2/110 + 5.916^2/42
+    # + 5.378^2/30 = 7.995
     curve = outcomes.kaplan_meier(MP_T, MP_E)
     r = outcomes.rmst(curve, 35)
     assert r["rmst"] == pytest.approx(23.287, abs=5e-4)
@@ -187,6 +193,12 @@ def test_the_chi_square_tail_against_closed_forms(x):
     assert outcomes._chi2_tail(0, 3) == 1.0
 
 
+@pytest.mark.parametrize("df", [1, 2, 5])
+def test_the_chi_square_tail_at_infinity_and_nan(df):
+    assert outcomes._chi2_tail(math.inf, df) == 0.0
+    assert math.isnan(outcomes._chi2_tail(math.nan, df))
+
+
 # ------------------------------------------------------------------------- endpoints
 
 def event(day: str, name: str, type_: str | None = None) -> Entry:
@@ -261,7 +273,7 @@ def test_the_origin_and_what_happens_without_one():
                                                 date="2024-02-01"), lab("2024-04-01")])
     ep = outcomes.endpoints(f)
     assert ep["origin"]["fallback"] and ep["origin"]["date"] == "2024-01-05"
-    assert "no diagnosis event" in ep["origin"]["how"]
+    assert "no dated diagnosis event" in ep["origin"]["how"]
     tx = outcomes.endpoints(f, origin="treatment")
     assert tx["origin"]["date"] == "2024-02-01" and not tx["origin"]["fallback"]
     assert tx["os"]["days"] == 60
@@ -272,6 +284,75 @@ def test_the_origin_and_what_happens_without_one():
     before = make("SYN-8", [event("2024-05-01", "Dx", "diagnosis"),
                             event("2024-01-01", "Death", "death")])
     assert "dated before the origin" in outcomes.endpoints(before)["reason"]
+
+
+def test_an_undated_death_gives_no_numbers_for_either_endpoint():
+    f = make("SYN-D1", [event("2024-01-10", "Dx", "diagnosis"), lab("2024-03-01"),
+                        event(None, "Synthetic death, date not given", "death")])
+    ep = outcomes.endpoints(f)
+    assert ep["os"] == {"reason": "the death event e0003 has no date"}
+    assert ep["pfs"] == ep["os"] and ep["death"] is None
+    r = outcomes.compare([f, *cohort()], "stage")
+    why = {x["file"]: x["reason"] for x in r["left_out"]}
+    assert why["SYN-D1"] == "overall survival: the death event e0003 has no date"
+    assert "SYN-D1" not in [i for g in r["groups"] for i in g["files"]]
+    assert "SYN-D1" in {x["file"] for x in outcomes.compare([f], "stage",
+                                                           endpoint="pfs")["left_out"]}
+
+
+def test_an_undated_progression_gives_no_progression_free_survival():
+    f = make("SYN-D2", [event("2024-01-10", "Dx", "diagnosis"), lab("2024-03-01"),
+                        event(None, "Synthetic progression, date not given", "progression")])
+    ep = outcomes.endpoints(f)
+    assert ep["pfs"] == {"reason": "the progression event e0003 has no date"}
+    assert ep["os"]["event"] is False and ep["os"]["censored_at"] == "2024-03-01"
+    left = outcomes.compare([f], "stage", endpoint="pfs")
+    assert left["left_out"] == [{"file": "SYN-D2", "reason": "progression-free survival: the "
+                                                             "progression event e0003 has no date"}]
+    assert outcomes.compare([f], lambda x: "all")["groups"][0]["n"] == 1  # OS still counts
+
+
+def test_conflicting_records_are_named():
+    two = make("SYN-C1", [event("2024-01-10", "Dx", "diagnosis"),
+                          event("2024-06-01", "Death", "death"),
+                          event("2024-07-01", "Death again", "death")])
+    ep = outcomes.endpoints(two)
+    assert "2 death events give different dates (2024-06-01, 2024-07-01)" in ep["os"]["reason"]
+    assert ep["pfs"] == ep["os"]
+    same = make("SYN-C2", [event("2024-01-10", "Dx", "diagnosis"),
+                           event("2024-06-01", "Death", "death"),
+                           event("2024-06-01", "Death, entered twice", "death")])
+    assert outcomes.endpoints(same)["os"]["days"] == 143
+    after = make("SYN-C3", [event("2024-01-10", "Dx", "diagnosis"),
+                            event("2024-06-01", "Death", "death"),
+                            event("2024-08-01", "Progression", "progression")])
+    ep = outcomes.endpoints(after)
+    assert ep["pfs"] == {"reason": "the progression of 2024-08-01 is dated after the death of "
+                                   "2024-06-01"}
+    assert ep["os"]["days"] == 143 and ep["os"]["event"]
+
+
+def test_the_last_contact_never_passes_the_death_and_counts_end_dates():
+    f = make("SYN-L1", [event("2024-01-10", "Dx", "diagnosis"),
+                        event("2024-06-01", "Death", "death"), lab("2024-07-01"),
+                        lab("2024-08-01")])
+    last = outcomes.endpoints(f)["last_contact"]
+    assert last == {"date": "2024-06-01", "entry_id": "e0002",
+                    "how": "the death; 2 entries record a later date"}
+    g = make("SYN-L2", [event("2024-01-10", "Dx", "diagnosis"), lab("2024-02-01"),
+                        Entry(kind="treatment", name="Synthetic drug", date="2024-02-01",
+                              end_date="2024-09-01")])
+    ep = outcomes.endpoints(g)
+    assert ep["os"]["censored_at"] == "2024-09-01" and ep["os"]["entry_ids"][1] == "e0003"
+    assert "by the end date it records" in ep["last_contact"]["how"]
+
+
+def test_the_earliest_of_two_diagnoses_is_the_origin_and_it_says_so():
+    f = make("SYN-O1", [event("2024-03-01", "Dx again", "diagnosis"),
+                        event("2024-01-10", "Dx", "diagnosis"), lab("2024-04-01")])
+    origin = outcomes.endpoints(f)["origin"]
+    assert origin["date"] == "2024-01-10" and origin["entry_id"] == "e0002"
+    assert origin["how"] == "the earliest of 2 diagnosis events"
 
 
 def test_a_hand_edited_type_does_not_crash():
@@ -340,24 +421,44 @@ def test_compare_by_a_function_and_bad_arguments():
     assert "not one of os, pfs" in outcomes.compare(cohort(), "stage", endpoint="dfs")["reason"]
     assert "a profile key or a function" in outcomes.compare(cohort(), 3)["reason"]
     for bad in (0, -5, math.nan, "30"):
-        assert "landmark_days" in outcomes.compare(cohort(), "stage", landmark_days=bad)["reason"]
+        assert "the landmark" in outcomes.compare(cohort(), "stage", landmark_days=bad)["reason"]
     assert outcomes.compare([], "stage")["groups"] == []
 
 
+def seen_by_then(f) -> bool:
+    """A grouping known only later: was the patient recorded as seen (a last contact event)?"""
+    return any(e.details.get("type") == "last contact" for e in f.active)
+
+
 def test_a_grouping_known_after_time_zero_needs_a_landmark():
-    refused = outcomes.compare(cohort(), "responded", after_origin=True)
+    refused = outcomes.compare(cohort(), seen_by_then, after_origin=True)
     assert "immortal time bias" in refused["reason"] and "groups" not in refused
-    r = outcomes.compare(cohort(), "responded", after_origin=True, landmark_days=120)
-    # group A died at days 121, 152 and 182: the first is past day 120 by one day
+    assert "days after the origin" in refused["reason"] and "landmark_days" not in \
+        refused["reason"]
+    r = outcomes.compare(cohort(), seen_by_then, after_origin=True, landmark_days=120)
+    # group A was seen by day 105 and died at days 121, 152 and 182; group B was first seen in
+    # 2025, so at day 120 it is "no"
     assert r["landmark_days"] == 120 and "Landmark analysis" in r["text"]
-    yes, no = r["groups"][1], r["groups"][0]
-    assert (yes["group"], no["group"]) == ("yes", "no")
-    assert [p["time"] for p in no["curve"] if p["events"]] == [1, 32, 62]
-    assert "cannot be checked as known at the landmark" in r["text"]
-    late = outcomes.compare(cohort(), "responded", after_origin=True, landmark_days=160)
+    no, yes = r["groups"]
+    assert (no["group"], yes["group"]) == ("no", "yes")
+    assert [p["time"] for p in yes["curve"] if p["events"]] == [1, 32, 62]
+    assert no["files"] == ["SYN-B0", "SYN-B1", "SYN-B2"]
+    assert "entries dated up to each file's landmark" in r["text"]
+    late = outcomes.compare(cohort(), seen_by_then, after_origin=True, landmark_days=160)
     gone = {x["file"]: x["reason"] for x in late["left_out"]}
     assert set(gone) == {"SYN-A0", "SYN-A1"}
     assert "event is on or before the landmark (day 160)" in gone["SYN-A0"]
+
+
+def test_a_profile_key_known_after_time_zero_is_refused_even_with_a_landmark():
+    # the profile is what the file says today: a response on day 200 would make a patient a
+    # responder at a day-120 landmark
+    for landmark in (None, 120):
+        r = outcomes.compare(cohort(), "responded", after_origin=True, landmark_days=landmark)
+        assert "groups" not in r and "has no date in the patient's course" in r["reason"]
+        assert "needs a function of the file" in r["reason"]
+    plain = outcomes.compare(cohort(), "stage", landmark_days=120)  # not flagged: allowed
+    assert "cannot be checked as known at the landmark" in plain["text"]
 
 
 def test_with_a_landmark_a_function_sees_only_what_was_known_then():
