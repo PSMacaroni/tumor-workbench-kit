@@ -1,0 +1,279 @@
+"""Treatment: courses, lines of therapy (stated or reconstructed), durations and the swimmer data,
+on hand-written synthetic files."""
+
+from dataclasses import replace
+from datetime import date, timedelta
+
+from tumorkit import workbench
+from tumorkit.model import (
+    INFERENCE,
+    LITERATURE,
+    OBSERVED,
+    PLACEHOLDER,
+    Entry,
+    add_version,
+    new_file,
+)
+from tumorkit.workbench import treatment
+
+NOW = "2026-01-01T00:00:00+00:00"
+DAY0 = date(2025, 1, 1)
+
+
+def day(n: int) -> str:
+    return (DAY0 + timedelta(days=n)).isoformat()
+
+
+def tx(name, start, end=None, **details):
+    """A treatment course starting on day ``start`` (None: no start date)."""
+    return Entry(kind="treatment", name=name, date=None if start is None else day(start),
+                 end_date=None if end is None else day(end), details=details)
+
+
+def event(n, name, **details):
+    return Entry(kind="event", name=name, date=day(n), details=details)
+
+
+def make(*entries, cancer="breast", dates="calendar"):
+    f = new_file("SYN-T-001", "Synthetic treatment test", cancer, kind="synthetic", dates=dates,
+                 now=NOW)
+    return add_version(f, list(entries), "courses", now=NOW)
+
+
+def numbers(file):
+    return [(x["number"], x["drugs"]) for x in treatment.lines(file)]
+
+
+def test_a_course_from_each_entry():
+    f = make(tx("Carboplatin + Paclitaxel/ Pembrolizumab, ", 0, 90, intent="palliative", line=1,
+                stopped_for="progression"),
+             tx("Regimen X", 100, drugs=[" Letrozole ", "PALBOCICLIB", "letrozole"]))
+    a, b = treatment.courses(f)
+    assert a == {"id": "e0001", "name": "Carboplatin + Paclitaxel/ Pembrolizumab, ",
+                 "drugs": ["carboplatin", "paclitaxel", "pembrolizumab"], "start": day(0),
+                 "end": day(90), "intent": "palliative", "line": 1, "stopped_for": "progression"}
+    assert b["drugs"] == ["letrozole", "palbociclib"] and b["end"] == "ongoing"
+    assert b["line"] is None and b["stopped_for"] is None and b["intent"] == ""
+
+
+def test_stated_lines_are_kept_as_they_are():
+    # the default rule would put both in one line (5 days apart); the record says otherwise
+    f = make(tx("A", 0, 30, line=1), tx("B", 5, 60, line=2), tx("A", 400, line=1))
+    ls = treatment.lines(f)
+    assert [(x["number"], x["how"], x["evidence"]) for x in ls] == [
+        (1, "stated in the record", OBSERVED), (2, "stated in the record", OBSERVED)]
+    assert [c["id"] for c in ls[0]["courses"]] == ["e0001", "e0003"]
+    assert ls[0]["end"] == "ongoing" and ls[0]["note"] == ""
+
+
+def test_a_drug_added_inside_the_window_stays_in_the_line():
+    f = make(tx("A", 0, 100), tx("B", 10, 100))
+    [x] = treatment.lines(f)
+    assert x["number"] == 1 and x["drugs"] == ["a", "b"] and x["evidence"] == INFERENCE
+    assert x["how"] == "reconstructed by default rule (placeholder)"
+    assert x["end"] == day(100)
+
+
+def test_a_switch_after_the_window_starts_a_new_line():
+    f = make(tx("A", 0, 50), tx("B", 10, 50), tx("C", 60))
+    assert numbers(f) == [(1, ["a", "b"]), (2, ["c"])]
+    second = treatment.lines(f)[1]
+    assert "c started 60 days after the line's start, beyond the 28-day window" in \
+        second["reasons"][0]
+
+
+def test_a_gap_longer_than_the_rule_starts_a_new_line():
+    rule = treatment.DEFAULT
+    assert rule.gap_days == 120 and rule.source.kind == PLACEHOLDER
+    assert "placeholder" in rule.source.cite or "not validated" in rule.source.cite
+    same = make(tx("A", 0, 30), tx("A", 30 + rule.gap_days))
+    assert numbers(same) == [(1, ["a"])]                  # a gap of exactly 120 days
+    new = make(tx("A", 0, 30), tx("A", 31 + rule.gap_days))
+    assert numbers(new) == [(1, ["a"]), (2, ["a"])]
+    assert "121 days without treatment" in treatment.lines(new)[1]["reasons"][0]
+
+
+def test_overlapping_courses():
+    # the same drug again while the line runs stays in it; a new drug overlapping it after the
+    # window starts a new line
+    f = make(tx("A", 0, 100), tx("A", 50, 120), tx("B", 60, 90))
+    assert numbers(f) == [(1, ["a"]), (2, ["b"])]
+    assert [c["id"] for c in treatment.lines(f)[0]["courses"]] == ["e0001", "e0002"]
+    # dropping a drug (maintenance) is not a new line
+    assert numbers(make(tx("A + B", 0, 90), tx("A", 95))) == [(1, ["a", "b"])]
+
+
+def test_the_nsclc_rule_is_applied_only_to_nsclc():
+    rule = treatment.rule_for("Non-Small-Cell Lung Cancer")
+    assert rule.source.kind == LITERATURE and "doi:10.2196/29017" in rule.source.cite
+    assert (rule.window_days, rule.gap_days) == (28, 180)
+    for other in ("breast", "lung", "small cell lung cancer", ""):
+        assert treatment.rule_for(other) is treatment.DEFAULT
+    # the research note's example: A on day 0, B day 10 = one line; C day 60 = line 2; A again
+    # after a 200-day gap = a new line with a gap of 180
+    cases = (tx("A", 0, 20), tx("B", 10, 20), tx("C", 60, 70), tx("A", 270))
+    assert numbers(make(*cases, cancer="nsclc")) == [(1, ["a", "b"]), (2, ["c"]), (3, ["a"])]
+    # a gap of 150 days: the NSCLC rule keeps one line, the default (breast) starts a new one
+    gap = (tx("A", 0, 30), tx("A", 180))
+    assert numbers(make(*gap, cancer="non-small cell lung cancer")) == [(1, ["a"])]
+    assert numbers(make(*gap, cancer="breast")) == [(1, ["a"]), (2, ["a"])]
+    assert treatment.lines(make(*gap, cancer="nsclc"))[0]["how"] == \
+        "reconstructed by Meng 2021, NSCLC"
+
+
+def test_mixed_stated_and_unstated():
+    f = make(tx("A", 0, 100, line=1), tx("B", 10, 100), tx("C", 200))
+    one, two = treatment.lines(f)
+    assert one["number"] == 1 and one["drugs"] == ["a", "b"] and one["evidence"] == INFERENCE
+    assert one["how"] == "stated in the record; e0002 placed in it by default rule (placeholder)"
+    assert two["number"] == 2 and two["how"].startswith("reconstructed by")
+    assert "the stated lines were kept" in one["note"]
+    assert one["note"] == two["note"] and "placed by default rule" in one["note"]
+    # a reconstructed line where the record already numbers the next line stays unnumbered
+    g = make(tx("A", 0, 30, line=1), tx("B", 100, 130), tx("C", 300, line=2))
+    ls = treatment.lines(g)
+    assert [x["number"] for x in ls] == [1, None, 2]
+    assert ls[1]["label"] == "Unnumbered line (e0002)"
+    assert "the record states line 2" in ls[1]["reasons"][-1]
+    keys = [x.key for x in treatment.findings(g)]
+    assert "treatment:line:unnumbered:e0002" in keys and len(keys) == len(set(keys))
+    # a reconstructed line before a stated line 3 takes the free number 1
+    h = make(tx("B", 0, 30), tx("C", 300, line=3))
+    assert [x["number"] for x in treatment.lines(h)] == [1, 3]
+
+
+def test_durations_ended_ongoing_and_open():
+    f = make(tx("A", 0, 90), tx("B", 100, 200), tx("C", 300), event(400, "Seen in clinic"))
+    one, two, three = treatment.durations(f)
+    assert (one["days_on_treatment"], one["days_to_next"], one["next"]) == (90, 100, "Line 2")
+    assert (two["days_on_treatment"], two["days_to_next"]) == (100, 200)
+    assert three["ongoing"] and three["days_on_treatment"] == 100   # to the last dated entry
+    assert three["days_to_next"] is None and three["next"] == "open"
+    assert f"measured to the file's last dated entry ({day(400)})" in three["reasons"][0]
+
+
+def test_a_course_without_a_start_date_is_listed_and_left_out():
+    f = make(tx("A", 0, 30, line=1), tx("A", None, line=1), tx("Mystery", None))
+    rows = treatment.durations(f)
+    assert rows[0]["days_on_treatment"] == 30 and rows[0]["course_ids"] == ["e0001", "e0002"]
+    assert "e0002 has no start date and is left out of the arithmetic" in rows[0]["reasons"]
+    assert rows[1]["line"] is None and rows[1]["course_ids"] == ["e0003"]
+    assert rows[1]["days_on_treatment"] is None and "not placed in a line" in rows[1]["reasons"][0]
+    assert "1 course without a start date not placed in a line." in \
+        treatment.summary(f)["lines"]
+    only = make(tx("A", None, line=2))
+    [row] = treatment.durations(only)
+    assert row["days_on_treatment"] is None
+    assert "no course in this line has a start date" in row["reasons"]
+    assert treatment.swimmer(only)["bars"] == []
+
+
+def test_swimmer_without_marks():
+    data = treatment.swimmer(make(tx("A", 0, 90, stopped_for="toxicity"), tx("B", 100)))
+    assert data["marks"] == []
+    a, b = data["bars"]
+    assert (a["label"], a["start"], a["end"], a["ongoing"]) == ("Line 1", day(0), day(90), False)
+    assert a["stopped_for"] == ["toxicity"] and a["entry_ids"] == ["e0001"]
+    assert b["ongoing"] and b["end"] == day(100) and b["start_day"] is None  # calendar file
+
+
+def test_swimmer_with_events_and_a_marker_alert():
+    def ca153(n, v):
+        return Entry(kind="lab", name="CA 15-3", date=day(n), result=f"{v} U/mL",
+                     details={"analyte": "CA 15-3", "value": v, "unit": "U/mL", "low": None,
+                              "high": 30.0, "ref_source": "the lab report", "ref_cite": "",
+                              "known": True, "reported": f"{v} U/mL"})
+    f = make(tx("A", 0, 200), tx("B", 250), event(180, "Scan shows growth", type="progression"),
+             event(190, "Phone call"), ca153(100, 28), ca153(150, 44), event(-30, "Biopsy",
+                                                                             type="diagnosis"))
+    marks = treatment.swimmer(f)["marks"]
+    assert [(m["kind"], m["date"], m["line"]) for m in marks] == [
+        ("event", day(-30), ""), ("marker", day(150), "Line 1"), ("event", day(180), "Line 1")]
+    assert marks[0]["label"] == "diagnosis: Biopsy" and marks[1]["entry_ids"] == ["e0006"]
+    assert "CA 15-3 rose" in marks[1]["label"]
+    # the same file with a cancer the marker rule does not cover: no marker mark
+    other = make(tx("A", 0, 200), ca153(100, 28), ca153(150, 44), cancer="colorectal")
+    assert treatment.swimmer(other)["marks"] == []
+
+
+def test_swimmer_reads_response_time_points_when_that_workbench_is_registered():
+    from tumorkit.workbench import response  # noqa: F401  registers it
+
+    def scan(n, mm):
+        return Entry(kind="imaging", name="CT chest", date=day(n),
+                     details={"modality": "CT",
+                              "lesions": [{"id": "T1", "role": "target", "mm": mm}]})
+    f = make(tx("A", 0), scan(-5, 50), scan(60, 20), dates="relative")
+    [m] = treatment.swimmer(f)["marks"]
+    assert m["kind"] == "response" and m["label"] == "response PR" and m["line"] == "Line 1"
+    assert m["entry_ids"][0] == "e0003" and m["day"] == treatment.swimmer(f)["bars"][0][
+        "start_day"] + 60
+    # a second line after progression is the response workbench's course 2
+    g = make(tx("A", 0, 80), scan(-5, 50), scan(60, 70), tx("B", 90), scan(85, 70),
+             scan(150, 20), dates="relative")
+    marks = treatment.swimmer(g)["marks"]
+    assert [(m["label"], m["line"]) for m in marks] == [
+        ("response PD", "Line 1"), ("response PD", ""),       # day 85: off treatment
+        ("response PR (response course 2)", "Line 2")]
+
+
+def test_versions_and_withdrawn_entries():
+    f = make(tx("A", 0, 30))
+    f = add_version(f, [tx("B", 100)], "second line", now=NOW)
+    assert numbers(f.at(2)) == [(1, ["a"])] and numbers(f) == [(1, ["a"]), (2, ["b"])]
+    f = add_version(f, withdraw=["e0002"], event="wrong", now=NOW)
+    assert numbers(f) == [(1, ["a"])]
+    assert treatment.summary(f)["count"] == 1
+
+
+def test_hand_edited_odd_details_do_not_crash():
+    f = make(tx("A", 0, 30), tx("B", 50), event(60, "x", type="progression"))
+    odd = [replace(f.entries[0], details={"drugs": "not a list", "line": "2", "stopped_for": 5,
+                                          "intent": 3}),
+           replace(f.entries[1], details=["not", "a", "dict"], name="+ /", date=day(400)),
+           replace(f.entries[2], details={"type": ["progression"]})]
+    g = replace(f, entries=tuple(odd))
+    assert treatment.courses(g)[0] == {"id": "e0001", "name": "A", "drugs": ["a"],
+                                       "start": day(0), "end": day(30), "intent": "",
+                                       "line": None, "stopped_for": None}
+    assert treatment.courses(g)[1]["drugs"] == []
+    for fn in (treatment.lines, treatment.durations, treatment.swimmer, treatment.findings,
+               treatment.summary):
+        fn(g)
+    assert "no drug named" in treatment.findings(g)[1].text
+    assert treatment.swimmer(g)["marks"] == []
+
+
+def test_the_workbench_contract():
+    workbench.register(treatment.WORKBENCH)
+    wb = workbench.REGISTRY["treatment"]
+    assert (wb.key, wb.title, wb.kinds, wb.page) == (
+        "treatment", "Treatment", ("treatment",), "app.views.treatment:render")
+    assert workbench.for_kind("treatment") is wb
+    f = make(tx("A", 0, 90, line=1, stopped_for="progression"), tx("B", 100))
+    found = wb.findings(f)
+    assert [(x.key, x.evidence) for x in found] == [
+        ("treatment:line:1", OBSERVED), ("treatment:line:2", INFERENCE),
+        ("treatment:current", INFERENCE)]
+    assert found[0].text == (f"Line 1 (stated in the record): a, {day(0)} to {day(90)}; stopped "
+                             "for progression.")
+    assert found[0].detail["value"] == 90 and "uncertainty_note" not in found[0].detail
+    assert "window and gap" in found[1].detail["uncertainty_note"]
+    assert found[2].text.startswith("Current line: Line 2")
+    assert wb.alerts(f) == []
+    assert wb.summary(f)["headline"] == "2 lines of therapy, Line 2 ongoing"
+    assert wb.summary(make(event(0, "x")))["headline"] == "No treatment recorded"
+    ended = wb.findings(make(tx("A", 0, 90)))
+    assert ended[-1].text.startswith("No line is ongoing; the latest to end is Line 1")
+    rows = wb.methods()
+    assert [r["source"] for r in rows[1:-1]] == [r.source for r in treatment.RULES]
+    assert rows[-2]["applies_to"] == "every cancer without a rule of its own"
+    assert "nsclc" in rows[1]["applies_to"]
+
+
+def test_no_wording_suggests_a_treatment():
+    f = make(tx("A", 0, 90, line=1), tx("B", 100), tx("C", None))
+    said = [x.text for x in treatment.findings(f)] + treatment.summary(f)["lines"] + [
+        r["rule"] + (r["source"].cite if r["source"] else "") for r in treatment.methods()]
+    for word in ("recommend", "should", "consider", "next treatment to"):
+        assert not any(word in s.lower() for s in said), word
