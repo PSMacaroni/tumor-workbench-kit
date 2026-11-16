@@ -159,12 +159,19 @@ def _window_of(windows: list[dict], d: str | None) -> dict | None:
 def _limits(file: PatientFile, analyte: str, p: dict) -> tuple:
     """(low, high, note) to grade ``p`` against: the entry's own interval, except that an
     interval from the reference table becomes the one for the profile's sex; with no sex it
-    stays the wider of both, and ``note`` says so."""
+    stays the wider of both. ``note`` says which, since the value's Reference column shows the
+    wider one."""
     row = labs_reference.ANALYTES.get(analyte, {})
     if p["ref_source"] != "reference table" or not row.get("by_sex") or p["unit"] != row["unit"]:
         return p["low"], p["high"], ""
-    own = labs_reference.reference_for_sex(analyte, file.profile.get("sex"))
-    return (*own, "") if own else (p["low"], p["high"], WIDER_INTERVAL)
+    sex = file.profile.get("sex")
+    own = labs_reference.reference_for_sex(analyte, sex)
+    if not own:
+        return p["low"], p["high"], WIDER_INTERVAL
+    low, high = own
+    return low, high, (f"the reference table's {sex.strip().lower()} interval ({low:g} to "
+                       f"{high:g} {p['unit']}), from the profile's sex; the value's Reference "
+                       "column shows the wider of both sexes")
 
 
 def grades(file: PatientFile) -> list[dict]:
@@ -185,8 +192,9 @@ def grades(file: PatientFile) -> list[dict]:
             low, high, note = _limits(file, analyte, p)
             g = labs_grades.grade(analyte, p["value"], p["unit"], low, high,
                                   base["value"] if base else None)
-            if g and g["grade"] and note:
-                g = {**g, "rule": f"{g['rule']}; {note}"}
+            if g and note:  # graded or not, the grade says which limits it used
+                g = ({**g, "rule": f"{g['rule']}; {note}"} if g["grade"]
+                     else {**g, "reason": f"{g['reason']}; {note}"})
             out.append({"analyte": analyte, "point": p, "low": low, "high": high,
                         "interval_note": note, "window": w["name"] if w else "",
                         "baseline": base, "grade": g})

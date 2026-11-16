@@ -92,16 +92,17 @@ def _detail(file, points: list[dict], band: dict | None, windows: list[dict],
     bands = []
     if last["high"] is not None:  # a one-sided interval "below 30" is drawn from zero
         bands.append({"low": last["low"] if last["low"] is not None else 0,
-                      "high": last["high"], "Band": "reference interval"})
+                      "high": last["high"], "Band": "reference interval", "Unit": unit})
     if band:
         bands.append({"low": band["low"], "high": band["high"],
-                      "Band": "own range before treatment"})
+                      "Band": "own range before treatment", "Unit": unit})
     layers = []
-    if bands:  # bands across the chart (no x), with their own legend
+    if bands:  # bands across the chart (no x); the legend names only the bands drawn
+        drawn = [b["Band"] for b in bands]
         layers.append(alt.Chart(pd.DataFrame(bands)).mark_rect(opacity=0.15).encode(
-            y="low:Q", y2="high:Q", tooltip=["Band", "low", "high"],
-            color=alt.Color("Band:N", scale=alt.Scale(domain=list(BANDS),
-                                                      range=list(BANDS.values())),
+            y="low:Q", y2="high:Q", tooltip=["Band", "low", "high", "Unit"],
+            color=alt.Color("Band:N", scale=alt.Scale(domain=drawn,
+                                                      range=[BANDS[b] for b in drawn]),
                             legend=alt.Legend(orient="top", title=None))))
     if last["high"] is None and last["low"] is not None:
         layers.append(alt.Chart(pd.DataFrame([{"low": last["low"]}]))
@@ -140,11 +141,12 @@ def _kinetics_rows(file, kin: dict) -> list[dict]:
             out.append({"Analyte": ui.esc(analyte), "Fit": ui.esc(k["why_no_fit"])})
             continue
         fit = k["fit"]
-        time, ci, rate = "", "", ""
+        time, ci, rate, level = "", "", "", False
         if fit:
             pct = labs.per_30_days(fit["slope_per_day"])
             rate = "beyond range" if pct is None else f"{pct:+.1f}%"
-        if fit and fit["slope_per_day"]:
+            level = pct is not None and abs(pct) < labs.LEVEL_PCT  # "held level", as the caption
+        if fit and fit["slope_per_day"] and not level:
             name = "doubling" if fit["slope_per_day"] > 0 else "half-life"
             a, b = fit["time_ci"]
             time = f"{name} {labs.days_text(fit['doubling_days'] or fit['half_life_days'])}"
@@ -169,15 +171,23 @@ def _kinetics_rows(file, kin: dict) -> list[dict]:
 
 
 def _grade_rows(file, grades: list[dict]) -> list[dict]:
-    return [{"Date": ui.code(show_date(file, r["point"]["date"])), "Analyte": ui.esc(r["analyte"]),
-             "Value": ui.esc(f"{r['point']['value']:g} {r['point']['unit']}"),
-             "Grade": ui.chip(f"grade {r['grade']['grade']}",
-                              "red" if r["grade"]["grade"] >= labs.GRADE_ALERT else "orange"),
-             "Rule": ui.esc(r["grade"]["rule"]),
-             "Baseline": ui.esc(f"{r['baseline']['value']:g} on "
-                                f"{show_date(file, r['baseline']['date'])}")
-             if r["baseline"] else "", "Source": ui.source(r["grade"]["source"])}
-            for r in grades if r["grade"] and r["grade"]["grade"]]
+    """Each graded value, and each ungraded one whose limits were the wider of both sexes (the
+    patient's own limits might grade it), so none drops out without a word."""
+    out = []
+    for r in grades:
+        g = r["grade"]
+        if not g or not (g["grade"] or r["interval_note"] == labs.WIDER_INTERVAL):
+            continue
+        out.append({
+            "Date": ui.code(show_date(file, r["point"]["date"])), "Analyte": ui.esc(r["analyte"]),
+            "Value": ui.esc(f"{r['point']['value']:g} {r['point']['unit']}"),
+            "Grade": ui.chip(f"grade {g['grade']}", "red" if g["grade"] >= labs.GRADE_ALERT
+                             else "orange") if g["grade"] else ui.chip("no grade"),
+            "Rule": ui.esc(g["rule"] if g["grade"] else g["reason"]),
+            "Baseline": ui.esc(f"{r['baseline']['value']:g} on "
+                               f"{show_date(file, r['baseline']['date'])}")
+            if r["baseline"] else "", "Source": ui.source(g["source"])})
+    return out
 
 
 def _window_rows(file, windows: list[dict], analytes: list[str]) -> list[dict]:

@@ -346,3 +346,39 @@ def test_kinetics_text_reads_level_rates_without_a_sign_and_caps_its_numbers():
     assert "fell about 50 percent" in down and "half-life 30 days" in down
     assert labs.per_30_days(1e6) is None and "beyond range" in labs.kinetics_text(f, "X",
                                                                                   fit(1e6))
+
+
+# --- fix round 2 ---------------------------------------------------------------------------------
+
+def test_with_no_sex_an_ungraded_value_still_says_its_limits_were_the_wider_of_both():
+    [row] = labs.grades(synthetic_file([table_alt(50)]))       # 50 against the merged 55
+    assert row["grade"]["grade"] is None and labs.WIDER_INTERVAL in row["grade"]["reason"]
+    [row] = labs.grades(synthetic_file([table_alt(50)], profile={"sex": "female"}))
+    assert row["grade"]["grade"] == 1                          # against her own 45
+
+
+def test_a_sex_specific_interval_says_where_it_came_from():
+    [row] = labs.grades(synthetic_file([table_alt(250)], profile={"sex": "Female"}))
+    assert "the reference table's female interval (7 to 45 U/L)" in row["grade"]["rule"]
+    assert "Reference column shows the wider of both sexes" in row["grade"]["rule"]
+    [row] = labs.grades(synthetic_file([table_alt(30)], profile={"sex": "female"}))
+    assert row["grade"]["grade"] is None and "female interval" in row["grade"]["reason"]
+
+
+def test_a_hand_edited_end_date_that_is_not_text_counts_as_not_recorded():
+    from tumorkit.workbench import labs_kinetics
+
+    f = synthetic_file([value("ALT", "2026-01-01", 30, "U/L", 7, 45),
+                        treatment("Drug", "2026-01-10", "2026-02-01"),
+                        value("ALT", "2026-03-01", 250, "U/L", 7, 45)])
+    # past the model's checks, as a file changed in memory could be
+    odd = replace(f, entries=tuple(replace(e, end_date=5) if e.kind == "treatment" else e
+                                   for e in f.entries))
+    [w] = labs_kinetics.windows(odd)
+    assert w["end"] == "ongoing"
+    assert labs.grades(odd)[1]["window"] == "Drug"
+    for fn in (labs.WORKBENCH.findings, labs.WORKBENCH.alerts, labs.WORKBENCH.summary):
+        fn(odd)
+    also = replace(f, entries=tuple(replace(e, date=7) if e.kind == "treatment" else e
+                                    for e in f.entries))
+    assert labs_kinetics.windows(also) == [] and labs.WORKBENCH.findings(also)

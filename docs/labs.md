@@ -92,7 +92,10 @@ How the kit reads them:
 - Limits: an interval from the lab report is used as it is. An interval from the kit's reference
   table, for an analyte whose table interval differs by sex, is taken for the profile's sex;
   with no sex of female or male it stays the wider of both, and the rule text says the grade may
-  be lower than with the patient's own limits.
+  be lower than with the patient's own limits. A value left ungraded that way says so in its
+  reason, and the page's grade table lists it as "no grade". A sex-specific interval is named in
+  the rule ("the reference table's female interval"), since the value's Reference column shows
+  the wider one. A treatment's end date that is not an ISO date counts as not recorded.
 - Baseline: in the workbench, a value is graded against a treatment's baseline only inside that
   treatment's window: the latest treatment that started before the value, up to its end (an
   ongoing one until the next starts). A value on the start day is the baseline itself; a value

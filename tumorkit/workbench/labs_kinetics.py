@@ -171,7 +171,7 @@ def summary(points) -> dict:
 
 
 def _treatments(file: PatientFile) -> list:
-    return by_date(e for e in file.active if e.kind == "treatment" and e.date)
+    return by_date(e for e in file.active if e.kind == "treatment" and is_date(e.date))
 
 
 def windows(file: PatientFile) -> list[dict]:
@@ -184,7 +184,8 @@ def windows(file: PatientFile) -> list[dict]:
     analytes = {a: series(file, a) for a in labs.series(file)}
     out = []
     for t in _treatments(file):
-        start, end = t.date, t.end_date
+        # a hand-edited end date that is not an ISO date counts as not recorded
+        start, end = t.date, t.end_date if is_date(t.end_date) else None
         rows = {}
         for analyte, points in analytes.items():
             before = [p for p in points if p["date"] <= start]

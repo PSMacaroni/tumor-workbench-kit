@@ -103,3 +103,61 @@ def test_a_spreadsheet_formula_in_the_csv_is_quoted():
     assert view._csv_safe("-x") == "'-x" and view._csv_safe(-3) == -3
     assert view._csv_safe("CEA") == "CEA"
     assert view._csv_safe("\tx") == "'\tx" and view._csv_safe("\rx") == "'\rx"
+
+
+def _file_with_treatment(end_date="2026-02-01"):
+    from dataclasses import replace
+
+    from tumorkit.model import Entry, add_version, new_file
+
+    def alt(d, v):
+        return Entry(kind="lab", name="ALT", date=d, workbench="labs", result=f"{v} U/L",
+                     details={"analyte": "ALT", "value": v, "unit": "U/L", "low": 7.0,
+                              "high": 45.0, "ref_source": "the lab report", "ref_cite": "",
+                              "known": True, "reported": f"{v} U/L"})
+
+    f = add_version(new_file("SYN-T-002", "Synthetic patient: test", "breast", kind="synthetic"),
+                    [alt("2026-01-01", 30), alt("2026-03-01", 250),
+                     Entry(kind="treatment", name="Drug", date="2026-01-10",
+                           end_date="2026-02-01", details={})], "synthetic values")
+    return replace(f, entries=tuple(replace(e, end_date=end_date) if e.kind == "treatment"
+                                    else e for e in f.entries))
+
+
+def test_the_band_legend_names_only_the_bands_drawn_and_carries_the_unit():
+    import json
+
+    from tumorkit.workbench import labs, labs_kinetics
+
+    f = _file_with_treatment()
+    points = labs.kinetics(f)["ALT"]["points"]
+    spec = json.dumps(view._detail(f, points, None, labs_kinetics.windows(f), {}).to_dict())
+    assert "reference interval" in spec and "own range before treatment" not in spec
+    band = {"low": 20, "high": 30, "median": 25, "n": 3}
+    spec = json.dumps(view._detail(f, points, band, [], {}).to_dict())
+    assert "own range before treatment" in spec and '"Unit": "U/L"' in spec
+
+
+def test_a_level_slope_has_no_doubling_time_in_the_kinetics_table():
+    fit = {"slope_per_day": 1e-6, "time_ci": (1e5, None), "doubling_days": 693147.0,
+           "half_life_days": None, "n": 3, "days": 60}
+    k = {"unit": "U/L", "n": 3, "first": {"value": 1, "date": "2026-01-01"},
+         "latest": {"value": 1, "date": "2026-03-01"}, "change": 0,
+         "nadir": {"value": 1, "date": "2026-01-01"}, "peak": {"value": 1, "date": "2026-01-01"},
+         "from_nadir_pct": 0, "fit": fit, "why_no_fit": "", "left_out": "", "split": ""}
+    from tumorkit.model import new_file
+
+    [row] = view._kinetics_rows(new_file("P-1", "Synthetic", "breast", kind="synthetic"),
+                                {"X": k})
+    assert row["Doubling or half-life"] == "" and row["95% interval"] == ""
+
+
+def test_the_page_parts_take_a_hand_edited_end_date():
+    from tumorkit.workbench import labs, labs_kinetics
+
+    f = _file_with_treatment(end_date=5)
+    windows = labs_kinetics.windows(f)
+    points = labs.kinetics(f)["ALT"]["points"]
+    view._detail(f, points, None, windows, {}).to_dict()
+    assert view._window_rows(f, windows, ["ALT"])[0]["To"] == "`ongoing`"
+    assert view._grade_rows(f, labs.grades(f))
