@@ -199,6 +199,110 @@ def test_a_target_seen_again_after_a_complete_response_is_progression():
     assert [p["response"] for p in response.timepoints(f)] == ["CR", "PD"]
 
 
+def test_a_target_back_after_a_target_only_cr_is_added_to_the_sum_not_progression():
+    """T1 20 + T2 30 = 50 mm with non-target B1. Day 56: both targets gone, B1 still there: the
+    targets are CR but the time point is PR. Day 112: T1 3 mm. The patient never reached an
+    overall CR, so 3 mm goes into the sum: 3 against the nadir 0 is under 5 mm (not PD) and
+    -94% from 50 (PR)."""
+    nt = les("B1", role="non-target")
+    f = file_of(scan(0, les("T1", 20), les("T2", 30), nt),
+                scan(56, les("T1", state="absent"), les("T2", state="absent"), nt),
+                scan(112, les("T1", 3), les("T2", state="absent"), nt))
+    tps = response.timepoints(f)
+    assert [(p["target"], p["response"]) for p in tps] == [("CR", "PR"), ("PR", "PR")]
+    assert response.alerts(f) == []
+
+
+def test_a_non_target_back_after_an_overall_cr_is_progression_but_a_node_is_not():
+    gone = les("B1", role="non-target", state="absent")
+    f = file_of(scan(0, les("T1", 20), les("B1", role="non-target")),
+                scan(56, les("T1", state="absent"), gone),
+                scan(112, les("T1", state="absent"), les("B1", role="non-target")))
+    tps = response.timepoints(f)
+    assert [p["response"] for p in tps] == ["CR", "PD"]
+    assert "present again after an overall complete response" in tps[1]["rule"]
+    node = file_of(scan(0, les("T1", 20), les("N1", role="non-target", node=True)),
+                   scan(56, les("T1", state="absent"),
+                        les("N1", role="non-target", node=True, state="absent")),
+                   scan(112, les("T1", state="absent"), les("N1", role="non-target", node=True)))
+    assert [p["response"] for p in response.timepoints(node)] == ["CR", "PR"]
+
+
+def test_a_new_lesion_at_a_course_baseline_is_followed_as_baseline_disease():
+    """Line 1 progresses on 2026-05-01 by a new lesion X1; line 2 starts 2026-05-10 with that scan
+    as its baseline. X1 listed again as new on 2026-07-01 is baseline disease of line 2, not a new
+    lesion: the targets hold, so stable disease, never PD. While X1 is present a CR is not given."""
+    def x1(state="present"):
+        return les("X1", 6, role="new", state=state)
+    f = file_of(scan(0, les("T1", 40)), scan("2026-03-01", les("T1", 30)),
+                scan("2026-05-01", les("T1", 31), x1()), scan("2026-07-01", les("T1", 30), x1()),
+                scan("2026-09-01", les("T1", state="absent"), x1()),
+                extra=(line("One", DAYS[0]), line("Two", "2026-05-10")))
+    tps = response.timepoints(f)
+    assert [(p["course"], p["response"]) for p in tps] == [(1, "SD"), (1, "PD"), (2, "SD"),
+                                                           (2, "PR")]
+    assert tps[3]["target"] == "CR" and "X1 persist" in tps[3]["rule"]
+    assert response.alerts(f) == []
+    found = "\n".join(response.checks(f))
+    assert "X1 is recorded as new at the baseline of 2026-05-01; it is baseline disease, " \
+           "followed as a non-target in this course" in found
+    assert "X1 on 2026-07-01 is recorded as new but is at its course's baseline" in found
+    assert "not followed" not in found
+
+
+def test_a_baseline_target_miscoded_as_new_keeps_its_role():
+    f = file_of(scan(0, les("T1", 40)), scan(56, les("T1", 38, role="new")))
+    [p] = response.timepoints(f)
+    assert p["response"] == "SD" and p["target_sum"] == 38 and not p["new"]
+    assert any("T1 on 2026-02-26 is recorded as new but is at its course's baseline; it is "
+               "followed as a target" in c for c in response.checks(f))
+
+
+def test_a_non_text_state_is_not_evaluable_and_listed():
+    good = file_of(scan(0, les("T1", 40)), scan(56, les("T1", 20)))
+    edited = replace(good.entries[1], details={"lesions": [les("T1", 20, state=3)]})
+    f = replace(good, entries=(good.entries[0], edited))  # the model refuses it; a hand edit
+    assert response.timepoints(f)[0]["response"] == "NE"
+    assert any("state '3'" in c for c in response.checks(f))
+
+
+def test_a_percent_next_to_a_threshold_shows_two_decimals():
+    [p] = response.timepoints(sums(100, 70.04))
+    assert p["response"] == "SD" and p["pct_baseline"] == -29.96
+    [q] = response.timepoints(sums(60, 71.99))
+    assert q["response"] == "SD" and q["pct_nadir"] == 19.98
+    assert response.timepoints(sums(100, 70))[0]["pct_baseline"] == -30.0
+
+
+def test_texts_say_how_they_were_made():
+    f = file_of(scan(0, les("T1", 20), les("T2", 20), les("T3", 10)),
+                scan(56, les("T1", 45), les("T2", 35)))
+    [a] = response.alerts(f)
+    assert "not a radiologist's read" in a.what and "not a radiologist's read" in a.why_trust
+    assert all("not a radiologist's read" in x.text for x in response.findings(f))
+
+
+def test_a_scan_after_treatment_began_as_baseline_is_a_check():
+    f = file_of(scan(56, les("T1", 40)), scan(112, les("T1", 30)),
+                extra=(line("One", DAYS[0]),))
+    assert any("no scan is on or before the first treatment's start" in c
+               for c in response.checks(f))
+
+
+def test_a_course_without_time_points_says_so():
+    f = file_of(scan(0, les("T1", 40)), scan(56, les("T1", 50)), scan(112, les("T1", 52)),
+                extra=(line("One", DAYS[0], 1), line("Two", "2026-03-01", 2),
+                       line("Three", "2026-03-05", 3)))
+    assert [c["course"] for c in response.courses(f)] == [1, 2, 3]
+    assert response.best_overall(f, course=2)["rule"] == "no assessment after course 2's baseline"
+
+
+def test_the_waterfall_leaves_out_points_after_progression():
+    f = sums(100, 130, 60)   # PD on day 56; the later 60 mm does not count
+    [row] = response.waterfall([f])
+    assert row["best_pct"] == 30.0 and row["response"] == "PD"
+
+
 def tp(day, code, target="SD"):
     return {"date": DAYS[day], "response": code, "target": None if target is None else code,
             "baseline_ids": ("e0001",), "entry_ids": (f"d{day}",), "course": 1,
@@ -245,6 +349,13 @@ def test_best_overall_response_with_confirmation(series, points, confirmed):
     best = response.best_overall(f)
     assert best["confirmed"]["response"] == confirmed and best["response"] == confirmed
     assert best["start_basis"].startswith("the baseline scan")
+
+
+def test_the_rows_read_by_judgement_say_so(series):
+    cr_pr = response.best_overall(series(tp(56, "CR"), tp(112, "PR")))["rule"]
+    assert "PR if the first CR is revised (Table 3, note a), for review" in cr_pr
+    pr_sd = response.best_overall(series(tp(28, "PR"), tp(35, "SD")))["rule"]
+    assert "as Table 3's row reads (it attaches no minimum duration to this row)" in pr_sd
 
 
 def test_an_unconfirmed_partial_response_then_stable_disease(series):

@@ -5,7 +5,7 @@ measurements recorded at each scan: the target sum, the baseline and the nadir, 
 changes, the response at each time point and the best overall response, by the published rules
 of RECIST 1.1 (Eisenhauer EA et al., "New response evaluation criteria in solid tumours: revised
 RECIST guideline (version 1.1)", Eur J Cancer 2009;45:228-247, doi:10.1016/j.ejca.2008.10.026).
-Every result is **computed from recorded measurements**. It is not a radiologist's read, and the
+Every result is **computed from recorded measurements, not a radiologist's read**, and the
 engine never chooses the target lesions: it takes the roles as recorded and reports, in
 `checks`, where they depart from what the criteria ask.
 
@@ -31,8 +31,15 @@ case:
 | `present` | | persists | a new lesion |
 | `unequivocal progression` | | progression (4.3.3) | |
 
-No state reads as `measured` for a target and `present` otherwise. Any other word, or a word its
-role does not take, makes that lesion not evaluable, and `checks` lists it.
+No state reads as `measured` for a target and `present` otherwise. Any other word, a word its
+role does not take, or a state that is not text, makes that lesion not evaluable, and `checks`
+lists it.
+
+Within a course, a lesion present at the course's baseline in any role is never a new lesion of
+that course. One the baseline records as `new` is baseline disease and is followed as a
+non-target (it blocks a complete response while present, and listing it again is not
+progression); a baseline target or non-target later recorded as `new` keeps its baseline role.
+`checks` lists both.
 
 The `lesions_csv` route writes these entries from a CSV with one row per lesion per scan:
 `date` (or `day` / `month` in a relative file), `lesion`, `role`, and optionally `site`, `node`
@@ -90,7 +97,14 @@ progressed would be read as progression again against the first line's nadir.
 | Not applied to lymphoma | 2 (p. 230) | guideline |
 
 The comparisons are exact (sizes are read as decimals), so 70.0 mm against a 100 mm baseline is a
-30% fall and a partial response, and 70.1 mm is not.
+30% fall and a partial response, and 70.1 mm is not. Percentages are shown to one decimal, and
+to two when one decimal would show -30.0% or +20.0% for a figure that does not reach it (70.04 mm
+shows -29.96%).
+
+`checks` groups target lesions by organ using the site text as recorded: "liver segment 4" and
+"liver segment 7" count as two organs, and lymph nodes at different stations are not grouped,
+although imaging charters commonly count all lymph nodes as one organ (the 2009 paper does not
+say).
 
 ## Choices the paper leaves open, and what the kit does
 
@@ -100,12 +114,21 @@ The comparisons are exact (sizes are read as decimals), so 70.0 mm against a 100
 - **Confirmation.** A CR or PR is confirmed by the next time point that is not NE when that one
   meets the criteria at least 28 days later; one that meets them sooner is passed over.
 - **CR then PR** (Table 3, note a): read as disease seen after a complete response, so the best
-  response is SD when the minimum is met, else PD. The note's other reading (the first CR was
-  not truly met) is for the reviewer.
-- **A non-nodal target measured again after a CR** is progression (Table 3, note a). A node
-  growing back to 10 mm or more is judged by the sum rule, so a normal node's measurement does
-  not overstate progression (4.4.4).
-- **Time points after a course's first progression** do not count towards its best response.
+  response is SD when the minimum is met, else PD. The note's other reading (the first CR is
+  revised to PR when small lesions were likely still there, best response PR) needs a reader;
+  the rule text says so ("PR if the first CR is revised, for review").
+- **PR then SD** is SD, as Table 3's row reads: the table attaches no minimum duration to that
+  row, and the rule text says it was taken literally.
+- **Disease seen after an overall CR** is progression at that point (Table 3, note a): a
+  non-nodal target measured above 0, or a non-nodal non-target present again. Only an overall CR
+  counts: after a CR of the targets alone (a non-target still present, so PR overall), a target
+  seen again goes into the sum and is progression only by the sum rule. Nodes, target or not,
+  are left to the sum rule and to their size, so a normal node's measurement does not overstate
+  progression (4.4.4).
+- **Time points after a course's first progression** do not count towards its best response,
+  nor towards its waterfall bar.
+- **No scan on or before the first treatment:** course 1's baseline is then a scan after
+  treatment began; the basis says so and `checks` lists it.
 - **Tumour markers**, which a non-target complete response also needs to be normal, are not read.
 
 ## Left out

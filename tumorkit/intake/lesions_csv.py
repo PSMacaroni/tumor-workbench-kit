@@ -27,7 +27,7 @@ from tumorkit.intake import (
     register,
     resolve_when,
 )
-from tumorkit.intake.labs_csv import _header, _number
+from tumorkit.intake.labs_csv import header, number
 from tumorkit.model import Entry
 
 KEY = "lesions_csv"
@@ -72,7 +72,7 @@ def read(data, *, filename="", file=None, **options) -> Result:
         check_size(data)
     except ValueError as err:
         return refused(filename, str(err))
-    text, sep = _header(decode(data))
+    text, sep = header(decode(data))
     try:
         rows = list(csv.reader(io.StringIO(text), delimiter=sep))
     except csv.Error as err:
@@ -130,7 +130,7 @@ def _row(r: dict, n: int, sep: str, file, groups: dict, role_states: dict) -> st
     mm = None
     if r.get("mm"):
         try:
-            mm = float(_number(r["mm"], sep))
+            mm = float(number(r["mm"], sep))
         except ValueError as err:
             msg = str(err)
             return f"mm {msg}" if "separator" in msg else f"mm {r['mm'][:40]!r} is not a number"
@@ -168,7 +168,7 @@ def _row(r: dict, n: int, sep: str, file, groups: dict, role_states: dict) -> st
 
 
 def _accepts(filename: str, head: bytes) -> bool:
-    first = _norm(_header(decode(head))[0].split("\n", 1)[0])
+    first = _norm(header(decode(head))[0].split("\n", 1)[0])
     return filename.lower().endswith((".csv", ".tsv", ".txt")) and "lesion" in first and (
         "role" in first)
 

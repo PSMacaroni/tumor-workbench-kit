@@ -15,7 +15,7 @@ COLOR = {"CR": "green", "PR": "green", "SD": "blue", "non-CR/non-PD": "blue", "P
 
 
 def _pct(x) -> str:
-    return "" if x is None else f"{x:+.1f}%"
+    return "" if x is None else f"{x:+}%"  # the engine's rounding: two decimals at a threshold
 
 
 def _mm(x) -> str:
@@ -45,7 +45,8 @@ def render(file, store) -> None:
     runs = response.courses(file)
     st.markdown("#### Time points")
     st.caption(f"{ui.evidence('observed')} each call is the published arithmetic on the recorded "
-               "measurements. Each line of treatment is a course with its own baseline, as "
+               "measurements, not a radiologist's read; the comparisons use the exact sums. Each "
+               "line of treatment is a course with its own baseline, as "
                "trials assess a line.")
     for c in runs:
         line = f", line {c['line']}" if c["line"] else ""
@@ -68,7 +69,8 @@ def render(file, store) -> None:
         for label, b in (("With confirmation", best["confirmed"]),
                          ("Without confirmation", best["unconfirmed"])):
             st.markdown(f"{label}: {_chip(b['response'])} {ui.esc(b['rule'])}")
-        st.caption(f"Stable disease minimum: {best['min_stable_days']:g} days from "
+        st.caption(f"Computed from recorded measurements, not a radiologist's read. Stable "
+                   f"disease minimum: {best['min_stable_days']:g} days from "
                    f"{ui.esc(best['start_basis'])}")
     st.caption(f"Stable disease minimum: {ui.source(response.MIN_STABLE_SOURCE)} · "
                f"Confirmation: {ui.source(response.CONFIRM_SOURCE)}")
