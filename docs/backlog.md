@@ -82,3 +82,23 @@ start from. Anything lifted goes into `NOTICE.md`.
 - **No accounts.** Versions made in the app all have the fixed author "entered in the app".
 - **No view shows a stored attachment.** An image or a scanned PDF is kept and listed as
   queued, but not displayed.
+
+## Left open by the last review (2026-11-15)
+
+Small, known, and not fixed. None can lose or corrupt a patient file.
+
+- **Two values a hand edit can still break a workbench with.** Loading a file checks what the
+  workbenches read, except a sequencing variant's `consequence` (it must be text) and the items
+  of an imaging read's `new_sites` (they must be text). The app lists such a file as unreadable
+  with the reason. A program that calls the workbenches itself gets an exception. The fix is two
+  more lines in `tumorkit/model.py`'s `_check_details`.
+- **An attachment can outlive a refused entry.** `ingest` stores an entry's file just before
+  `add_version` checks the entry, so an entry refused at that last step leaves its file under
+  `attachments/`. No route in the kit writes such an entry.
+- **An imported patient file keeps its old attachment paths.** The app gives the file a new id,
+  but the paths inside it still name the id it was exported under, and they point at nothing in
+  the new store.
+- **A few messages still repeat outside text in full.** Two error lines in the app, and the
+  refusals in `labs_csv` that name an analyte, have no 40-character limit.
+- **`python -m tumorkit.synthetic --help` makes a folder called `--help`.** The only option it
+  knows is `--force`.

@@ -10,7 +10,7 @@ reviewed for use with real patients.
 |---|---|---|
 | `fhir` | sex, the birth year, diagnosis text, stage summary, lab values, treatment names and dates, procedure names, imaging study descriptions; a DiagnosticReport's conclusion and plain-text presentedForm, kept as free text (see "It does not de-identify free text" below) | names, identifiers, addresses, phone numbers and other contact details, photos, the full birth date, resource ids |
 | `dicom` | modality, study date, study and series descriptions, body part, image size, slice thickness, pixel spacing, manufacturer | every other header field, including the patient's name, id and birth date; the pixels. The DICOM file itself is not stored |
-| `patient_json` | everything the exported file holds: its title, every entry with its source and free text, every version. Attachment paths in it still point at the store it was exported from | nothing is left out; the app does not keep the file's own id (see below) |
+| `patient_json` | everything the exported file holds: its title, every entry with its source and free text, every version. Attachment paths in it still point at the store it was exported from, so they hold the id the file had there | nothing is left out; the app does not keep the file's own id (see below) |
 
 Tests feed `fhir` and `dicom` a record that holds a name, a record number and a birth date, save
 the result, and check that none of them is in the saved file (`tests/test_intake_fhir.py`,
