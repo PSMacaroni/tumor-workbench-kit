@@ -260,6 +260,30 @@ R, P, S = "recognised in the name", "partly recognised in the name", "split from
     ("10-mg", [], "no drug name read"),
     ("Radiotherapy", [], "no drug name read"),
     ("Chemotherapy", [], "no drug name read"),
+    # round 4: routes, schedules in words, joiners, diluents, arms, hyphens and quotes
+    ("Capecitabine 1000 mg/m2 twice daily", ["capecitabine"], R),
+    ("Gemcitabine 1000 mg/m2 on days 1 and 8", ["gemcitabine"], R),
+    ("Capecitabine BID d1-14", ["capecitabine"], R),
+    ("Trastuzumab IV", ["trastuzumab"], R),
+    ("Trastuzumab SC", ["trastuzumab"], R),
+    ("Oral vinorelbine", ["vinorelbine"], R),
+    ("Docetaxel x 6", ["docetaxel"], R),
+    ("Docetaxel q 3 weeks", ["docetaxel"], R),
+    ("Docetaxel plus Carboplatin", ["docetaxel", "carboplatin"], R),
+    ("Docetaxel with Carboplatin", ["docetaxel", "carboplatin"], R),
+    ("Docetaxel then Carboplatin", ["docetaxel", "carboplatin"], R),
+    ("Docetaxel followed by Carboplatin", ["docetaxel", "carboplatin"], R),
+    ("Docetaxel; Pemetrexed", ["docetaxel", "pemetrexed"], P),
+    ("Arm A: Docetaxel", ["docetaxel"], R),
+    ("Docetaxel + saline", ["docetaxel"], R),
+    ("Paclitaxel in 250 ml saline", ["paclitaxel"], R),
+    ("Carboplatin-Paclitaxel", ["carboplatin", "paclitaxel"], R),
+    ("Trastuzumab-hyaluronidase", ["trastuzumab"], R),
+    ("Trastuzumab and hyaluronidase-oysk", ["trastuzumab"], R),
+    ("Drugx-Paclitaxel", ["paclitaxel", "drugx"], P),
+    ("nab-paclitaxel", ["nab-paclitaxel"], R),
+    ('"Pemetrexed"', ["pemetrexed"], S),
+    ("Pemetrexed (Alimta", ["pemetrexed alimta"], S),  # an unclosed bracket: kept, and flagged
 ])
 def test_how_a_course_name_is_read(name, drugs, how):
     [c] = treatment.courses(make(tx(name, 0)))
@@ -271,6 +295,14 @@ def test_how_a_course_name_is_read(name, drugs, how):
     ("Carboplatin + Pemetrexed", "Pemetrexed maintenance", "nsclc"),
     ("Pemetrexed q3w", "Pemetrexed", "nsclc"),
     ("Nivolumab every 2 weeks", "Nivolumab", "nsclc"),
+    ("Capecitabine", "Capecitabine 1000 mg/m2 twice daily", "breast"),
+    ("Trastuzumab IV", "Trastuzumab SC", "breast"),
+    ("Docetaxel", "Docetaxel x 6", "breast"),
+    ("Arm A: Docetaxel", "Arm B: Docetaxel", "breast"),
+    ("Carboplatin + Paclitaxel", "Carboplatin-Paclitaxel", "breast"),
+    ("Trastuzumab", "Trastuzumab and hyaluronidase-oysk", "breast"),
+    ("Docetaxel", "Docetaxel + saline", "breast"),
+    ("Pemetrexed", '"Pemetrexed"', "nsclc"),
 ])
 def test_a_dose_or_schedule_change_is_not_a_new_line(first, second, cancer):
     f = make(tx(first, 0, 84), tx(second, 100), cancer=cancer)

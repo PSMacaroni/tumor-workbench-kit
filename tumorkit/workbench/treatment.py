@@ -16,6 +16,7 @@ on: it is measured to the file's last dated entry and every text says the stop i
 from __future__ import annotations
 
 import re
+import string
 from dataclasses import dataclass
 from datetime import date
 
@@ -48,22 +49,31 @@ SCHEDULE = "a schedule or cycle word, not a drug"
 COURSE = "a word for a kind of course that names no drug"
 # words a course name may hold that are not drug names, each with the reason; a word is dropped
 # from a part of the name before the part is read as a drug name
+HYALURONIDASE = ("an enzyme co-formulated for subcutaneous delivery "
+                 "(trastuzumab/hyaluronidase), not an anticancer drug")
 NOT_DRUG_WORDS = {
     **dict.fromkeys(("weekly", "daily", "every", "biweekly", "monthly", "cycle", "cycles", "day",
-                     "days", "week", "weeks", "maintenance", "induction", "consolidation"),
-                    SCHEDULE),
+                     "days", "week", "weeks", "maintenance", "induction", "consolidation",
+                     "twice", "once", "bid", "tid", "qid", "bd", "tds", "od"), SCHEDULE),
     **dict.fromkeys(("chemotherapy", "chemo", "radiotherapy", "radiation", "surgery",
                      "immunotherapy", "therapy", "treatment", "regimen"), COURSE),
     **dict.fromkeys(("mg", "g", "mcg", "ug", "kg", "m2", "ml", "iu", "unit", "units", "auc"),
                     "a unit"),
-    "hyaluronidase": "an enzyme co-formulated for subcutaneous delivery "
-                     "(trastuzumab/hyaluronidase), not an anticancer drug",
+    **dict.fromkeys(("iv", "po", "sc", "sq", "subq", "im", "oral", "subcutaneous", "intravenous",
+                     "intramuscular", "infusion", "injection"), "a route, not a drug"),
+    **dict.fromkeys(("followed", "by", "on", "in", "of", "for", "at"),
+                    "a joining word, not a drug"),
+    **dict.fromkeys(("saline", "dextrose"), "a diluent, not an anticancer drug"),
+    "arm": "a trial arm's label, not a drug",
+    "hyaluronidase": HYALURONIDASE,
 }
 NOT_DRUG_SHAPES = (
     (re.compile(r"q[0-9]{0,2}[wd]"), SCHEDULE + " (q3w, qw, q2d)"),
     (re.compile(r"x[0-9]{1,3}"), SCHEDULE + " (x6: six cycles)"),
     (re.compile(r"c[0-9]{1,3}(d[0-9]{1,3})?"), SCHEDULE + " (C3, C3D1)"),
-    (re.compile(r"d[0-9]{1,3}"), SCHEDULE + " (D1)"),
+    (re.compile(r"d[0-9]{1,3}(-[0-9]{1,3})?"), SCHEDULE + " (D1, D1-14)"),
+    (re.compile(r"hyaluronidase-[a-z]{4}"), HYALURONIDASE),
+    (re.compile(r"[xq]"), SCHEDULE + " written with a space (x 6, q 3 weeks)"),
     (re.compile(r"[0-9].*"), "a dose or schedule fragment: a word that starts with a digit and "
                              "is not a drug code (3-weekly, 5FU)"),
 )
@@ -107,9 +117,10 @@ RULES = (
                     "Saf 2024; 180 days in Meng W et al., JMIR Med Inform 2021)")),
 )
 DEFAULT = next(r for r in RULES if not r.cancers)
-_SPLIT = re.compile(r"[+/,]|\band\b", re.IGNORECASE)
+_SPLIT = re.compile(r"[+/,;]|\b(?:and|plus|with|then)\b", re.IGNORECASE)
 _CODE = re.compile(r"[0-9]{1,2}-[a-z]{1,3}")  # a drug code such as 5-fu or 6-mp
 _PARENS = re.compile(r"\([^()]{0,200}\)")
+_ARM = re.compile(r"\barm [a-z0-9]{1,2}\b:?", re.IGNORECASE)  # a trial arm's label: "Arm A:"
 # a dose: a number and a unit (with /m2, /kg, /day or /d), AUC 5 or AUC5, or a bare number
 _DOSE = re.compile(
     r"\bauc ?[0-9]+(?:\.[0-9]+)?\b"
@@ -138,16 +149,16 @@ def _not_drug(word: str) -> bool:
 
 def _words(part: str) -> str:
     """A part of a course name without the words that are not drug names."""
-    words = (w.strip(".;:-") for w in part.lower().split())
+    words = (w.strip(string.punctuation) for w in part.lower().split())  # quotes, brackets too
     return " ".join(w for w in words if any(ch.isalnum() for ch in w) and not _not_drug(w))
 
 
 def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
     """(the drugs, how they were got). ``given`` (details.drugs) when it names a drug. Else the
-    course name is read: parentheses cut, doses removed, split on +, /, "," and "and", words that
-    are not drug names dropped; in each part the names the kit's list recognises are taken, and
-    any words left are kept together as one more drug name, so a drug the list does not hold is
-    kept."""
+    course name is read: parentheses cut, doses removed, split on +, /, "," ";" and the words
+    and, plus, with and then, words that are not drug names dropped; in each part the names the
+    kit's list recognises are taken, and any words left are kept together as one more drug name,
+    so a drug the list does not hold is kept."""
     from tumorkit.drugs import agents  # the shared list of drug names
 
     stated = (list(dict.fromkeys(n.strip().lower() for n in given
@@ -156,13 +167,13 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
     if stated:
         return stated, DRUGS_STATED
     text = name.replace("\u00b2", "2") if isinstance(name, str) else ""
-    text = _DOSE.sub(" ", _PARENS.sub(" ", text))
+    text = _DOSE.sub(" ", _ARM.sub(" ", _PARENS.sub(" ", text)))
     out, known, unknown = [], False, False
     for part in _SPLIT.split(text):
         rest = _words(part)
         found = agents(rest, cancer)
-        for drug in found:
-            rest = re.sub(r"(?<![\w-])" + re.escape(drug) + r"(?![\w-])", " ", rest)
+        for drug in found:  # a name joined to another by a hyphen is taken out too
+            rest = re.sub(r"(?<!\w)" + re.escape(drug) + r"(?!\w)", " ", rest)
         rest = _words(rest)
         known = known or bool(found)
         unknown = unknown or bool(rest)

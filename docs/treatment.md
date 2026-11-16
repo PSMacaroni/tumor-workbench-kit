@@ -27,14 +27,18 @@ Otherwise the course name is read a word at a time, in this order:
 2. Doses are removed before any split, so "mg/m2" never becomes a separator: a number with a
    unit (mg, g, mcg, ug, iu, unit, units, ml, auc) and an optional `/m2`, `/kg`, `/day` or `/d`;
    "AUC 5" and "AUC5"; a bare number.
-3. The name is split on `+`, `/`, `,` and the word "and".
+3. The name is split on `+`, `/`, `,`, `;` and the words "and", "plus", "with" and "then".
 4. In each part, words that are not drug names are dropped one at a time, from data with a
    reason for each (`NOT_DRUG_WORDS`, `NOT_DRUG_SHAPES`): schedule and cycle words (weekly,
-   daily, every, cycle, day, week, maintenance, induction, q3w, qw, x6, C3, C3D1, D1), course
-   words that name no drug (chemotherapy, chemo, radiotherapy, radiation, surgery,
-   immunotherapy, therapy, treatment, regimen), units, hyaluronidase, and a word that starts
-   with a digit and is not a drug code ("3-weekly", "5FU"). A drug code is 1 to 2 digits, a
-   hyphen and 1 to 3 letters that are not a unit (`5-FU`, `6-MP`).
+   daily, every, twice, once, bid, tid, cycle, day, week, maintenance, induction, q3w, qw, x6,
+   C3, C3D1, D1, D1-14), routes (iv, po, sc, oral, subcutaneous, intravenous, infusion,
+   injection), joining words (followed, by, on, in, of, for, at), course words that name no
+   drug (chemotherapy, chemo, radiotherapy, radiation, surgery, immunotherapy, therapy,
+   treatment, regimen), units, diluents (saline, dextrose), hyaluronidase, the x and q of a
+   schedule written with a space ("x 6", "q 3 weeks"), and a word that starts with a digit and
+   is not a drug code ("3-weekly", "5FU"). A trial arm's label ("Arm A:") is cut before the
+   split. A drug code is 1 to 2 digits, a hyphen and 1 to 3 letters that are not
+   a unit (`5-FU`, `6-MP`). Punctuation around a word is stripped first.
 5. The kit's shared list (`tumorkit.drugs.agents`) is run on the part. The names it recognises
    are taken out; words left over are kept together as one more drug name. So `drugs_from` is
    "recognised in the name" (every part recognised), "partly recognised in the name" (something
@@ -52,6 +56,11 @@ osimertinib or nivolumab) and holds no synonyms. **A brand name or an abbreviati
 not hold counts as a different drug from its generic name**: "5-FU" then "Fluorouracil" reads
 as two drugs, "Herceptin" then "Trastuzumab" as two, until `details.drugs` states them. Synonyms,
 brand names and regimen acronyms belong in `tumorkit/drugs.py`, not here.
+
+Two limits of the reading that stay until `details.drugs` states the drugs: two drugs the list
+does not hold, written with no separator between them ("Drugx Drugy"), are read as one name;
+and a word that is neither a drug nor in the data above is kept as a drug name. Both show as
+"partly recognised" or "split from the name", and the line's reason says so.
 
 ## The functions
 
