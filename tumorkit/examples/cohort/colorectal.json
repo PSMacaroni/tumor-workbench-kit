@@ -1,0 +1,26 @@
+{
+  "synthetic": "Made up for demonstrations of the kit (tumorkit.synthetic_cohort); not a statistic about real patients. Drug, gene and variant names are real words used as labels: the generator picks from each list at random, so nothing here states a frequency, an indication, a treatment sequence or an outcome. The marker's high is used only when the kit's reference table has no interval for it, as the made-up lab report's own interval.",
+  "cancer": "colorectal",
+  "diagnosis": ["Adenocarcinoma of the colon", "Adenocarcinoma of the rectum"],
+  "sex": ["female", "male"],
+  "stage": "IV",
+  "marker": {"analyte": "CEA", "unit": "ng/mL", "high": 3.0},
+  "regimens": [["Fluorouracil", "Leucovorin", "Oxaliplatin"],
+               ["Fluorouracil", "Leucovorin", "Irinotecan"], ["Capecitabine", "Oxaliplatin"],
+               ["Regorafenib"], ["Cetuximab", "Irinotecan"]],
+  "variants": [
+    {"gene": "KRAS", "change": "p.G12D", "consequence": "missense_variant"},
+    {"gene": "KRAS", "change": "p.G13D", "consequence": "missense_variant"},
+    {"gene": "NRAS", "change": "p.Q61K", "consequence": "missense_variant"},
+    {"gene": "BRAF", "change": "p.V600E", "consequence": "missense_variant"},
+    {"gene": "APC", "change": "p.R1450*", "consequence": "stop_gained"},
+    {"gene": "TP53", "change": "p.R273H", "consequence": "missense_variant"},
+    {"gene": "SMAD4", "change": "p.R361H", "consequence": "missense_variant"}
+  ],
+  "sites": [
+    {"site": "Liver", "node": false, "measurable": true},
+    {"site": "Lung", "node": false, "measurable": true},
+    {"site": "Peritoneum", "node": false, "measurable": true},
+    {"site": "Lymph node, retroperitoneal", "node": true, "measurable": true}
+  ]
+}

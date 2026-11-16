@@ -1,0 +1,26 @@
+{
+  "synthetic": "Made up for demonstrations of the kit (tumorkit.synthetic_cohort); not a statistic about real patients. Drug, gene and variant names are real words used as labels: the generator picks from each list at random, so nothing here states a frequency, an indication, a treatment sequence or an outcome. The marker's high is used only when the kit's reference table has no interval for it, as the made-up lab report's own interval.",
+  "cancer": "breast",
+  "diagnosis": ["Invasive ductal carcinoma of the breast", "Invasive lobular carcinoma of the breast"],
+  "sex": ["female"],
+  "stage": "IV",
+  "marker": {"analyte": "CA 15-3", "unit": "U/mL", "high": 30.0},
+  "regimens": [["Letrozole", "Palbociclib"], ["Fulvestrant"], ["Capecitabine"], ["Paclitaxel"],
+               ["Eribulin"], ["Anastrozole", "Ribociclib"]],
+  "variants": [
+    {"gene": "PIK3CA", "change": "p.H1047R", "consequence": "missense_variant"},
+    {"gene": "PIK3CA", "change": "p.E545K", "consequence": "missense_variant"},
+    {"gene": "TP53", "change": "p.R175H", "consequence": "missense_variant"},
+    {"gene": "ESR1", "change": "p.Y537S", "consequence": "missense_variant"},
+    {"gene": "ESR1", "change": "p.D538G", "consequence": "missense_variant"},
+    {"gene": "AKT1", "change": "p.E17K", "consequence": "missense_variant"},
+    {"gene": "GATA3", "change": "p.M294K", "consequence": "missense_variant"}
+  ],
+  "sites": [
+    {"site": "Liver", "node": false, "measurable": true},
+    {"site": "Lung", "node": false, "measurable": true},
+    {"site": "Lymph node, axillary", "node": true, "measurable": true},
+    {"site": "Pleura", "node": false, "measurable": true},
+    {"site": "Bone", "node": false, "measurable": false}
+  ]
+}
