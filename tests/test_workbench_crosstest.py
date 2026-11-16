@@ -2,6 +2,7 @@
 entries and other cancers are left out, versions give the answer as of then, and odd hand-edited
 details do not crash. All patients here are synthetic, written for the tests."""
 
+import sys
 import time
 from dataclasses import replace
 
@@ -374,8 +375,13 @@ def test_keys_are_stable_across_versions():
     assert "crosstest:doc-vs-doc:her2" in keys(file) & keys(later)
 
 
+# Python 3.10 does not read the basic ISO form, so there the staleness falls back to the entries
+BASIC_FORM = ("version 3 of 2026-03-01" if sys.version_info >= (3, 11)
+              else "the newest entry, 2025-01-10")
+
+
 @pytest.mark.parametrize("created, as_of", [
-    ("20260301T090000+0000", "version 3 of 2026-03-01"),  # basic ISO form
+    ("20260301T090000+0000", BASIC_FORM),  # basic ISO form
     ("not a timestamp", "the newest entry, 2025-01-10"),  # a hand edit: falls back
 ])
 def test_a_hand_edited_version_date_does_not_crash_the_staleness(created, as_of):
