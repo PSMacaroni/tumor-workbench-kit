@@ -64,6 +64,55 @@ def test_comments_end_offsets_unknown_columns_and_no_rows():
     assert "no rows" in timeline_csv.read(b"date,kind,name\n\n").rejected[0].reason
 
 
+def test_event_type_and_treatment_drugs_line_and_stop_reason():
+    data = (b"date,kind,name,end date,type,drugs,line,stopped for\n"
+            b"2025-01-10,event,Synthetic diagnosis,,Diagnosis,,,\n"
+            b"2025-02-01,treatment,Synthetic doublet,2025-06-01,,drug a; drug b ;,2,Progression\n"
+            b"2025-07-01,event,Synthetic follow-up,,last  contact,,,\n"
+            b"2025-08-01,procedure,Synthetic surgery,,,,,\n")
+    r = timeline_csv.read(data)
+    assert r.rejected == [] and r.notes == []
+    dx, tx, seen, op = r.entries
+    assert dx.details == {"note": "", "type": "diagnosis"}
+    assert seen.details["type"] == "last contact"
+    assert tx.details == {"intent": "", "note": "", "drugs": ["drug a", "drug b"], "line": 2,
+                          "stopped_for": "progression"}
+    assert op.details == {"note": ""}
+
+
+def test_bad_values_in_the_new_columns_refuse_the_row_with_the_reason():
+    data = (b"date,kind,name,type,drugs,line,stopped for\n"
+            b"2025-01-10,event,A,cured,,,\n"           # row 2: not an event type
+            b"2025-01-10,treatment,B,,,0,\n"           # row 3: line from 1
+            b"2025-01-10,treatment,C,,,1.5,\n"         # row 4: a whole number
+            b"2025-01-10,treatment,D,,,,bored\n"       # row 5: not a stop reason
+            b"2025-01-10,treatment,E,,; ;,,\n"         # row 6: no drug named
+            b"2025-01-10,treatment,F,death,,,\n"       # row 7: a type on a treatment
+            b"2025-01-10,event,G,,x,,\n"               # row 8: drugs on an event
+            b"2025-01-10,treatment,H,,,1000,\n"        # row 9: too large a line
+            b"2025-01-10,event,I,death,,,\n")          # row 10: fine
+    r = timeline_csv.read(data)
+    assert [e.name for e in r.entries] == ["I"]
+    why = {x.what: x.reason for x in r.rejected}
+    assert "'cured' is not one of diagnosis" in why["row 2"]
+    assert "whole number" in why["row 3"] and "whole number" in why["row 4"]
+    assert "'bored' is not one of progression" in why["row 5"]
+    assert "names no drug" in why["row 6"]
+    assert "type is read only on a row of kind event" in why["row 7"]
+    assert "drugs is read only on a row of kind treatment" in why["row 8"]
+    assert "row 9" in why
+    [long] = timeline_csv.read(b"date,kind,name,type\n2025-01-10,event,A," + b"t" * 5000
+                               + b"\n").rejected
+    assert "t" * 40 in long.reason and "t" * 41 not in long.reason
+
+
+def test_files_without_the_new_columns_read_as_before():
+    r = timeline_csv.read(timeline_csv.ADAPTER.example)
+    assert [e.details for e in r.entries] == [
+        {"note": "synthetic example written by hand"},
+        {"intent": "adjuvant", "note": "synthetic example"}, {"note": "synthetic example"}]
+
+
 def test_many_comment_lines_are_skipped_quickly():
     data = b"#\n" * 200_000 + b"date,kind,name\n2026-01-01,event,Synthetic event\n"
     started = time.perf_counter()
