@@ -197,6 +197,30 @@ def test_a_quote_does_not_ground_the_status_inside_it(item, ok):
     assert out["supported"] is ok, out
 
 
+@pytest.mark.parametrize("sentence", [
+    'The record, not the model, states "HER2 positive".',
+    'There is no doubt the record states "HER2 positive".',
+    'No prior report said "HER2 positive".',
+])
+@pytest.mark.parametrize("item, ok", [
+    ({"evidence": "hypothesis", "statement": "HER2 positive in a cohort"}, False),
+    ({"evidence": "observed", "text": "not HER2 positive"}, False),
+    ({"evidence": "observed", "text": "HER2 positive"}, True),
+])
+def test_a_negation_outside_a_quote_does_not_excuse_the_status_inside_it(sentence, item, ok):
+    results = [{"tool": "t", "items": [{"ref": "x", **item}]}]
+    [out] = grounding.check(sentence, results)
+    assert out["supported"] is ok, out
+
+
+def test_neither_nor_in_a_result_grounds_nothing():
+    results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed",
+                                        "text": "neither ER nor PR positive"}]}]
+    for sentence in ("The tumor is PR positive.", "The tumor is ER positive."):
+        [out] = grounding.check(sentence, results)
+        assert not out["supported"], sentence
+
+
 def test_a_word_for_word_quote_of_a_negated_status_is_supported():
     results = [{"tool": "t", "items": [{"ref": "x", "evidence": "observed",
                                         "text": "not HER2 positive"}]}]

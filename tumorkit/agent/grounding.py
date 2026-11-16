@@ -19,12 +19,12 @@ A sentence is supported when each of these that it holds is found in the tool re
   a field and its value ({"HER2": "negative"}). Reference material (a hypothesis) cannot ground
   a status, and neither can a result that negates it ("HER2 is not positive"); a negation after
   the status in a result ("HER2 positive: not confirmed") is not seen. A status inside a quote
-  is looked up like any other: the quote's words being in the results does not ground it. Each
-  status word
-  is decided on its own: one stated with no recognised name ("margins are positive"), a negated
-  one, and "triple-negative" (it names no marker) make the sentence not supported
-  (``unpaired``), even when another status in it pairs with a name. So a note states the value,
-  not "high" or "positive", for anything that is not a gene or a marker name the record uses;
+  is looked up like any other, and whether it is negated is decided inside the quote: the
+  quote's words being in the results does not ground it. Each status word is decided on its
+  own: one stated with no recognised name ("margins are positive"), a negated one, and
+  "triple-negative" (it names no marker) make the sentence not supported (``unpaired``), even
+  when another status in it pairs with a name. So a note states the value, not "high" or
+  "positive", for anything that is not a gene or a marker name the record uses;
 * a quoted value, word for word (any case), and a link, as the results give them.
 
 What "supported" does not mean: it does not check what a sentence says about these (a rise
@@ -59,7 +59,7 @@ STATED = re.compile(r"\btriple[- ]negative\b|\b(?:" + _STATUS_WORDS + r")\b", re
 _JOINER = re.compile(_JOIN)
 NOT_FACTS = ("version", "consequence", "n", "day")  # bookkeeping, not facts about the patient
 # "non" counts only right before the name: "non-small cell ... EGFR positive" is no negation
-NEGATION = re.compile(r"\b(?:not|no|never|without)\b|\bnon[- ]?$", re.I)
+NEGATION = re.compile(r"\b(?:not|no|never|without|neither|nor)\b|\bnon[- ]?$", re.I)
 CLAUSE = re.compile(r"[;.!?\n]")
 _STATUS_VALUE = re.compile(r"\s*(" + _STATUS_WORDS + r")\b", re.I)
 QUOTED = re.compile(r'"([^"\n]{1,300})"|“([^”\n]{1,300})”')
@@ -333,6 +333,9 @@ def _missing(sentence: str, ev: Evidence, a: dict) -> list[str]:
     out += [w for v, d, _, w in a["bare"] if not ev.has_bare(v, d, a)]
     out += [t for t in a["names"] if not name_found(t, ev.tokens)]
     out += [w for got, w, _ in statuses_in(sentence)  # quoted or not: a quote grounds no status
+            if not all(p in ev.statuses for p in got)]
+    # again per quote: a negation outside the quote ("not the model, states ...") excuses nothing
+    out += [w for x, y in QUOTED.findall(sentence) for got, w, _ in statuses_in(x or y)
             if not all(p in ev.statuses for p in got)]
     out += [f'"{q}"' for q in a["quotes"] if q not in ev.blob]
     out += [u for u in links(sentence) if u.lower().rstrip("/") not in ev.blob]
