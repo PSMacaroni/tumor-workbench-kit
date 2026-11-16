@@ -15,9 +15,15 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
 
     lab          analyte, value, unit, low, high, ref_source, ref_cite, known, reported
     sequencing   sample, assay, panel, variants [{gene, change, consequence, vaf, alt, depth}],
-                 rejected
-    document,    doc_type, text, facts [{name, value, sentence}], pages, attachment,
-    pathology    queued_reason
+                 rejected; optional: sample_type (tissue, plasma, other), site, genome_build,
+                 detection_limit, tracked [{gene, change}], purity, ploidy, tumor_fraction,
+                 estimates_source, territory_mb, counts {records, passed, protein_altering},
+                 copy_number [{gene, copies, call, chrom, start}],
+                 segments [{chrom, start, end, log2, copies}]   (no variants and copy number or
+                 segments: a copy-number test, not a variant test that found nothing)
+    document,    doc_type, text, facts [{name, value, sentence, field, rule, start, end}],
+    pathology    set_aside [{name, value, sentence, why}], rules, pages, attachment,
+                 queued_reason
     imaging      modality, body_part, description, text, read {status, new_sites, set_aside},
                  header, attachment, lesions [{id, site, role, node, mm, state}]
                  (a lesion keeps its id from scan to scan; role is one of LESION_ROLES; mm is
@@ -30,6 +36,11 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
     evidence     source, ref, url, statement, level, about {gene, change, cancer, drug}, fetched,
                  license      (reference material looked up for the file, not an event in the
                  patient's course: it has no date and the timeline's lanes leave it out)
+    omics        layer (rna, protein, methylation), scale, values {feature: number}, sample,
+                 assay, reference {name, n}, rejected
+
+An optional key that is absent means not stated: no sample type is not tissue, no detection limit
+is not zero, no reference means the values are not relative to a cohort.
 
 The keys a workbench reads (a lab's value, a variant's gene and change, a fact's name, value and
 sentence, an imaging read) are checked when a version is added and when a file is loaded.
@@ -52,8 +63,15 @@ GUIDELINE, LITERATURE, CALIBRATION, PLACEHOLDER = (
     "guideline", "literature", "calibration", "placeholder")
 SOURCE_KINDS = (GUIDELINE, LITERATURE, CALIBRATION, PLACEHOLDER)
 KINDS = ("lab", "sequencing", "pathology", "imaging", "document", "treatment", "procedure",
-         "event", "record", "evidence")
+         "event", "record", "evidence", "omics")  # appended in order: the timeline palette follows
 REFERENCE_KINDS = ("evidence",)  # looked up for the file, not part of the patient's course
+SAMPLE_TYPES = ("tissue", "plasma", "other")  # absent or "" = not stated, never tissue
+OMICS_LAYERS = ("rna", "protein", "methylation")  # copy number is DNA: it stays in sequencing
+OMICS_SCALES = ("counts", "tpm", "fpkm", "log2(tpm+1)", "log2", "z-score", "beta", "m-value",
+                "other")
+NONNEGATIVE_SCALES = ("counts", "tpm", "fpkm")
+OMICS_MAX_FEATURES = 60_000  # one value per gene of a whole transcriptome; probes are refused
+SET_ASIDE = ("negated", "hedged")  # why a document's match was set aside, not kept as a fact
 LESION_ROLES = ("target", "non-target", "new")
 EVENT_TYPES = ("diagnosis", "progression", "recurrence", "death", "last contact")
 STOP_REASONS = ("progression", "toxicity", "completed", "other")
@@ -375,6 +393,23 @@ def _finite(value) -> bool:
         return False
 
 
+def _whole(value) -> bool:
+    """A whole number of 0 or more (an int, not a bool or a float such as 18.0)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _whole_signed(value) -> bool:
+    """A whole number of any sign (an int, not a bool)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _list(d: dict, key: str, need) -> list:
+    """``d[key]`` when it is a list (or tuple), ``[]`` when absent; refused when anything else."""
+    value = d.get(key, [])
+    need(isinstance(value, (list, tuple)), key, "a list, when given")
+    return value
+
+
 def _check_details(kind: str, d: dict) -> None:
     """The details keys the workbenches and engines read, by kind (the table at the top of this
     module). Optional keys are checked only when present, so an older file stays valid."""
@@ -399,14 +434,80 @@ def _check_details(kind: str, d: dict) -> None:
             vaf = v.get("vaf")
             need(vaf is None or (_finite(vaf) and 0 <= vaf <= 1), f"variants[{i}].vaf",
                  "a number from 0 to 1, or null")
+            for key in ("alt", "depth"):
+                need(v.get(key) is None or _whole(v[key]), f"variants[{i}].{key}",
+                     "a whole number of reads, 0 or more, or null")
+            if _whole(v.get("alt")) and _whole(v.get("depth")):
+                need(v["alt"] <= v["depth"], f"variants[{i}].alt", "no more than the depth")
+        need(d.get("sample_type", "") in ("",) + SAMPLE_TYPES, "sample_type",
+             f"one of {', '.join(SAMPLE_TYPES)}, or empty")
+        for key in ("site", "genome_build", "estimates_source"):
+            need(isinstance(d.get(key, ""), str), key, "text, when given")
+        for key, below_one in (("detection_limit", True), ("purity", False),
+                               ("tumor_fraction", False)):
+            x = d.get(key)
+            need(x is None or (_finite(x) and 0 < x and (x < 1 if below_one else x <= 1)), key,
+                 "a fraction above 0 (" + ("below 1" if below_one else "at most 1") + "), or null")
+        ploidy = d.get("ploidy")
+        need(ploidy is None or (_finite(ploidy) and 0 < ploidy <= 10), "ploidy",
+             "a number above 0 and at most 10, or null")
+        mb = d.get("territory_mb")
+        need(mb is None or (_finite(mb) and mb > 0), "territory_mb",
+             "a number of megabases above 0, or null")
+        c = d.get("counts")
+        if c is not None:
+            need(isinstance(c, dict) and all(_whole(c.get(k)) for k in
+                                             ("records", "passed", "protein_altering")),
+                 "counts", "records, passed and protein_altering as whole numbers")
+            need(c["protein_altering"] <= c["passed"] <= c["records"], "counts",
+                 "protein_altering at most passed, passed at most records")
+        for i, t in enumerate(_list(d, "tracked", need)):
+            need(isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("gene", "change")),
+                 f"tracked[{i}]", "an object with gene and change")
+        for i, g in enumerate(_list(d, "copy_number", need)):
+            need(isinstance(g, dict) and isinstance(g.get("gene"), str), f"copy_number[{i}]",
+                 "an object with a gene")
+            cp, call = g.get("copies"), g.get("call")
+            need(cp is None or (_finite(cp) and cp >= 0), f"copy_number[{i}].copies",
+                 "a number of copies, 0 or more, or null")
+            need(call is None or (_whole_signed(call) and -2 <= call <= 2),
+                 f"copy_number[{i}].call", "a whole number from -2 to 2, or null")
+            need(cp is not None or call is not None, f"copy_number[{i}]", "copies or a call")
+            need(isinstance(g.get("chrom", ""), str), f"copy_number[{i}].chrom", "text, when given")
+            need(g.get("start") is None or _whole(g["start"]), f"copy_number[{i}].start",
+                 "a position, 0 or more, or null")
+        for i, s in enumerate(_list(d, "segments", need)):
+            need(isinstance(s, dict) and isinstance(s.get("chrom"), str)
+                 and _whole(s.get("start")) and _whole(s.get("end")) and s["end"] > s["start"],
+                 f"segments[{i}]", "chrom, and a start below its end")
+            lg, cp = s.get("log2"), s.get("copies")
+            need(lg is None or _finite(lg), f"segments[{i}].log2", "a finite number or null")
+            need(cp is None or (_finite(cp) and cp >= 0), f"segments[{i}].copies",
+                 "a number of copies, 0 or more, or null")
+            need(lg is not None or cp is not None, f"segments[{i}]", "log2 or copies")
     elif kind in ("document", "pathology"):
+        text = d.get("text", "")
+        need(isinstance(text, str), "text", "text, when given")  # the offsets below need it
         facts = d.get("facts", [])
         need(isinstance(facts, lists), "facts", "a list of facts")
         for i, f in enumerate(facts):
             need(isinstance(f, dict), f"facts[{i}]", "an object is needed")
             for key in ("name", "value", "sentence"):
                 need(isinstance(f.get(key), str), f"facts[{i}].{key}", "text is needed")
-        need(isinstance(d.get("text", ""), str), "text", "text, when given")
+            for key in ("field", "rule"):
+                need(isinstance(f.get(key, ""), str), f"facts[{i}].{key}", "text, when given")
+            start, end = f.get("start"), f.get("end")
+            need((start is None) == (end is None), f"facts[{i}].start",
+                 "start and end come together")
+            if start is not None:
+                need(_whole(start) and _whole(end) and start <= end <= len(text),
+                     f"facts[{i}].start", "offsets inside the text, start not after end")
+        for i, f in enumerate(_list(d, "set_aside", need)):
+            need(isinstance(f, dict) and all(isinstance(f.get(k), str)
+                                             for k in ("name", "value", "sentence"))
+                 and f.get("why") in SET_ASIDE, f"set_aside[{i}]",
+                 f"name, value, sentence and why ({', '.join(SET_ASIDE)})")
+        need(isinstance(d.get("rules", ""), str), "rules", "text, when given")
     elif kind == "imaging":
         read = d.get("read")
         need(read is None or isinstance(read, dict), "read", "an object or null")
@@ -450,6 +551,32 @@ def _check_details(kind: str, d: dict) -> None:
         need(isinstance(about, dict), "about", "an object, when given")
         for key, value in about.items():
             need(isinstance(value, str), f"about.{key}", "text is needed")
+    elif kind == "omics":
+        need(d.get("layer") in OMICS_LAYERS, "layer", f"one of {', '.join(OMICS_LAYERS)}")
+        scale = d.get("scale")
+        need(scale in OMICS_SCALES, "scale", f"one of {', '.join(OMICS_SCALES)}")
+        values = d.get("values")
+        need(isinstance(values, dict), "values", "an object of feature: number")
+        need(len(values) <= OMICS_MAX_FEATURES, "values",
+             f"at most {OMICS_MAX_FEATURES:,} features (aggregate to one value per gene first)")
+        for k, x in values.items():
+            ok = isinstance(k, str) and 0 < len(k) <= 64 and k == k.strip()
+            need(ok, "values", "feature names are text of 1 to 64 characters with no space "
+                 f"around them ({str(k)[:40]!r})")
+            need(_finite(x), f"values.{k[:40]}", "a finite number")
+            if scale == "beta":
+                need(0 <= x <= 1, f"values.{k[:40]}", "a beta value from 0 to 1")
+            if scale in NONNEGATIVE_SCALES:
+                need(x >= 0, f"values.{k[:40]}", "0 or more")
+        ref = d.get("reference")
+        need(ref is None or (isinstance(ref, dict) and isinstance(ref.get("name"), str)
+                             and ref["name"].strip() != ""
+                             and (ref.get("n") is None or (_whole(ref["n"]) and ref["n"] >= 1))),
+             "reference", "null, or a cohort name with its size (1 or more, or null)")
+        for key in ("sample", "assay"):
+            need(isinstance(d.get(key, ""), str), key, "text, when given")
+        need(d.get("rejected") is None or _whole(d["rejected"]), "rejected",
+             "a whole number, 0 or more, or null")
 
 
 def now() -> str:

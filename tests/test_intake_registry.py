@@ -112,6 +112,67 @@ def test_parse_json_refuses_what_it_cannot_read():
             intake.parse_json(bad)
 
 
+def test_an_adapter_declares_its_options():
+    from tumorkit.intake import Option
+    assert intake.load_all()["labs_csv"].options == ()  # adapters without options as before
+    o = Option("purity", "Tumor purity", "number", help="a fraction")
+    assert (o.kind, o.choices, Option("site", "Site").kind) == ("number", (), "text")
+    a = Adapter("fake", "Fake", lambda n, h: False, lambda d, **k: Result(), options=(o,))
+    assert a.options == (o,)
+    for bad in ({"kind": "slider"}, {"kind": "choice"}, {"kind": "text", "choices": ("a",)}):
+        with pytest.raises(ValueError, match="option"):
+            Option("x", "X", **bad)
+
+
+def _draw_declared_options():
+    """An Import-screen script (run by AppTest): two synthetic adapters' declared options."""
+    from types import SimpleNamespace
+
+    import streamlit as st
+
+    from app.views import imports
+    from tumorkit import intake
+    from tumorkit.intake import Adapter, Option, Result
+
+    def fake(key, *options):
+        intake.register(Adapter(key, "Fake", lambda n, h: False, lambda d, **k: Result(),
+                                options=options))
+
+    fake("fake_opts", Option("sample_type", "Sample type", "choice", ("tissue", "plasma")),
+         Option("purity", "Purity", "number"), Option("site", "Site"),
+         Option("tracked", "Tracked genes", "genes"), Option("date", "Date", "date"))
+    fake("fake_rel", Option("date", "Date", "date"))
+    fake("fake_none")
+    st.session_state["calendar"] = imports._options("fake_opts", SimpleNamespace(dates="calendar"))
+    st.session_state["relative"] = imports._options("fake_rel", SimpleNamespace(dates="relative"))
+    st.session_state["none"] = imports._options("fake_none", SimpleNamespace(dates="calendar"))
+
+
+def test_the_import_screen_draws_the_options_an_adapter_declares(monkeypatch):
+    pytest.importorskip("streamlit")
+    from datetime import date
+
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr(intake, "ADAPTERS", dict(intake.ADAPTERS))  # keep the registry clean
+    at = AppTest.from_function(_draw_declared_options, default_timeout=60).run()
+    assert not at.exception
+    assert at.session_state["calendar"] == {"tracked": None}  # empty options are not passed
+    assert at.session_state["relative"] == {} and at.session_state["none"] == {}
+    at.selectbox(key="opt-fake_opts-sample_type").select("plasma")
+    at.number_input(key="opt-fake_opts-purity").set_value(0.45)
+    at.text_input(key="opt-fake_opts-site").input(" breast ")
+    at.text_input(key="opt-fake_opts-tracked").input("ESR1, PIK3CA ,")
+    at.date_input(key="opt-fake_opts-date").set_value(date(2026, 3, 14))
+    at.text_input(key="opt-fake_rel-day").input("120")
+    at.run()
+    assert not at.exception
+    assert at.session_state["calendar"] == {"date": "2026-03-14", "sample_type": "plasma",
+                                            "purity": 0.45, "site": "breast",
+                                            "tracked": ["ESR1", "PIK3CA"]}
+    assert at.session_state["relative"] == {"day": "120"}
+
+
 def test_register_and_detect(monkeypatch):
     monkeypatch.setattr(intake, "ROUTES", ("fake",))
     monkeypatch.setattr(intake, "ADAPTERS", {})

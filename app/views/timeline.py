@@ -17,7 +17,7 @@ LANES = ("Tests", "Treatment", "Events")
 # entry kinds in calm blues, greens, purples and greys, in the order of model.KINDS: red and
 # orange are kept for flags. A kind beyond the palette is drawn in NEUTRAL.
 PALETTE = ("#4e79a7", "#59a14f", "#8e6bb1", "#2f9e9e", "#b07aa1", "#3b5b8c", "#7f8c99",
-           "#3f4650", "#a0a7b1", "#5d7a6b")
+           "#3f4650", "#a0a7b1", "#5d7a6b", "#6c7fb8")
 NEUTRAL = "#c4c9d0"
 COLORS = dict(zip(model.KINDS, PALETTE, strict=False))
 

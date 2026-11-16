@@ -49,6 +49,28 @@ class Result:
     new_file: PatientFile | None = None           # a whole file (the patient_json route)
 
 
+OPTION_KINDS = ("text", "number", "choice", "genes", "date")
+
+
+@dataclass(frozen=True)
+class Option:
+    """A keyword ``read`` takes, so the Import screen can draw it: text, a number, one of
+    ``choices``, genes (a comma list, given as a list or None) or a date (the screen's date, day
+    or month widgets, given as ``date`` or ``day``). An option left empty is not passed, except
+    genes, which is passed as None."""
+    name: str
+    label: str
+    kind: str = "text"
+    choices: tuple = ()
+    help: str = ""
+
+    def __post_init__(self):
+        if self.kind not in OPTION_KINDS:
+            raise ValueError(f"option kind: {self.kind!r} is not one of {', '.join(OPTION_KINDS)}")
+        if (self.kind == "choice") != bool(self.choices):
+            raise ValueError("option choices: a choice option needs them, no other kind takes them")
+
+
 @dataclass(frozen=True)
 class Adapter:
     key: str
@@ -60,6 +82,7 @@ class Adapter:
     status: str = IMPLEMENTED
     needs: str = ""                        # the optional package it needs, if any
     about: str = ""
+    options: tuple = ()                    # Option rows the Import screen draws for read()
 
 
 ADAPTERS: dict[str, Adapter] = {}

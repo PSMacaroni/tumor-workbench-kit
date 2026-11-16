@@ -14,14 +14,19 @@ from tumorkit.intake import form, image
 from tumorkit.model import add_version, by_date, show_date
 
 NOTICE = "Public or synthetic data only. Text and images are stored as they are."
-DATED = ("variants", "document", "imaging_report", "image")  # routes that take a date option
+# routes that take a date option, besides any adapter that declares an Option of kind "date"
+DATED = ("variants", "document", "imaging_report", "image")
 DOC_TYPES = ("report", "pathology report", "note", "letter")
 
 
 def _options(key: str, file) -> dict:
-    """The route's own options, drawn as widgets."""
+    """The route's own options, drawn as widgets: the ones drawn here by hand, then every
+    ``Option`` its adapter declares that is not drawn yet."""
     out, relative = {}, file.dates == "relative"
-    if key in DATED or (key == "dicom" and relative):
+    adapter = intake.ADAPTERS.get(key)
+    declared = tuple(getattr(adapter, "options", ()))
+    dated = key in DATED or any(o.kind == "date" for o in declared)
+    if dated or (key == "dicom" and relative):
         if relative:
             day = st.text_input("Day (days from the file's start point)", key=f"opt-{key}-day")
             if day.strip():
@@ -42,6 +47,21 @@ def _options(key: str, file) -> dict:
         out["title"] = st.text_input("Title (empty: the file's name)", key=f"opt-{key}-title")
     if key == "image":
         out["what"] = st.selectbox("What the image shows", list(image.WHAT), key="opt-what")
+    for o in declared:  # a date option is the date, day or month widgets above
+        if o.kind == "date" or o.name in out:
+            continue
+        wkey, tip = f"opt-{key}-{o.name}", o.help or None
+        if o.kind == "number":
+            value = st.number_input(o.label, value=None, key=wkey, help=tip, format="%g")
+        elif o.kind == "choice":
+            value = st.selectbox(o.label, list(o.choices), index=None, key=wkey, help=tip,
+                                 placeholder="not stated")
+        else:  # text, or genes as a comma list
+            value = st.text_input(o.label, key=wkey, help=tip).strip()
+        if o.kind == "genes":
+            out[o.name] = [g.strip() for g in value.split(",") if g.strip()] or None
+        elif value not in (None, ""):
+            out[o.name] = value
     return out
 
 

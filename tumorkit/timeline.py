@@ -13,7 +13,7 @@ import re
 from tumorkit import workbench
 from tumorkit.model import REFERENCE_KINDS, PatientFile, by_date, count, day_of
 
-TEST_KINDS = ("lab", "sequencing", "pathology", "imaging", "document")
+TEST_KINDS = ("lab", "sequencing", "pathology", "imaging", "document", "omics")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(])")
 
 

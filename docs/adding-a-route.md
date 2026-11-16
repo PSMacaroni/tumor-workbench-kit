@@ -98,10 +98,14 @@ the module's name, `"vitals_csv"` here: `load_all()` imports each module named i
 looks its adapter up by that name. `load_all()` and `detect()` now know it, and the app's Import
 screen and Methods page list it without another change.
 
-A route with options of its own (a date, a sample name, a kind of document) needs them drawn on
-the Import screen: add them to `_options(key, file)` in `app/views/imports.py`, which turns
-widgets into the keyword arguments `read` receives (a route that takes a date also goes in
-`DATED` there). Without that, the app calls `read` with none of them.
+A route with options of its own (a date, a sample name, a kind of sample) declares them on its
+`Adapter`: `options=(Option("sample", "Sample name"), Option("purity", "Tumor purity",
+"number"), Option("sample_type", "Sample type", "choice", ("tissue", "plasma")), Option("date",
+"Date, when the file gives none", "date"))`, with `Option` imported from `tumorkit.intake`. The
+kinds are `text`, `number`, `choice` (with its `choices`), `genes` (a comma list, passed as a
+list or None) and `date` (drawn as the screen's date or day widgets, passed as `date` or `day`).
+The Import screen draws them and passes each one that is filled in to `read` as a keyword
+argument, so `read` gives every option a default. Without them, the app calls `read` with none.
 
 ## 3. Test it
 
