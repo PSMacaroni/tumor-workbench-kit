@@ -12,7 +12,7 @@ import importlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
-WORKBENCHES = ("labs", "sequencing", "documents", "imaging")
+WORKBENCHES = ("labs", "sequencing", "documents", "imaging", "crosstest")
 
 
 def _no_methods() -> list:

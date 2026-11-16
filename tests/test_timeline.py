@@ -87,7 +87,9 @@ def test_an_alert_that_stays_raised_is_neither_raised_nor_cleared():
     g = add_version(f, [doc("2026-03-01", "3")], "a third report", now=NOW)
     d = timeline.diff(g, 2, 3)
     assert d["alerts_raised"] == [] and d["alerts_cleared"] == []
-    assert [x["after"].key for x in d["findings_changed"]] == ["doc:grade", "doc:grade:conflict"]
+    # the documents workbench's two findings, and the same disagreement read across tests
+    assert [x["after"].key for x in d["findings_changed"]] == [
+        "doc:grade", "doc:grade:conflict", "crosstest:doc-vs-doc:grade"]
 
 
 def changed(monkeypatch, before, after):

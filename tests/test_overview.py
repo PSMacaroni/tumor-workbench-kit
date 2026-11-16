@@ -1,4 +1,4 @@
-from tumorkit import overview
+from tumorkit import overview, workbench
 from tumorkit.model import Entry, add_version, new_file
 
 NOW = "2026-01-01T00:00:00+00:00"
@@ -63,11 +63,13 @@ def test_equal_priorities_put_the_newest_first():
 
 def test_cards_have_one_card_per_registered_workbench():
     cards = overview.cards(busy_file())
-    assert [c["key"] for c in cards] == ["labs", "sequencing", "documents", "imaging"]
+    assert [c["key"] for c in cards] == list(workbench.WORKBENCHES)
     assert all(set(c) == {"key", "title", "status", "headline", "lines", "count"} for c in cards)
-    assert [c["count"] for c in cards] == [2, 2, 2, 1] and all(c["headline"] for c in cards)
+    counts = {c["key"]: c["count"] for c in cards}
+    assert [counts[k] for k in ("labs", "sequencing", "documents", "imaging")] == [2, 2, 2, 1]
+    assert all(c["headline"] for c in cards)
 
 
 def test_an_empty_file_has_cards_and_no_queue():
     f = new_file("P-0001", "x", "colorectal", now=NOW)
-    assert overview.queue(f) == [] and len(overview.cards(f)) == 4
+    assert overview.queue(f) == [] and len(overview.cards(f)) == len(workbench.WORKBENCHES)

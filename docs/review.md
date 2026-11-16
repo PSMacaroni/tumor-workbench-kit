@@ -35,7 +35,8 @@ at the top of the folder) never mistakes the `reviews/` folder for one.
   changed since. The page lists stale marks apart.
 - A damaged line (cut short by a crash, edited by hand) is skipped and counted by
   `Ledger.problems()`; the next append starts on a new line.
-- An alert without a key cannot be marked. A key is at most 300 characters.
+- A finding or an alert without a key cannot be marked and is not listed. A key is at most 300
+  characters.
 - Deleting a patient file leaves its marks in the ledger. The store never gives an id twice
   (`Store.next_id`), so a new patient never inherits an old patient's marks.
 

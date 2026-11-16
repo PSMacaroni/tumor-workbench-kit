@@ -52,7 +52,7 @@ def _search(files) -> None:
         st.caption(f"A search takes at most {cohort.MAX_QUERY} characters.")
         return
     hits = cohort.search(files, query, limit=SHOWN + 1)  # one more: are there more?
-    more = f"; the first {SHOWN} are shown" if len(hits) > SHOWN else ""
+    more = len(hits) > SHOWN
     hits = hits[:SHOWN]
     if not hits:
         st.caption("No file holds that text.")
@@ -65,7 +65,9 @@ def _search(files) -> None:
                       f"{ui.esc(h['matched'])}  \n{ui.esc(h['snippet'])}")
         ui.button("Open", f"cohort-hit-{i}", where=side, patient=f.id,
                   view="file" if h["entry"] == "profile" else _opens(f, h["entry"]))
-    st.caption(f"The text as written, case aside: {count(len(hits), 'match', 'matches')}{more}.")
+    found = (f"more than {SHOWN} matches; the first {SHOWN} are shown" if more
+             else count(len(hits), "match", "matches"))
+    st.caption(f"The text as written, case aside: {found}.")
 
 
 def _table(files, rows) -> None:

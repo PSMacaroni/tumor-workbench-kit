@@ -16,7 +16,6 @@ from pathlib import Path
 from tumorkit.model import PatientFile, new_file
 
 FILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # what a file id may be
-_ID = FILE_ID
 _ATTACHMENT = re.compile(
     r"attachments/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[0-9a-f]{16}(\.[a-z0-9]{1,8})?")
 _AUTO = re.compile(r"P-(\d+)")
@@ -39,7 +38,7 @@ class Store:
 
     def _path(self, file_id: str) -> Path:
         # a file id becomes a file name, so it is checked before it touches the disk
-        if not isinstance(file_id, str) or not _ID.fullmatch(file_id):
+        if not isinstance(file_id, str) or not FILE_ID.fullmatch(file_id):
             raise ValueError(
                 f"{file_id!r} is not a file id (letters, digits, dot, dash, underscore)")
         return self.root / f"{file_id}.json"

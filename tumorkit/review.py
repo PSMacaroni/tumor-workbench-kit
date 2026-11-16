@@ -178,8 +178,9 @@ def about(item) -> tuple[str, str, str, str]:
 
 def status(file, ledger: Ledger) -> list[dict]:
     """Every current finding and alert of ``file`` with its latest mark (or None), then the
-    marks whose key no longer comes out of any workbench (``stale``). An alert without a key
-    cannot be marked and is left out, and so is a repeat of a (what, key) already listed."""
+    marks whose key no longer comes out of any workbench (``stale``). A finding or an alert
+    without a key cannot be marked and is left out, and so is a repeat of a (what, key) already
+    listed."""
     current = ledger.current(file.id)
     rows, seen = [], set()
     for item in [*timeline.all_findings(file), *timeline.all_alerts(file)]:
