@@ -22,14 +22,21 @@ def _chart(file, data: dict) -> None:
     relative = file.dates == "relative"
     x, x2 = ("start_day:Q", "end_day:Q") if relative else ("start:T", "end:T")
     title = "day" if relative else "date"
-    bars = pd.DataFrame([{**b, "drugs": ", ".join(b["drugs"]), "stopped": ", ".join(
-        b["stopped_for"]) or ("ongoing" if b["ongoing"] else "")} for b in data["bars"]])
+    bars = pd.DataFrame([{
+        **b, "drugs": ", ".join(b["drugs"]), "stopped": ", ".join(b["stopped_for"]),
+        "from": show_date(file, b["start"]),
+        "stop": treatment.NO_STOP if b["ongoing"] else show_date(file, b["end"]),
+        "drawn_to": show_date(file, b["end"]) + (", the file's last dated entry"
+                                                 if b["ongoing"] else "")}
+        for b in data["bars"]])
     order = list(bars["label"]) + ["Off treatment"]
+    tips = [alt.Tooltip("label:N", title="line"), "drugs", alt.Tooltip("from:N", title="start"),
+            alt.Tooltip("stop:N", title="stop"), alt.Tooltip("drawn_to:N", title="bar drawn to"),
+            alt.Tooltip("stopped:N", title="stopped for"), "how", "evidence"]
     layers = [alt.Chart(bars).mark_bar(height=18).encode(
         x=alt.X(x, title=title, scale=alt.Scale(zero=False)), x2=x2,
         y=alt.Y("label:N", title=None, sort=order),
-        color=alt.Color("drugs:N", title="drugs"),
-        tooltip=["label", "drugs", "start", "end", "how", "evidence", "stopped"])]
+        color=alt.Color("drugs:N", title="drugs"), tooltip=tips)]
     ongoing = bars[bars["ongoing"]]
     if not ongoing.empty:
         layers.append(alt.Chart(ongoing).mark_point(shape="triangle-right", filled=True, size=120,

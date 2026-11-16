@@ -179,6 +179,8 @@ def test_no_stop_date_is_not_shown_as_ongoing():
                                   "recorded")
     found = treatment.findings(f)
     assert found[0].text.endswith(f"from {day(0)}, no stop date recorded.")
+    assert found[0].detail["stop_recorded"] is False and found[-1].detail["stop_recorded"] is False
+    assert treatment.findings(make(tx("A", 0, 30)))[0].detail["stop_recorded"] is True
     assert found[-1].text.startswith("Latest line with no stop date recorded: Line 2")
     assert treatment.summary(f)["headline"] == ("2 lines of therapy, Line 2 with no stop date "
                                                 "recorded")
@@ -198,6 +200,40 @@ def test_drug_names_from_the_kit_list_before_a_split():
     # a dose in the name is not a new drug: letrozole 2.5 mg stays in letrozole's line
     assert numbers(f) == [(1, ["carboplatin", "paclitaxel"]), (2, ["letrozole"]),
                           (3, ["trastuzumab"]), (4, ["carboplatin", "paclitaxel"])]
+
+
+def test_a_drug_the_list_does_not_hold_is_kept_beside_one_it_does():
+    # NSCLC drugs the kit's breast-derived list lacks: pemetrexed, ramucirumab
+    f = make(tx("Carboplatin + Pemetrexed", 0, 80), tx("Pemetrexed", 85), cancer="nsclc")
+    a, b = treatment.courses(f)
+    assert a["drugs"] == ["carboplatin", "pemetrexed"]
+    assert a["drugs_from"] == "partly recognised in the name"
+    assert b["drugs_from"] == "split from the name"
+    [line] = treatment.lines(f)                        # pemetrexed maintenance: one line
+    assert line["drugs"] == ["carboplatin", "pemetrexed"]
+    g = make(tx("Docetaxel", 0), tx("Docetaxel + Ramucirumab", 20), cancer="nsclc")
+    [line] = treatment.lines(g)
+    assert line["drugs"] == ["docetaxel", "ramucirumab"]
+    assert any(r.startswith("e0002 belongs to it") and "set details.drugs to state them" in r
+               for r in line["reasons"])
+    h = make(tx("Docetaxel", 0, 30), tx("Ramucirumab", 200), cancer="nsclc")
+    assert "set details.drugs to state them" in treatment.lines(h)[1]["reasons"][0]
+
+
+def test_a_drug_code_such_as_5_fu_is_a_drug():
+    f = make(tx("Docetaxel", 0, 60), tx("5-FU 400 mg/m2", 100))
+    assert numbers(f) == [(1, ["docetaxel"]), (2, ["5-fu"])]
+    [c] = treatment.courses(make(tx("5-FU + Docetaxel", 0)))
+    assert c["drugs"] == ["5-fu", "docetaxel"]
+    assert c["drugs_from"] == "partly recognised in the name"
+
+
+def test_a_course_with_no_drug_name_is_never_placed_silently():
+    f = make(tx("Docetaxel", 0, 60), tx("100 mg", 10))
+    [line] = treatment.lines(f)
+    assert treatment.courses(f)[1]["drugs_from"] == "no drug name read"
+    assert any(r.startswith("e0002 belongs to it") and "no drug name could be read from the "
+               "course name, so it was placed by its dates alone" in r for r in line["reasons"])
 
 
 def test_a_name_the_list_does_not_know_is_split_and_cleaned():
@@ -263,7 +299,9 @@ def test_swimmer_with_events_and_a_marker_alert():
 def response_registered(monkeypatch):
     """A response workbench in the registry for one test, restored after it: its findings are
     shaped as the response workbench's (``response:<date>`` keys, the response and the course in
-    ``detail``), one per scan, read from the scan's note."""
+    ``detail``), one per scan, read from the scan's note. The registry's own workbenches are
+    loaded first, so swimmer's load_all() cannot replace the stand-in."""
+    workbench.load_all()
     def findings(file):
         return [Finding(f"response:{e.date}", "time point", OBSERVED, "response", (e.id,),
                         {"value": e.details["value"], "course": e.details["course"]})
@@ -346,8 +384,12 @@ def test_the_workbench_contract():
     rows = wb.methods()
     assert [r["source"] for r in rows[1:-1]] == [r.source for r in treatment.RULES]
     assert rows[-2]["applies_to"] == "every cancer without a rule of its own"
-    assert "nsclc" in rows[1]["applies_to"] and "metastatic" in rows[1]["applies_to"]
-    assert "a file named just lung gets the default rule" in rows[1]["applies_to"]
+    assert rows[1]["applies_to"] == (
+        "metastatic non-small cell lung cancer, the paper's population (files whose cancer is "
+        "named non-small cell lung cancer, non-small cell lung, nsclc)")
+    # the sentence is built from the rule's own fields, not from NSCLC wording in the code
+    other = treatment.LineRule("X", 1, 2, ("x cancer",), treatment.DEFAULT.source)
+    assert treatment._applies_to(other) == "files whose cancer is named x cancer"
 
 
 def test_no_wording_suggests_a_treatment():

@@ -41,10 +41,18 @@ from tumorkit.workbench import Workbench, register
 
 STATED = "stated in the record"
 NO_STOP = "no stop date recorded"
-DRUGS_STATED, DRUGS_RECOGNISED, DRUGS_SPLIT = (
-    "stated", "recognised in the name", "split from the name")
+DRUGS_STATED, DRUGS_RECOGNISED, DRUGS_PARTLY, DRUGS_SPLIT, DRUGS_NONE = (
+    "stated", "recognised in the name", "partly recognised in the name", "split from the name",
+    "no drug name read")
 # bare unit tokens a split name leaves behind ("175 mg/m2" splits on "/")
 UNITS = {"mg", "g", "mcg", "ug", "kg", "m2", "ml", "l", "iu", "unit", "units", "auc", "x"}
+# words a course name may hold that are not anticancer drugs, each with the reason
+NOT_DRUGS = {
+    "hyaluronidase": "an enzyme co-formulated for subcutaneous delivery "
+                     "(trastuzumab/hyaluronidase), not an anticancer drug",
+    "saline": "a diluent",
+    "dextrose": "a diluent",
+}
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,7 @@ class LineRule:
     cancers: tuple
     source: Source
     not_applied: str = ""  # parts of the paper's algorithm this rule does not apply
+    population: str = ""   # the patients the paper validated it in
 
     def text(self) -> str:
         return (f"a drug started within {self.window_days} days of a line's start belongs to it; "
@@ -75,7 +84,7 @@ RULES = (
                     "in therapy of 180 days; read 2026-11-16). The paper's substitution, "
                     "maintenance and gap exceptions are not applied here."),
              "the paper's drug substitutions, maintenance drugs and gap exceptions for some "
-             "drug classes"),
+             "drug classes", "metastatic non-small cell lung cancer"),
     LineRule("default rule (placeholder)", 28, 120, (),
              Source(PLACEHOLDER,
                     "a 28-day window and a 120-day gap for every cancer without a verified rule "
@@ -85,6 +94,7 @@ RULES = (
 )
 DEFAULT = next(r for r in RULES if not r.cancers)
 _SPLIT = re.compile(r"[+/,]|\band\b", re.IGNORECASE)
+_CODE = re.compile(r"[0-9]{1,3}-[a-z]{1,10}")  # a drug code such as 5-fu or 6-mp
 
 
 def _plain(name: str) -> str:
@@ -98,26 +108,24 @@ def rule_for(cancer: str) -> LineRule:
     return next((r for r in RULES if name in {_plain(c) for c in r.cancers}), DEFAULT)
 
 
-def _split(name: str) -> list[str]:
-    """A course name split on +, /, "," and "and", each part cut before its first word that
-    starts with a digit (a dose), keeping parts that start with a letter and are not a bare
-    unit."""
-    out = []
-    for part in _SPLIT.split(name):
-        words = []
-        for w in part.split():
-            if w[0].isdigit():
-                break
-            words.append(w)
-        token = " ".join(words).lower()
-        if token and token[0].isalpha() and token not in UNITS:
-            out.append(token)
-    return list(dict.fromkeys(out))
+def _clean(part: str) -> str:
+    """One part of a split course name as a drug name, or "": cut before its first word that
+    starts with a digit (a dose), unless the part opens with a drug code (5-FU); kept only when
+    it starts with a letter or is such a code, and is not a bare unit or a word in NOT_DRUGS."""
+    words = []
+    for w in part.lower().split():
+        if w[0].isdigit() and (words or not _CODE.fullmatch(w)):
+            break
+        words.append(w)
+    token = " ".join(words)
+    ok = token[:1].isalpha() or _CODE.fullmatch(words[0] if words else "")
+    return token if ok and token not in UNITS and token not in NOT_DRUGS else ""
 
 
 def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
-    """(the drugs, how they were got): ``given`` (details.drugs) when it names a drug, else the
-    drug names the kit's list recognises in ``name``, else ``name`` split."""
+    """(the drugs, how they were got). ``given`` (details.drugs) when it names a drug. Else the
+    name is split on +, /, "," and "and"; each part gives the drug names the kit's list
+    recognises in it, else its own cleaned name, so a drug the list does not hold is kept."""
     from tumorkit.drugs import agents  # the shared list of drug names
 
     stated = (list(dict.fromkeys(n.strip().lower() for n in given
@@ -125,9 +133,28 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
               if isinstance(given, (list, tuple)) else [])
     if stated:
         return stated, DRUGS_STATED
-    name = name if isinstance(name, str) else ""
-    found = agents(name, cancer)
-    return (found, DRUGS_RECOGNISED) if found else (_split(name), DRUGS_SPLIT)
+    out, known, unknown = [], False, False
+    for part in _SPLIT.split(name if isinstance(name, str) else ""):
+        found = agents(part, cancer)
+        if not found and _clean(part):
+            found, unknown = [_clean(part)], True
+        elif found:
+            known = True
+        out += found
+    how = (DRUGS_NONE if not out else DRUGS_PARTLY if known and unknown
+           else DRUGS_RECOGNISED if known else DRUGS_SPLIT)
+    return list(dict.fromkeys(out)), how
+
+
+def _name_note(c: dict) -> str:
+    """What a reason adds about how a course's drugs were read, or ""."""
+    if c["drugs_from"] == DRUGS_NONE:
+        return (" (no drug name could be read from the course name, so it was placed by its "
+                "dates alone)")
+    if c["drugs_from"] in (DRUGS_PARTLY, DRUGS_SPLIT):
+        return (f" (drug names {c['drugs_from']}: a name the kit's list does not hold was kept "
+                "as written; set details.drugs to state them)")
+    return ""
 
 
 def courses(file: PatientFile) -> list[dict]:
@@ -168,10 +195,8 @@ def _new_line_because(line: dict, c: dict, rule: LineRule) -> str:
         return ""
     new = [d for d in c["drugs"] if d not in line["drugs"]]
     if new:
-        split = (" (the drug names were split from the course name; set details.drugs to state "
-                 "them)" if c["drugs_from"] == DRUGS_SPLIT else "")
         return (f"{', '.join(new)[:40]} started {since} days after the line's start, beyond the "
-                f"{rule.window_days}-day window{split}")
+                f"{rule.window_days}-day window")
     end = _end(line)
     gap = 0 if end == NO_STOP else _days(end, c["start"])
     if gap > rule.gap_days:
@@ -211,13 +236,13 @@ def lines(file: PatientFile) -> list[dict]:
         why = _new_line_because(current, c, rule) if current else "the first course in the record"
         if why:
             x = _line(None, f"reconstructed by {rule.name}", c)
-            x["reasons"].append(f"{c['id']} starts it: {why}")
+            x["reasons"].append(f"{c['id']} starts it: {why}{_name_note(c)}")
             out.append(x)
             continue
         current["courses"].append(c)
         current["placed"].append(c["id"])
         current["drugs"] += [d for d in c["drugs"] if d not in current["drugs"]]
-        current["reasons"].append(f"{c['id']} belongs to it by {rule.name}")
+        current["reasons"].append(f"{c['id']} belongs to it by {rule.name}{_name_note(c)}")
     out.sort(key=lambda x: (x["start"] is None, x["start"] or "",
                             x["number"] if x["number"] is not None else 0))
     used, previous = set(stated), 0
@@ -397,7 +422,8 @@ def _text(file: PatientFile, x: dict) -> str:
 
 
 def _detail(x: dict, row: dict) -> dict:
-    out = {"value": row["days_on_treatment"], "unit": "days on treatment", "how": x["how"]}
+    out = {"value": row["days_on_treatment"], "unit": "days on treatment", "how": x["how"],
+           "stop_recorded": x["end"] != NO_STOP}
     if x["uncertainty_note"]:
         out["uncertainty_note"] = x["uncertainty_note"]
     return out
@@ -422,7 +448,8 @@ def findings(file: PatientFile) -> list[Finding]:
     else:
         return out
     out.append(Finding("treatment:current", text, x["evidence"], "treatment",
-                       tuple(c["id"] for c in x["courses"]), {"line": x["number"]}))
+                       tuple(c["id"] for c in x["courses"]),
+                       {"line": x["number"], "stop_recorded": x["end"] != NO_STOP}))
     return out
 
 
@@ -451,8 +478,8 @@ def summary(file: PatientFile) -> dict:
 def _applies_to(r: LineRule) -> str:
     if not r.cancers:
         return "every cancer without a rule of its own"
-    return ("metastatic non-small cell lung cancer, the paper's population (files whose cancer is "
-            f"named {', '.join(r.cancers)}; a file named just lung gets the default rule)")
+    names = f"files whose cancer is named {', '.join(r.cancers)}"
+    return f"{r.population}, the paper's population ({names})" if r.population else names
 
 
 def methods() -> list[dict]:

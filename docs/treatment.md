@@ -20,13 +20,20 @@ every text says so ("N days to <date>, the file's last dated entry; no stop date
 the true time on treatment may be shorter or longer"; when a later line starts, "Line 2 began on
 <date>; this line's stop is not recorded"). The data keeps a boolean `ongoing` for it.
 
-Where a course's drugs come from (`drugs_from`): `details.drugs` when it names one ("stated");
-else the drug names the kit's shared list (`tumorkit.drugs.agents`) recognises in the course's
-name ("recognised in the name"), so a dose ("Letrozole 2.5 mg") or a dosing note ("AUC5",
-"175 mg/m2") is not a drug; else the name split on `+`, `/`, `,` and the word "and", each part cut
-before its first word that starts with a digit, keeping parts that start with a letter and are
-not a bare unit ("split from the name"). A new line started by a drug from a split name says so
-in its reason and asks to set `details.drugs`.
+Where a course's drugs come from (`drugs_from`): `details.drugs` when it names one ("stated").
+Else the course name is split on `+`, `/`, `,` and the word "and", and each part gives the drug
+names the kit's shared list (`tumorkit.drugs.agents`) recognises in it, so a dose ("Letrozole 2.5
+mg") or a dosing note ("AUC5", "175 mg/m2") is not a drug. A part the list recognises nothing in
+is kept under its own cleaned name, because the list is not exhaustive (it began as a breast
+list: no pemetrexed, ramucirumab, osimertinib or nivolumab): the part is cut before its first
+word that starts with a digit, unless it opens with a drug code such as `5-FU` or `6-MP`, and is
+kept when it starts with a letter or is such a code, is not a bare unit, and is not in
+`NOT_DRUGS` (words that are not anticancer drugs, each with its reason, e.g. hyaluronidase). So
+`drugs_from` is "recognised in the name" (every part recognised), "partly recognised in the
+name", "split from the name" (none recognised) or "no drug name read". Whenever a rule places a
+course whose names were not all recognised, the line's reason says so and asks to set
+`details.drugs`; a course with no drug name read is placed by its dates alone, and the reason
+says that too.
 
 ## The functions
 
@@ -60,7 +67,7 @@ in its reason and asks to set `details.drugs`.
 
 | Rule | Window | Gap | Cancers | Source |
 |---|---|---|---|---|
-| Meng 2021, metastatic NSCLC | 28 days | 180 days | metastatic non-small cell lung cancer, the paper's population: files whose cancer is named `non-small cell lung cancer`, `non-small cell lung` or `nsclc` (hyphens and case ignored); a file named just `lung` gets the default rule | Meng W et al. JMIR Med Inform 2021;9(10):e29017, doi:10.2196/29017, the refined algorithm; read in full text (PMC8548977) on 2026-11-16 |
+| Meng 2021, metastatic NSCLC | 28 days | 180 days | metastatic non-small cell lung cancer (`LineRule.population`), the paper's population: files whose cancer is named `non-small cell lung cancer`, `non-small cell lung` or `nsclc` (hyphens and case ignored); a file named just `lung` gets the default rule | Meng W et al. JMIR Med Inform 2021;9(10):e29017, doi:10.2196/29017, the refined algorithm; read in full text (PMC8548977) on 2026-11-16 |
 | default rule (placeholder) | 28 days | 120 days | every other cancer | placeholder, not validated for any cancer |
 
 What the Meng rule leaves out here: the paper's substitutions (cisplatin and carboplatin,
@@ -88,7 +95,9 @@ the recorded dates; censoring and death belong to the outcomes module.
 ## The swimmer
 
 One bar per dated line, coloured by its drugs; a bar with no stop date recorded ends at the
-file's last dated entry with a triangle, and the caption says its true length may differ. Marks sit on the line running at their date ("Off treatment" otherwise):
+file's last dated entry with a triangle, and the caption says its true length may differ. The
+bar's tooltip shows the stop ("no stop date recorded" when there is none) apart from where the
+bar is drawn to ("<date>, the file's last dated entry"). Marks sit on the line running at their date ("Off treatment" otherwise):
 
 - events whose `details.type` is one of `EVENT_TYPES`;
 - the response workbench's time points (its findings keyed `response:<date>`, with the response
@@ -104,9 +113,9 @@ skipped when absent.
 
 | Key | Label | What |
 |---|---|---|
-| `treatment:line:<n>` | observed when stated, model inference when a rule placed any course | the line, its drugs, dates and why it stopped; `detail.value` is the days on treatment |
+| `treatment:line:<n>` | observed when stated, model inference when a rule placed any course | the line, its drugs, dates and why it stopped; `detail.value` is the days on treatment, and `detail.stop_recorded` says whether that is a recorded duration (true) or a count to the file's last dated entry for a line with no stop date recorded (false) |
 | `treatment:line:unnumbered:<entry id>` | model inference | a reconstructed line the record's numbers leave no room for |
-| `treatment:current` | as the line | the latest line with no stop date recorded, else the latest to end |
+| `treatment:current` | as the line | the latest line with no stop date recorded, else the latest to end; `detail.stop_recorded` as above |
 
 Finding texts cut each drug name to 40 characters. The page shows each line's uncertainty
 note in the lines table (the findings table at the bottom shows texts, not `detail`).
