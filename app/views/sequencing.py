@@ -17,15 +17,19 @@ def _vafs(v: dict) -> str:
 
 def _chart(file, rows: list[dict]):
     df = pd.DataFrame(rows)
+    df["points"] = df.groupby("variant")["vaf"].transform("size")
     x = (alt.X("day:Q", title="day") if file.dates == "relative"
          else alt.X("date:T", title=None, axis=alt.Axis(format="%b %Y", labelAngle=0)))
-    return (alt.Chart(df).mark_line(point=alt.OverlayMarkDef(size=55))
-            .encode(x=x,
-                    y=alt.Y("vaf:Q", title="allele fraction", scale=alt.Scale(domain=[0, 1])),
-                    color=alt.Color("variant:N", scale=alt.Scale(scheme="tableau10"),
-                                    legend=alt.Legend(orient="right", title=None)),
-                    tooltip=["variant", "sample", "when", alt.Tooltip("vaf:Q", format=".2f")])
-            .properties(height=200)
+    base = alt.Chart(df).encode(
+        x=x, y=alt.Y("vaf:Q", title="allele fraction", scale=alt.Scale(domain=[0, 1])),
+        color=alt.Color("variant:N", scale=alt.Scale(scheme="tableau10"),
+                        legend=alt.Legend(orient="right", title=None)),
+        tooltip=["variant", "sample", "when", alt.Tooltip("vaf:Q", format=".2f")])
+    lines = base.mark_line(point=alt.OverlayMarkDef(size=55))
+    # a variant seen in one sample has no line: a ring keeps it visible over the others' points
+    rings = base.transform_filter("datum.points == 1").mark_point(
+        size=220, filled=False, strokeWidth=2.5, opacity=1)
+    return ((lines + rings).properties(height=200)
             .configure_axis(labelFontSize=11, labelColor="#4d5260", gridColor="#eef0f3")
             .configure_view(stroke="#e6e9ee"))
 

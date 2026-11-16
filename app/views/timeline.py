@@ -14,6 +14,10 @@ from tumorkit import timeline
 from tumorkit.model import day_of, show_date
 
 LANES = ("Tests", "Treatment", "Events")
+# entry kinds in calm blues, greens, purples and greys: red and orange are kept for flags
+KINDS = {"lab": "#4e79a7", "sequencing": "#59a14f", "pathology": "#8e6bb1",
+         "document": "#b07aa1", "imaging": "#2f9e9e", "treatment": "#3b5b8c",
+         "procedure": "#7f8c99", "event": "#3f4650", "record": "#a0a7b1"}
 
 
 def _chart(file, rows: list[dict]):
@@ -29,11 +33,13 @@ def _chart(file, rows: list[dict]):
     y = alt.Y("lane:N", title=None, scale=alt.Scale(domain=list(LANES)),
               axis=alt.Axis(labelOverlap=False, labelFontSize=12))
     tip = ["when", "until", "kind", "name", "result", "version"]
+    shown = [k for k in KINDS if k in set(df["kind"])]  # the legend names this file's kinds
     base = alt.Chart(df).encode(x=x, y=y, tooltip=tip)
     bars = base.transform_filter("datum.kind == 'treatment'").mark_bar(
         height=10, color="#9db6dc").encode(x2="end:T" if not relative else "end_day:Q")
     dots = base.mark_tick(thickness=2, size=18).encode(
-        color=alt.Color("kind:N", legend=alt.Legend(orient="top", title=None)))
+        color=alt.Color("kind:N", scale=alt.Scale(domain=shown, range=[KINDS[k] for k in shown]),
+                        legend=alt.Legend(orient="top", title=None)))
     return ((bars + dots).properties(height=190)
             .configure_axis(labelFontSize=11, labelColor="#4d5260", gridColor="#eef0f3")
             .configure_view(stroke="#e6e9ee"))
@@ -103,10 +109,13 @@ def render(file, store) -> None:
     st.markdown("#### Lanes")
     if dated:
         st.altair_chart(_chart(file, dated), width="stretch")
-    undated = len(rows) - len(dated)
+    undated = [file.entry(r["entry_id"]) for r in rows if not r["date"]]
     st.caption("A treatment bar runs to its stop date, or to the newest entry while it goes on."
-               + (f" {undated} undated entries are listed under Versions only." if undated
-                  else ""))
+               + (" Entries with no date cannot be placed on it; they are listed below."
+                  if undated else ""))
+    if undated:
+        st.markdown(f"#### No date ({len(undated)})")
+        ui.entries(file, undated)
     st.markdown("#### Compare two versions")
     _compare(file)
     st.markdown("#### Versions")

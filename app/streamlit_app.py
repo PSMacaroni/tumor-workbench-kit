@@ -40,30 +40,33 @@ def _open(file_id: str):
     try:
         return store.load(file_id)
     except KeyError:
-        st.error(f"There is no patient file called {file_id}.")
+        st.error(f"There is no patient file called {ui.esc(file_id)}.")
     except ValueError as err:
-        st.error(f"The file {file_id} cannot be read: {err}")
+        st.error(ui.esc(f"The file {file_id} cannot be read: {err}"))
     return None
 
 
 if view == "methods":
     opened = _open(patient) if patient else None
     ui.sidebar(opened, view)
+    ui.flash()
     methods.render(opened, store)
 elif not patient:
     ui.sidebar(None, view)
+    ui.flash()
     if view:
-        st.error(f"There is no view called {view} without a patient file.")
+        st.error(f"There is no view called {ui.esc(view)} without a patient file.")
     patients.render(None, store)
 else:
     opened = _open(patient)
     ui.sidebar(opened, view or "file")
+    ui.flash()
     if opened is not None:
         render = SCREENS.get(view or "file")
         if render is None and view in workbench.load_all():
             render = _page(view)
         if render is None:
-            st.error(f"There is no view called {view}. The views are "
+            st.error(f"There is no view called {ui.esc(view)}. The views are "
                      + ", ".join(ui.views()) + ".")
         else:
             render(opened, store)

@@ -106,6 +106,15 @@ def sidebar(file, view: str) -> None:
            patient=file.id if file else None, view="methods")
 
 
+def flash(text: str | None = None) -> None:
+    """Say ``text`` on the next run, on whichever screen opens; without ``text``, show what the
+    last run left (the shell calls this once per run)."""
+    if text is not None:
+        st.session_state["flash"] = text
+    elif "flash" in st.session_state:
+        st.success(esc(st.session_state.pop("flash")))
+
+
 def synthetic_chip(file) -> str:
     return chip("Synthetic", "orange") if file.kind == "synthetic" else chip(file.kind)
 
@@ -220,6 +229,10 @@ def refused(rows) -> None:
 
 
 def entries(file, rows) -> None:
-    table([{"Date": code(show_date(file, e.date)), "Kind": esc(e.kind),
-            "Name": esc(e.name), "Result": esc(e.result)} for e in by_date(rows)],
-          empty="None.")
+    """Entries by date; an Until column when any has an end date (a treatment line's stop)."""
+    until = any(e.end_date for e in rows)
+    table([{"Date": code(show_date(file, e.date)),
+            **({"Until": code(show_date(file, e.end_date)) if e.end_date else ""}
+               if until else {}),
+            "Kind": esc(e.kind), "Name": esc(e.name), "Result": esc(e.result)}
+           for e in by_date(rows)], empty="None.")

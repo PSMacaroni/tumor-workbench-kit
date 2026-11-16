@@ -36,7 +36,8 @@ def render(file, store) -> None:
         with st.expander(ui.esc(f"{show_date(file, e.date)} · {e.name} "
                                 f"({d.get('doc_type') or e.kind}{pages})")):
             if e.status == QUEUED:
-                st.info(f"Waiting for a reader: {d.get('queued_reason') or 'no text found'}.")
+                st.info(ui.esc(f"Waiting for a reader: "
+                               f"{d.get('queued_reason') or 'no text found'}."))
             st.caption(f"Entry {ui.code(e.id)} · from {ui.esc(e.source or 'not stated')}")
             st.text(d.get("text") or "")
     ui.bottom(file, wb)

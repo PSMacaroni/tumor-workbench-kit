@@ -86,6 +86,8 @@ toolbarMode = "minimal"
 headless = true
 # app/static/ is served at /app/static/: the type faces (fonts/)
 enableStaticServing = true
+# MB; the intake routes refuse a file over 20 MB (tumorkit.intake.MAX_BYTES)
+maxUploadSize = 20
 
 [browser]
 gatherUsageStats = false

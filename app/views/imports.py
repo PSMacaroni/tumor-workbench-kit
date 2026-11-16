@@ -1,10 +1,10 @@
 """Import: a file read by a route, values typed into a form, or an entry withdrawn. Nothing is
-saved before the person has seen what would be accepted and what refused, with the reasons."""
+saved before the person has seen what would be added, what is already in the file and what is
+refused, with the reasons."""
 
 from __future__ import annotations
 
 import dataclasses
-import re
 
 import streamlit as st
 
@@ -16,14 +16,6 @@ from tumorkit.model import add_version, by_date, show_date
 NOTICE = "Public or synthetic data only. Text and images are stored as they are."
 DATED = ("variants", "document", "imaging_report", "image")  # routes that take a date option
 DOC_TYPES = ("report", "pathology report", "note", "letter")
-
-
-def _flash(text: str | None = None) -> None:
-    """Say ``text`` on the next run (after a save), or show what the last run left."""
-    if text is not None:
-        st.session_state["import-flash"] = text
-    elif "import-flash" in st.session_state:
-        st.success(st.session_state.pop("import-flash"))
 
 
 def _options(key: str, file) -> dict:
@@ -53,55 +45,90 @@ def _options(key: str, file) -> dict:
     return out
 
 
-def _preview(file, result) -> None:
-    st.markdown(f"#### Accepted ({len(result.entries)})")
-    ui.entries(file, result.entries)
-    if result.profile:
-        ui.table([{"Profile field": ui.esc(k), "Value": ui.esc(v)}
-                  for k, v in result.profile.items()])
+def _preview(file, result) -> bool:
+    """What a save would add, what is already in the file and what is refused, worked out by
+    ``intake.ingest`` without a store (nothing is written). True when there is something new."""
+    try:
+        would, duplicates = intake.ingest(file, result, "preview")
+    except ValueError as err:  # an entry the file would refuse
+        st.error(ui.esc(f"This cannot be added to the file: {err}"))
+        return False
+    fresh = list(would.entries[len(file.entries):]) if would is not file else []
+    patch = would.latest.profile if would is not file else {}
+    st.markdown(f"#### Accepted and new ({len(fresh)})")
+    ui.entries(file, fresh)
+    if patch:
+        ui.table([{"Profile field": ui.esc(k), "Value": ui.esc(v)} for k, v in patch.items()])
+    if duplicates:
+        st.markdown(f"#### Already in the file ({len(duplicates)})")
+        ui.table([{"What": ui.esc(r.what), "Note": ui.esc(r.reason)} for r in duplicates])
     st.markdown(f"#### Refused ({len(result.rejected)})")
     ui.refused(result.rejected)
     for note in result.notes:
         st.caption(ui.esc(note))
+    if would is file and (result.entries or result.profile):
+        st.info("Nothing new: everything in it is already in the file, so there is nothing to "
+                "save.")
+    return would is not file
 
 
-def _save(file, store, result, event: str, key: str) -> None:
-    """A Save button: the result as one new version of the file."""
-    if not st.button("Save to the file", key=key, type="primary",
-                     disabled=not (result.entries or result.profile)):
-        return
-    new, duplicates = intake.ingest(file, result, event.strip() or "Imported", author=ui.AUTHOR,
-                                    store=store)
-    if new is file:
-        _flash("Nothing saved: everything in it is already in the file.")
-    else:
-        store.save(new)
-        same = f" {len(duplicates)} already in the file were left out." if duplicates else ""
-        _flash(f"Saved as version {new.latest.n}.{same}")
-    for done in ("import-example", "typed"):
-        st.session_state.pop(done, None)
+def _done() -> None:
+    """Forget the import just saved, so its preview does not come back."""
+    for key in ("import-example", "typed"):
+        st.session_state.pop(key, None)
     st.session_state["upload-n"] = st.session_state.get("upload-n", 0) + 1
+
+
+def _save(file, store, result, event: str, key: str, new: bool) -> None:
+    """A Save button, enabled when there is something new: the result as one new version."""
+    if not st.button("Save to the file", key=key, type="primary", disabled=not new):
+        return
+    saved, duplicates = intake.ingest(file, result, event.strip() or "Imported",
+                                      author=ui.AUTHOR, store=store)
+    if saved is file:
+        ui.flash("Nothing saved: everything in it is already in the file.")
+    else:
+        store.save(saved)
+        same = f" {len(duplicates)} already in the file were left out." if duplicates else ""
+        ui.flash(f"Saved as version {saved.latest.n}.{same}")
+    _done()
     st.rerun()
 
 
-def _next_id(store) -> str:
-    taken = [int(m.group(1)) for m in (re.fullmatch(r"P-(\d+)", i) for i in store.ids()) if m]
-    return f"P-{max(taken, default=0) + 1:04d}"
+def _id_state(store, file_id: str) -> str:
+    """"free", "taken" or "unusable" (a name the store does not accept as a file id)."""
+    try:
+        store.load(file_id)
+        return "taken"
+    except KeyError:
+        return "free"
+    except ValueError:  # not an id the store accepts, or a file there that cannot be read
+        return "taken" if file_id in store.ids() else "unusable"
 
 
 def _save_new_file(store, new) -> None:
     st.markdown(f"#### A whole patient file: {ui.code(new.id)} {ui.synthetic_chip(new)}")
     st.markdown(f"**{ui.esc(new.title)}** · {ui.esc(new.cancer)} cancer · "
                 f"{len(new.active)} entries, {len(new.versions)} versions")
-    taken = new.id in store.ids()
-    if taken:
-        st.caption(f"{ui.code(new.id)} is taken here; it is saved under the next free id.")
-    if st.button("Save as a new patient", key="save-import", type="primary"):
-        if taken:
-            new = dataclasses.replace(new, id=_next_id(store))
-        store.save(new)
-        ui.go(patient=new.id, view="file")
-        st.rerun()
+    state = _id_state(store, new.id)
+    if state != "free":
+        why = ("is taken here" if state == "taken" else
+               "cannot be a file id here (letters, digits, dot, dash and underscore only)")
+        st.caption(f"{ui.code(new.id)} {why}; it is saved under the next free id, "
+                   f"{ui.code(store.next_id())}.")
+    if not st.button("Save as a new patient", key="save-import", type="primary"):
+        return
+    target = new if state == "free" else dataclasses.replace(new, id=store.next_id())
+    try:
+        store.save(target)
+    except (ValueError, OSError) as err:
+        st.error(ui.esc(f"The file could not be saved: {err}"))
+        return
+    moved = f" (the file said {new.id})" if target.id != new.id else ""
+    ui.flash(f"Saved as a new patient, {target.id}{moved}.")
+    _done()
+    ui.go(patient=target.id, view="file")
+    st.rerun()
 
 
 def _from_a_file(file, store) -> None:
@@ -123,21 +150,21 @@ def _from_a_file(file, store) -> None:
         return
     found = intake.detect(name, data)
     if not found:
-        st.warning(f"No route recognises {name}. Choose one to see why it is refused.")
+        st.warning(f"No route recognises {ui.esc(name)}. Choose one to see why it is refused.")
     choices = found or routes
-    route = st.radio(f"Read {name} as", choices, horizontal=True, key=f"route-{name}",
+    route = st.radio(f"Read {ui.esc(name)} as", choices, horizontal=True, key=f"route-{name}",
                      index=choices.index(preferred) if preferred in choices else 0,
-                     format_func=lambda k: adapters[k].title)
+                     format_func=lambda k: ui.esc(adapters[k].title))
     adapter = adapters[route]
     options = _options(route, file)
     result = adapter.read(data, filename=name, file=file, **options)
     if result.new_file is not None:
         _save_new_file(store, result.new_file)
         return
-    _preview(file, result)
+    new = _preview(file, result)
     event = st.text_input("What arrived (becomes the version's event)", key=f"event-{name}",
                           value=f"{adapter.title}: {name}")
-    _save(file, store, result, event, "save-import")
+    _save(file, store, result, event, "save-import", new)
 
 
 def _typed(file, store) -> None:
@@ -151,10 +178,10 @@ def _typed(file, store) -> None:
         st.caption("Check the values to see what would be saved.")
         return
     result = form.read(pending[2], form=which, file=file)
-    _preview(file, result)
+    new = _preview(file, result)
     event = st.text_input("What arrived (becomes the version's event)", key=f"typed-event-{which}",
                           value=f"Typed: {which}")
-    _save(file, store, result, event, "save-typed")
+    _save(file, store, result, event, "save-typed", new)
 
 
 def _withdraw(file, store) -> None:
@@ -174,7 +201,7 @@ def _withdraw(file, store) -> None:
         return
     new = add_version(file, withdraw=[target], event=reason.strip(), author=ui.AUTHOR)
     store.save(new)
-    _flash(f"{target} withdrawn in version {new.latest.n}.")
+    ui.flash(f"{target} withdrawn in version {new.latest.n}.")
     for key in ("withdraw-entry", "withdraw-reason"):
         st.session_state.pop(key, None)
     st.rerun()
@@ -183,7 +210,6 @@ def _withdraw(file, store) -> None:
 def render(file, store) -> None:
     ui.header(file, "Import")
     st.info(NOTICE)
-    _flash()
     files, typed, withdraw = st.tabs(["From a file", "Typed entry", "Withdraw an entry"])
     with files:
         _from_a_file(file, store)

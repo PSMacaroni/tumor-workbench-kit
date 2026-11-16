@@ -86,7 +86,8 @@ def render(file, store) -> None:
     st.markdown("#### All values")
     st.dataframe(df[["Date", "Analyte", "Value", "Unit", "As reported", "Flag", "Reference",
                      "Reference from"]], hide_index=True, width="stretch",
-                 row_height=32, height=32 * (len(df) + 1) + 3,  # every row, no inner scroll
+                 # every row up to 25; a longer list scrolls inside its box
+                 row_height=32, height=32 * (min(len(df), 25) + 1) + 3,
                  column_config={"Value": st.column_config.NumberColumn(format="%g",
                                                                       width="small"),
                                 "Analyte": st.column_config.TextColumn(width="medium"),

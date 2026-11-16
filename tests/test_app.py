@@ -40,6 +40,14 @@ def shown(at) -> str:
     return "\n".join(out)
 
 
+def said(elements) -> str:
+    """The text of error, warning or success boxes, without Markdown's escapes."""
+    return "\n".join(e.value.replace("\\", "") for e in elements)
+
+
+SYNTHETIC_CHIP = "-badge[Synthetic]"  # the chip beside the title, not the title's own word
+
+
 def test_the_list_shows_both_synthetic_patients(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch)
     assert not at.exception
@@ -52,7 +60,7 @@ def test_the_list_shows_both_synthetic_patients(tmp_path, monkeypatch):
 def test_every_view_of_both_patients_draws(tmp_path, monkeypatch, view, patient):
     at = run(tmp_path, monkeypatch, patient=patient, view=view)
     assert not at.exception
-    assert "Synthetic" in shown(at)
+    assert SYNTHETIC_CHIP in shown(at)
 
 
 def test_the_file_page_carries_the_disclaimer_and_the_queue_labels(tmp_path, monkeypatch):
@@ -81,16 +89,16 @@ def test_a_broken_file_is_listed_not_fatal(tmp_path, monkeypatch):
     assert "SYN-BREAST-001" in text and "BROKEN-1" in text and "schema" in text
     opened = run(tmp_path, monkeypatch, patient="BROKEN-1", view="file")
     assert not opened.exception
-    assert any("BROKEN-1" in e.value for e in opened.error)
+    assert "BROKEN-1" in said(opened.error)
 
 
 def test_an_unknown_patient_or_view_says_so(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch, patient="P-9999", view="file")
     assert not at.exception
-    assert any("P-9999" in e.value for e in at.error)
+    assert "P-9999" in said(at.error)
     at = run(tmp_path, monkeypatch, patient="SYN-BREAST-001", view="nonsense")
     assert not at.exception
-    assert any("nonsense" in e.value for e in at.error)
+    assert "nonsense" in said(at.error)
 
 
 def test_an_example_import_is_previewed_then_saved(tmp_path, monkeypatch):
@@ -106,13 +114,69 @@ def test_an_example_import_is_previewed_then_saved(tmp_path, monkeypatch):
     assert len(Store(tmp_path).load("SYN-CRC-001").versions) == before + 1
 
 
+def test_the_same_example_twice_is_already_in_the_file(tmp_path, monkeypatch):
+    at = run(tmp_path, monkeypatch, patient="SYN-CRC-001", view="import")
+    at.selectbox(key="example").select("labs_csv").run()
+    at.button(key="try-example").click().run()
+    at.button(key="save-import").click().run()
+    saved = len(Store(tmp_path).load("SYN-CRC-001").versions)
+    assert not at.exception
+    at.button(key="try-example").click().run()  # the same example again
+    assert not at.exception
+    assert "Already in the file" in shown(at)
+    assert at.button(key="save-import").disabled
+    assert len(Store(tmp_path).load("SYN-CRC-001").versions) == saved
+
+
+def _patient_json(at, monkeypatch, file_id=None):
+    """Offer the patient JSON example (with its id changed when ``file_id`` is given)."""
+    import dataclasses
+
+    from tumorkit import intake
+
+    adapter = intake.load_all()["patient_json"]
+    if file_id is not None:
+        data = json.loads(adapter.example)
+        data["id"] = file_id
+        adapter = dataclasses.replace(adapter, example=json.dumps(data).encode())
+        monkeypatch.setitem(intake.ADAPTERS, "patient_json", adapter)
+    at.selectbox(key="example").select("patient_json").run()
+    at.button(key="try-example").click().run()
+    assert not at.exception
+    at.button(key="save-import").click().run()
+    assert not at.exception
+    return at
+
+
+def test_a_patient_json_is_saved_as_a_new_patient(tmp_path, monkeypatch):
+    at = run(tmp_path, monkeypatch, patient="SYN-CRC-001", view="import")
+    _patient_json(at, monkeypatch)
+    store = Store(tmp_path)
+    assert "S-0001" in store.ids()
+    assert "S-0001" in str(at.query_params["patient"])  # the new file is open
+    assert "S-0001" in said(at.success)
+    at.query_params["patient"], at.query_params["view"] = "SYN-CRC-001", "import"
+    at.run()
+    assert not any(b.key == "save-import" for b in at.button)  # its preview does not come back
+
+
+@pytest.mark.parametrize("bad", ["Patient 1", "a/b"])
+def test_a_patient_json_with_an_unusable_id_gets_a_new_one(tmp_path, monkeypatch, bad):
+    at = run(tmp_path, monkeypatch, patient="SYN-CRC-001", view="import")
+    _patient_json(at, monkeypatch, bad)
+    store = Store(tmp_path)
+    assert "P-0001" in store.ids() and store.load("P-0001").title
+    assert "P-0001" in said(at.success)
+
+
 def test_withdrawing_an_entry_asks_for_a_reason(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch, patient="SYN-CRC-001", view="import")
     file = Store(tmp_path).load("SYN-CRC-001")
     target = file.active[0].id
     at.selectbox(key="withdraw-entry").select(target)
     at.button(key="withdraw").click().run()
-    assert len(Store(tmp_path).load("SYN-CRC-001").versions) == len(file.versions)  # no reason
+    assert not at.exception and at.error  # it says why nothing happened
+    assert Store(tmp_path).load("SYN-CRC-001") == file  # and nothing changed
     at.text_input(key="withdraw-reason").input("Entered in the wrong file").run()
     at.button(key="withdraw").click().run()
     assert not at.exception
@@ -130,3 +194,6 @@ def test_a_new_patient_is_saved_as_a_local_file(tmp_path, monkeypatch):
     store = Store(tmp_path)
     made = [store.load(i) for i in store.ids() if i.startswith("P-")]
     assert len(made) == 1 and made[0].kind == "local" and made[0].cancer == "breast"
+    opened = run(tmp_path, monkeypatch, patient=made[0].id, view="file")
+    assert not opened.exception
+    assert SYNTHETIC_CHIP not in shown(opened)  # a local file is not marked Synthetic

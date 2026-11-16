@@ -8,6 +8,7 @@ import streamlit as st
 from app import ui
 from tumorkit import overview
 from tumorkit.intake import form
+from tumorkit.store import Store
 
 
 def _open_selected(ids: list[str]) -> None:
@@ -46,24 +47,43 @@ def _new_patient(store) -> None:
                          dates=dates, anchor=anchor.isoformat() if anchor else None,
                          author=ui.AUTHOR)
     except ValueError as err:
-        st.error(str(err))
+        st.error(ui.esc(err))
         return
     ui.go(patient=made.id, view="file")
     st.rerun()
 
 
+@st.cache_data(max_entries=2000, show_spinner=False)
+def _row(root: str, file_id: str, mtime_ns: int) -> dict:
+    """One file's row of the list, or the reason it cannot be read. Cached on the file's path
+    and modification time, so a keystroke in the search box runs no workbench."""
+    try:
+        f = Store(root).load(file_id)
+    except (ValueError, KeyError) as err:  # the reasons Store.problems() gives
+        return {"problem": str(err)}
+    return {"row": {"ID": f.id, "Title": f.title,
+                    "Kind": "Synthetic" if f.kind == "synthetic" else f.kind,
+                    "Cancer": f.cancer, "Entries": len(f.active),
+                    "Open alerts": len(overview.queue(f)), "Updated": f.latest.created[:10]}}
+
+
 def render(file, store) -> None:
     st.title("Patients")
-    problems = store.problems()
-    files = [store.load(i) for i in store.ids() if i not in problems]
+    rows, problems = [], {}
+    for file_id in store.ids():
+        path = store.root / f"{file_id}.json"
+        try:
+            got = _row(str(store.root), file_id, path.stat().st_mtime_ns)
+        except FileNotFoundError:  # removed since the folder was listed
+            continue
+        if "problem" in got:
+            problems[file_id] = got["problem"]
+        else:
+            rows.append(got["row"])
     query = st.text_input("Search", placeholder="id, title or cancer", key="search",
                           label_visibility="collapsed").strip().lower()
     if query:
-        files = [f for f in files if query in f"{f.id} {f.title} {f.cancer}".lower()]
-    rows = [{"ID": f.id, "Title": f.title, "Kind": "Synthetic" if f.kind == "synthetic"
-             else f.kind, "Cancer": f.cancer, "Entries": len(f.active),
-             "Open alerts": len(overview.queue(f)), "Updated": f.latest.created[:10]}
-            for f in files]
+        rows = [r for r in rows if query in f"{r['ID']} {r['Title']} {r['Cancer']}".lower()]
     if rows:
         ids = [r["ID"] for r in rows]
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", key="patients-table",
