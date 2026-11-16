@@ -69,8 +69,10 @@ def clonal_range(purity, copies) -> tuple[float, float] | None:
     """The allele fraction a clonal mutation would show at this purity and total tumor copy
     number, from one mutant copy to all of them: f = purity x m / (purity x copies + 2 x
     (1 - purity)) (the ABSOLUTE relation, Carter et al. Nat Biotechnol 2012;30:413-21,
-    doi 10.1038/nbt.2203; normal cells diploid). None without a purity in (0, 1] and at least
-    one copy. Adapted from MuFFLe++ ``workbench/genome.clonal_range``."""
+    doi 10.1038/nbt.2203; normal cells diploid). None for a purity that is None, not finite, not
+    above 0 or above 1 (nothing divides by a zero purity), and for fewer than one copy. A plasma
+    sample's tumor_fraction is not a purity and is not taken here. Adapted from MuFFLe++
+    ``workbench/genome.clonal_range``."""
     if not (_purity(purity) and finite(copies) and copies >= 1):
         return None
     denom = purity * copies + 2 * (1 - purity)
@@ -84,8 +86,8 @@ def ccf(vaf, purity, copies, multiplicity=1) -> float | None:
     in McGranahan et al. Science 2016;351:1463-1469 and the kit's research note on longitudinal
     analytics, section 2.6. A diploid heterozygous mutation gives 2 x vaf / purity. Not capped
     at 1: a value above 1 says the purity or the copy number is likely off. None for a vaf
-    outside 0..1, a purity outside (0, 1], or a multiplicity that is not a whole number from 1
-    to the copies."""
+    outside 0..1, a purity that is None, not finite, not above 0 or above 1 (nothing divides by
+    a zero purity), or a multiplicity that is not a whole number from 1 to the copies."""
     if not (finite(vaf) and 0 <= vaf <= 1 and _purity(purity) and finite(copies)
             and whole(multiplicity) and 1 <= multiplicity <= copies):
         return None

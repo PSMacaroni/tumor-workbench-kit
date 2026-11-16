@@ -20,15 +20,23 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
                  estimates_source, territory_mb, counts {records, passed, protein_altering},
                  copy_number [{gene, copies, call, chrom, start}],
                  segments [{chrom, start, end, log2, copies}]
-                 (assay is the assay's name; panel is the sorted gene symbols tested, null or
-                 absent when not stated: then any gene may have been tested. change, in variants
-                 and tracked, is the short protein form with p. and one-letter amino acids
-                 (p.H1047R, p.E746_A750del, p.K103Nfs*5) as intake.variants.short_change writes
-                 it, else the coding form (c.1234+1G>A); same gene and same change text = same
-                 variant. vaf, detection_limit, purity and tumor_fraction are fractions from 0 to
-                 1, never percent: 0.005 is 0.5%. purity is the share of tumour cells in a tissue
-                 sample; tumor_fraction is the share of cell-free DNA from the tumour, and a
-                 plasma sample fills tumor_fraction and leaves purity out. Positions count from
+                 (assay is the assay's name; panel is the sorted gene symbols tested, never
+                 empty: not stated is null or absent, and then any gene may have been tested.
+                 change, in variants and tracked, is the short protein form with p. and
+                 one-letter amino acids (p.H1047R, p.E746_A750del, p.K103Nfs*5) as
+                 intake.variants.short_change writes it, else the coding form (c.1234+1G>A);
+                 same gene and same change text = same variant. Fractions, never percent (0.005
+                 is 0.5%): vaf from 0 to 1; detection_limit above 0 and below 1; purity above 0
+                 and at most 1; tumor_fraction from 0 to 1, where 0 means the assay estimated
+                 none, not that none is present (not stated is null or absent). purity is the
+                 share of tumour cells in a tissue sample; tumor_fraction is the share of
+                 cell-free DNA from the tumour, and a plasma sample fills tumor_fraction and
+                 leaves purity out. call is the discrete call as in GISTIC: -2 deep deletion,
+                 -1 loss, 0 neutral, 1 gain, 2 amplification. copies is the tumour's total copy
+                 number at that gene or segment (2 = two copies); log2 is the log2 ratio of
+                 tumour to normal, a SEG file's seg.mean. chrom has no chr prefix (1 to 22, X,
+                 Y, MT: a route strips it); genome_build is GRCh37 or GRCh38 (a route turns hg19
+                 and hg38 into those; another assembly keeps its own name). Positions count from
                  1, and a segment's start and end are both inside it, as in a SEG file (a 0-based
                  BED start gets 1 added): a one-base segment has start == end. No variants and
                  copy number or segments: a copy-number test, not a variant test that found
@@ -54,8 +62,9 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
 
 An optional key that is absent means not stated: no sample type is not tissue, no detection limit
 is not zero, no reference means no cohort is stated. A text key added in 0.2 holds text or is
-left out (null is refused); a number key holds a number or null, and for a number key null and
-absent mean the same: not stated. A fact's ``start`` and ``end`` are character
+left out (null is refused), except a treatment's stopped_for and an event's type, where null
+means not stated. An optional number key holds a number or null, and null and absent mean the
+same: not stated. A fact's ``start`` and ``end`` are character
 offsets into the entry's ``text``, ``end`` exclusive: ``text[start:end]`` is the sentence the fact
 was read from. Read counts (``alt``, ``depth``) are at most ``MAX_READS``; each list key added in
 0.2 holds at most ``LIST_CAPS[key]`` items, and an omics entry at most ``OMICS_MAX_FEATURES``.
@@ -458,8 +467,10 @@ def _check_details(kind: str, d: dict) -> None:
         variants = d.get("variants")
         need(isinstance(variants, lists), "variants", "a list of variants is needed")
         panel = d.get("panel")
-        need(panel is None or (isinstance(panel, lists) and all(isinstance(g, str) for g in panel)),
-             "panel", "a list of gene symbols, or null when the genes tested are not stated")
+        need(panel is None or (isinstance(panel, lists) and len(panel) > 0
+                               and all(isinstance(g, str) for g in panel)),
+             "panel", "a list of gene symbols, never empty; null when the genes tested are not "
+             "stated")
         for i, v in enumerate(variants):
             need(isinstance(v, dict), f"variants[{i}]", "an object is needed")
             for key in ("gene", "change"):
@@ -477,11 +488,12 @@ def _check_details(kind: str, d: dict) -> None:
              f"one of {', '.join(SAMPLE_TYPES)}, or empty")
         for key in ("site", "genome_build", "estimates_source"):
             need(isinstance(d.get(key, ""), str), key, "text, when given")
-        for key, below_one in (("detection_limit", True), ("purity", False),
-                               ("tumor_fraction", False)):
+        for key, ok, what in (
+                ("detection_limit", lambda x: 0 < x < 1, "above 0 and below 1"),
+                ("purity", lambda x: 0 < x <= 1, "above 0 and at most 1"),
+                ("tumor_fraction", lambda x: 0 <= x <= 1, "from 0 to 1")):
             x = d.get(key)
-            need(x is None or (_finite(x) and 0 < x and (x < 1 if below_one else x <= 1)), key,
-                 "a fraction above 0 (" + ("below 1" if below_one else "at most 1") + "), or null")
+            need(x is None or (_finite(x) and ok(x)), key, f"a fraction {what}, or null")
         ploidy = d.get("ploidy")
         need(ploidy is None or (_finite(ploidy) and 0 < ploidy <= 10), "ploidy",
              "a number above 0 and at most 10, or null")

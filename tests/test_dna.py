@@ -41,6 +41,8 @@ def test_ccf_matches_the_formula_and_its_worked_examples():
     assert dna.ccf(0.4, 0.8, 4, multiplicity=2) == pytest.approx(0.9)
     assert dna.ccf(0.45, 0.5, 2) == pytest.approx(1.8)  # not capped: purity or copies are off
     assert dna.ccf(0.0, 1, 2) == 0.0
+    assert dna.ccf(0.2, 0, 2) is None and dna.ccf(0.2, 0.0, 2) is None  # no division by zero
+    assert dna.clonal_range(0, 2) is None and dna.clonal_range(0.0, 2) is None
     for args in ((1.2, 0.5, 2), (-0.1, 0.5, 2), (0.2, 0, 2), (0.2, 1.1, 2), (0.2, 0.5, 0),
                  (0.2, 0.5, float("inf")), (float("nan"), 0.5, 2), ("0.2", 0.5, 2),
                  (0.2, None, 2)):

@@ -294,7 +294,9 @@ def test_the_wave_2_keys_load_when_good_and_when_absent():
              ("sequencing", {"variants": [], "copy_number": [{"gene": "ERBB2", "call": 2}]}),
              ("sequencing", {**SEQ, "sample_type": ""}),
              ("sequencing", {**SEQ, "panel": ["ESR1", "PIK3CA", "TP53"]}),
-             ("sequencing", {**SEQ, "panel": []}),
+             ("sequencing", {**SEQ, "tumor_fraction": 0}),    # the assay estimated none
+             ("sequencing", {**SEQ, "tumor_fraction": 1.0}),
+             ("sequencing", {**SEQ, "detection_limit": 0.999}),
              ("sequencing", _seg(start=10, end=10)),  # one base: start == end
              ("sequencing", {**SEQ, "detection_limit": None, "purity": None, "ploidy": None,
                              "tumor_fraction": None, "territory_mb": None, "counts": None})]
@@ -362,6 +364,10 @@ BAD_WAVE_2 = [  # (kind, details, the key the refusal names)
     ("sequencing", {**SEQ, "purity": INF}, "details.purity"),
     ("sequencing", {**SEQ, "purity": True}, "details.purity"),
     ("sequencing", {**SEQ, "tumor_fraction": -0.1}, "details.tumor_fraction"),
+    ("sequencing", {**SEQ, "tumor_fraction": 1.5}, "details.tumor_fraction"),
+    ("sequencing", {**SEQ, "tumor_fraction": NAN}, "details.tumor_fraction"),
+    ("sequencing", {**SEQ, "panel": []}, "details.panel"),   # not stated is null, never []
+    ("sequencing", {**SEQ, "panel": ()}, "details.panel"),
     ("sequencing", {**SEQ, "tumor_fraction": "0.1"}, "details.tumor_fraction"),
     ("sequencing", {**SEQ, "ploidy": 11}, "details.ploidy"),
     ("sequencing", {**SEQ, "ploidy": 0}, "details.ploidy"),

@@ -58,9 +58,10 @@ class Option:
     as a float: a route that feeds it to a whole-number key converts it), one of ``choices``,
     genes (a comma list, passed as a list or None) or a date (the screen's date widget, or its
     day widget for a relative file, passed as ``date`` or ``day``; so a date option is named
-    ``date``). An option left empty is not passed, except genes, which is passed as None. No
-    other option may be named ``date``, ``day`` or ``month`` (the date widgets' keywords), nor
-    ``file`` or ``filename`` (``read`` takes those already)."""
+    ``date``, and the route's ``read`` takes both ``date`` and ``day`` keywords, or a relative
+    file's import hits a TypeError). An option left empty is not passed, except genes, which is
+    passed as None. No other option may be named ``date``, ``day`` or ``month`` (the date
+    widgets' keywords), nor ``data``, ``file`` or ``filename`` (``read`` takes those already)."""
     name: str
     label: str
     kind: str = "text"
@@ -78,7 +79,7 @@ class Option:
         if self.kind != "date" and self.name in ("date", "day", "month"):
             raise ValueError(f"option name: {self.name!r} belongs to the date widgets; give this "
                              "option another name, or the kind date")
-        if self.name in ("file", "filename"):
+        if self.name in ("data", "file", "filename"):
             raise ValueError(f"option name: {self.name!r} is passed to read already")
 
 

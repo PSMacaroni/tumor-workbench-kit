@@ -130,7 +130,7 @@ def test_an_adapter_declares_its_options():
         for kind in ("text", "number", "genes"):
             with pytest.raises(ValueError, match="option name"):
                 Option(name, "When", kind)
-    for name in ("file", "filename"):  # read() takes these already: passed twice, TypeError
+    for name in ("data", "file", "filename"):  # read() takes these already: TypeError
         for kind in ("text", "number", "genes"):
             with pytest.raises(ValueError, match="passed to read already"):
                 Option(name, "X", kind)
