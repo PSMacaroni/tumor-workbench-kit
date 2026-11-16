@@ -1,0 +1,17 @@
+{
+  "synthetic": "Hand-written replay of a conversation on a synthetic patient: written by hand for the kit, not a language model's output, and no service was called.",
+  "patient": "SYN-BREAST-001",
+  "price_per_m": [3.0, 15.0],
+  "price_note": "an example price in dollars per million (input, output) tokens, not a vendor's",
+  "cap_usd": 1.0,
+  "answers": [
+    {"text": "", "tool_calls": [{"name": "profile", "args": {}}, {"name": "alerts", "args": {}}],
+     "usage": {"input_tokens": 1450, "output_tokens": 38}},
+    {"text": "", "tool_calls": [{"name": "timeline", "args": {"start": "2024-07-01"}}],
+     "usage": {"input_tokens": 3900, "output_tokens": 30}},
+    {"text": "", "tool_calls": [{"name": "findings", "args": {"workbench": "sequencing"}}],
+     "usage": {"input_tokens": 7200, "output_tokens": 28}},
+    {"text": "The recorded stage is IIB (pT2 pN1a M0), and the profile records ER positive, PR positive and HER2 negative.\nCA 15-3 was 38 U/mL on 2026-02-10, above its reference of below 30, after 26 U/mL on 2025-12-09.\nAlkaline phosphatase was 142 U/L on 2026-02-10.\nThe CT of 2026-02-20 reads as progression with new bone named, after a CT of 2025-09-16 read as stable.\nPlasma sequencing of 2026-02-26 found ESR1 p.Y537S at an allele fraction of 0.04, a variant not seen in the tumor sample of 2024-03-20.\nPIK3CA p.H1047R and GATA3 p.M294K were found in both samples.\nLetrozole ran until 2026-03-09, and fulvestrant with palbociclib started on 2026-03-17.\nEach statement above is observed in the record and is set out for clinician review.",
+     "tool_calls": [], "usage": {"input_tokens": 9800, "output_tokens": 190}}
+  ]
+}
