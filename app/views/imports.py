@@ -5,13 +5,14 @@ refused, with the reasons."""
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 
 import streamlit as st
 
 from app import ui
 from tumorkit import intake
-from tumorkit.intake import form, image
-from tumorkit.model import add_version, by_date, show_date
+from tumorkit.intake import Rejected, cbioportal, form, image
+from tumorkit.model import add_version, by_date, count, show_date
 
 NOTICE = "Public or synthetic data only. Text and images are stored as they are."
 # routes that take a date option, besides any adapter that declares an Option of kind "date"
@@ -213,7 +214,85 @@ def _withdraw(file, store) -> None:
     st.rerun()
 
 
+STUDY_ROWS = 200  # patients listed in a study's preview; the rest are counted
+
+
+def _study_preview(study) -> None:
+    """Patients found, entries per kind, what was refused and the study's notes."""
+    kind = ui.chip("Synthetic", "orange") if study.kind == "synthetic" else ui.chip(study.kind)
+    st.markdown(f"**{ui.esc(study.name or study.study_id or 'A study without meta_study.txt')}**"
+                f" · {ui.esc(study.cancer or 'cancer not stated')} {kind}")
+    rows = []
+    for pid, p in list(study.patients.items())[:STUDY_ROWS]:
+        kinds = Counter(e.kind for r in p.results.values() for e in r.entries)
+        rows.append({"Study patient id": ui.esc(pid),
+                     "Entries": ui.esc(", ".join(f"{k} {n}" for k, n in kinds.items()) or "none"),
+                     "Refused": ui.esc(len(p.rejected))})
+    st.markdown(f"#### Patients found ({len(study.patients)})")
+    ui.table(rows, empty="No patient found.")
+    if len(study.patients) > STUDY_ROWS:
+        st.caption(f"and {len(study.patients) - STUDY_ROWS} more")
+    refused = study.rejected + [Rejected(f"{pid}: {r.what}", r.reason)
+                                for pid, p in study.patients.items() for r in p.rejected]
+    st.markdown(f"#### Refused ({len(refused)})")
+    ui.refused(refused[:STUDY_ROWS])
+    for note in study.notes:
+        st.caption(ui.esc(note))
+
+
+def _study(store) -> None:
+    """A cBioPortal study: every file at once, its license stated, then one new file per
+    patient. Nothing is saved before the person has seen the preview."""
+    st.markdown("#### A cBioPortal study")
+    st.caption("Choose all of a study's files together: meta_study.txt, the clinical, timeline "
+               "and mutation files and their meta files. Each patient becomes a new file, its "
+               "dates counted in days from diagnosis.")
+    n = st.session_state.get("study-n", 0)
+    ups = st.file_uploader("Choose the study's files", accept_multiple_files=True,
+                           key=f"study-upload-{n}")
+    if st.button("Try the synthetic example study", key="study-try"):
+        st.session_state["study-example"] = True
+    terms = st.text_input("The study's license or terms (required)", key="study-license",
+                          help="Each public study carries its own terms, and some forbid "
+                               "redistribution: copy them from the study's page.")
+    cancer = st.text_input("Cancer (empty: the study's type_of_cancer)", key="study-cancer")
+    example = not ups and st.session_state.get("study-example", False)
+    if ups:
+        files = {u.name: u.getvalue() for u in ups}
+    elif example:
+        files = dict(cbioportal.EXAMPLE)
+    else:
+        st.caption("Choose the files to see what would be saved.")
+        return
+    study = cbioportal.read_study(files, license=terms, cancer=cancer.strip() or None)
+    if example:  # written by hand: its files are synthetic, never public
+        study = dataclasses.replace(study, kind="synthetic")
+    if study.patients or not study.unusable.startswith("no license"):
+        _study_preview(study)
+    if study.unusable:
+        st.error(ui.esc(f"Nothing can be saved: {study.unusable}."))
+        return
+    label = f"Save {count(len(study.patients), 'patient', 'patients')} as new files"
+    if not st.button(label, key="study-save", type="primary"):
+        return
+    ids = cbioportal.save(study, store, author=ui.AUTHOR)
+    if not ids:
+        st.error(ui.esc(f"Nothing was saved: {study.unusable}."))
+        return
+    ui.flash(f"Saved {count(len(ids), 'new patient file', 'new patient files')}, "
+             f"{ids[0]} to {ids[-1]}." if len(ids) > 1 else f"Saved a new patient file, {ids[0]}.")
+    st.session_state.pop("study-example", None)
+    st.session_state["study-n"] = n + 1
+    ui.go()
+    st.rerun()
+
+
 def render(file, store) -> None:
+    if file is None:  # from the patient list: a study makes new files, so no file is open
+        st.header("Import")
+        st.info(NOTICE)
+        _study(store)
+        return
     ui.header(file, "Import")
     st.info(NOTICE)
     if file.kind == "synthetic":
