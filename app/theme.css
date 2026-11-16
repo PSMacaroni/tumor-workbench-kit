@@ -1,0 +1,120 @@
+/* A light clinical page: dense and calm. Colours, the type faces and the heading scale are in
+   .streamlit/config.toml; this sheet sets what the theme cannot: side gutters, compact controls,
+   chips, captions, tables and the profile strip. Carried by the app's first st.markdown
+   (app/ui.py theme), whose own element the last rule hides. Adapted from MuFFLe++ app/theme.css.
+   No colour here may drop text below 4.5:1 on white. */
+
+:root {
+  --tk-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --tk-rule: #d3d8df;
+  --tk-muted: #4d5260;  /* 7.6:1 on white */
+}
+
+/* --- the page ------------------------------------------------------------------------------ */
+[data-testid="stMainBlockContainer"] { padding-top: 3.5rem; }
+@media (min-width: 1024px) {
+  [data-testid="stMainBlockContainer"] { padding-left: 1.5rem; padding-right: 1.5rem; }
+}
+[data-testid="stMain"], [data-testid="stSidebar"] { font-variant-numeric: tabular-nums; }
+[data-testid="stMain"] h1 { padding: 0.25rem 0 0.375rem; }
+[data-testid="stMain"] h2 { padding: 0.75rem 0 0.25rem; }
+[data-testid="stMain"] h3 { padding: 0.375rem 0 0.125rem; }
+/* a page part's heading (Look here first, Details, Sources): a label over a hairline */
+[data-testid="stMain"] h4 {
+  padding: 0.625rem 0 0.125rem; border-top: 1px solid var(--tk-rule);
+  text-transform: uppercase; letter-spacing: 0.06em; color: var(--tk-muted);
+}
+
+/* --- text ---------------------------------------------------------------------------------- */
+[data-testid="stMarkdownContainer"] code {
+  font-family: var(--tk-mono); font-size: 0.86em; padding: 0.05em 0.3em; border-radius: 0.2rem;
+}
+/* evidence and status chips: small and square */
+.stMarkdownBadge {
+  font-size: 0.75rem !important; font-weight: 500; letter-spacing: 0.01em;
+  padding: 0.0625rem 0.3rem !important; border-radius: 0.1875rem !important;
+}
+/* Streamlit fades a caption to 60% opacity, which takes its chips and links below AA; the muted
+   ink at full opacity keeps the text at 7.6:1 and the chips at their own contrast */
+[data-testid="stCaptionContainer"] { line-height: 1.45; opacity: 1; color: var(--tk-muted); }
+
+/* --- controls ------------------------------------------------------------------------------ */
+[data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-primary"],
+[data-testid="stBaseButton-tertiary"] {
+  min-height: 2rem; padding: 0.125rem 0.625rem; font-size: 0.875rem;
+}
+[data-testid^="stBaseButton-"] p { font-size: inherit; }
+[data-testid="stExpander"] summary { min-height: 2rem; padding: 0.125rem 0.625rem; }
+[data-testid="stExpander"] summary p { font-size: 0.875rem; }
+[data-baseweb="tab-list"] { gap: 0.25rem; }
+[data-baseweb="tab"] { height: 2.125rem; padding: 0 0.5rem; }
+[data-baseweb="tab"] p { font-size: 0.875rem; }
+[data-testid="stAlertContainer"] { padding: 0.5rem 0.75rem; }
+[data-testid="stAlertContainer"] p { font-size: 0.875rem; }
+[data-testid="stPageLink-NavLink"] { padding: 0.125rem 0.5rem; }
+[data-testid="stPageLink-NavLink"] p { font-size: 0.875rem; }
+
+/* --- tables (ui.table): dense rows over hairlines, small capital headers -------------------- */
+[data-testid="stTable"] table { font-size: 0.8125rem; border-collapse: collapse; width: 100%; }
+/* a table is as long as its rows (nothing hidden behind a scroll); a wide one scrolls sideways
+   inside its box, never the page */
+[data-testid="stTable"] > div { overflow-x: auto; }
+/* dates, ids and variants never break inside */
+[data-testid="stTable"] td code { white-space: nowrap; }
+/* a list of findings: the sentence takes the room, the label and the entries stay narrow */
+[class*="st-key-findings"] [data-testid="stTable"] tr > :first-child { width: 72%; }
+[data-testid="stTable"] td, [data-testid="stTable"] th,
+[data-testid="stTable"] [data-testid="stMarkdownContainer"],
+[data-testid="stTable"] [data-testid="stMarkdownContainer"] p {
+  white-space: normal; overflow-wrap: break-word; word-break: normal;
+}
+[data-testid="stTable"] [data-testid="stMarkdownContainer"] .stMarkdownBadge {
+  white-space: normal !important; overflow-wrap: inherit;
+}
+[data-testid="stTable"] thead th {
+  position: sticky; top: 0; z-index: 1; background-color: #ffffff;
+  padding: 0.3125rem 0.5rem 0.25rem; vertical-align: bottom; border-bottom: 0;
+  box-shadow: inset 0 -1px 0 #b7bec9; font-size: 0.6875rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.05em; color: var(--tk-muted);
+}
+[data-testid="stTable"] tbody td, [data-testid="stTable"] tbody th {
+  padding: 0.25rem 0.5rem; vertical-align: top; border-bottom: 1px solid #e6e9ee;
+}
+[data-testid="stTable"] tbody tr:hover > * { background-color: #f5f7fa; }
+[data-testid="stTable"] [data-testid="stMarkdownContainer"] p {
+  font-size: inherit; line-height: 1.4; margin: 0;
+}
+/* a cell's text fills its column (Streamlit caps a cell's Markdown at a reading width) */
+[data-testid="stTable"] [data-testid="stMarkdownContainer"],
+[data-testid="stTable"] td > div, [data-testid="stTable"] th > div { max-width: none; width: 100%; }
+[data-testid="stTable"] [data-testid="stMarkdownContainer"] code {
+  background: none; padding: 0; font-size: 0.95em; color: #1b1f27;
+}
+
+/* --- the profile strip (ui.strip): label over value, hairline apart ------------------------- */
+.tk-strip { display: flex; flex-wrap: wrap; row-gap: 0.375rem; margin: 0.125rem 0 0.375rem; }
+.tk-stat { padding: 0 0.875rem 0 0.75rem; border-left: 1px solid var(--tk-rule); max-width: 22rem; }
+.tk-stat:first-child { padding-left: 0; border-left: 0; }
+.tk-stat-label { font-size: 0.75rem; line-height: 1.3; color: var(--tk-muted); }
+.tk-stat-value { font-size: 0.9375rem; font-weight: 500; line-height: 1.4; color: #0e1117; }
+
+/* --- notes and empty states (st.info): a quiet card, a blue rule ----------------------------- */
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) {
+  background-color: #f5f7fa; color: #0e1117; border: 1px solid #e1e5eb;
+  border-left: 3px solid #2468c0;
+}
+[data-testid="stAlertContentInfo"] [data-testid="stMarkdownContainer"] { color: #0e1117; }
+
+/* --- the text diff on the Timeline (ui.inline_diff) ----------------------------------------- */
+.tk-diff ins { background: #dcf3e1; color: #0b4d1f; text-decoration: none; padding: 0 0.1em; }
+.tk-diff del { background: #fbe3e3; color: #7a1414; padding: 0 0.1em; }
+
+/* --- chart tooltips ------------------------------------------------------------------------ */
+#vg-tooltip-element {
+  font-family: "IBM Plex Sans", sans-serif; font-size: 0.75rem; line-height: 1.35;
+  border: 1px solid var(--tk-rule); border-radius: 0.25rem;
+  box-shadow: 0 2px 8px rgba(14, 17, 23, 0.12);
+}
+
+/* the element that carries this sheet takes no space */
+[data-testid="stElementContainer"]:has(> [data-testid="stMarkdown"] style) { display: none; }
