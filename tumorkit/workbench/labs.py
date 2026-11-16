@@ -1,13 +1,22 @@
 """Labs: each analyte's values over time, the latest against its reference interval, and rise
 rules given as data. A rule names its source and the cancers that source covers, and is applied
-only to files of those cancers."""
+only to files of those cancers.
+
+In depth (``labs_kinetics``, ``labs_grades``): a log-linear fit per analyte (model inference),
+treatment windows with baselines, the CTCAE v5.0 grade of each value (an observed value against
+a guideline threshold; grade 3 or higher is an alert) and the eGFR from the latest creatinine
+(2021 CKD-EPI, model inference). No rise, fall or doubling-time alert comes from the kinetics:
+only a rule with a published source for the file's cancer raises one."""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from tumorkit.model import (
+    GUIDELINE,
     IMPLEMENTED,
+    INFERENCE,
     LITERATURE,
     OBSERVED,
     Alert,
@@ -18,7 +27,7 @@ from tumorkit.model import (
     count,
     show_date,
 )
-from tumorkit.workbench import Workbench, register
+from tumorkit.workbench import Workbench, labs_grades, labs_kinetics, register
 
 
 @dataclass(frozen=True)
@@ -83,7 +92,8 @@ def _interval(p: dict) -> str:
     cite = f" ({p['ref_cite']})" if p["ref_cite"] else ""
     where = {"the lab report": ", the lab report's own interval",
              "reference table": f", from the reference table{cite}"}.get(
-        p["ref_source"], f", source not stated{cite}")
+        p["ref_source"] if isinstance(p["ref_source"], str) else "",  # a hand-edited file
+        f", source not stated{cite}")
     return f"reference {span}{where}"
 
 
@@ -109,6 +119,111 @@ def _rises(file: PatientFile) -> list[tuple]:
     return out
 
 
+def rises(file: PatientFile) -> list[dict]:
+    """Each rise a rule finds (the latest two dated values of an analyte, in one unit): the
+    analyte, the ``RiseRule``, the earlier and later points as ``series`` gives them, and the
+    percent change. For other workbenches, so they need not read alert keys."""
+    return [{"analyte": a, "rule": r, "before": b, "after": x, "pct": pct}
+            for a, r, b, x, pct in _rises(file)]
+
+
+def kinetics(file: PatientFile) -> dict[str, dict]:
+    """``labs_kinetics.summary`` of each analyte's dated values in one unit, with its points."""
+    out = {}
+    for analyte in series(file):
+        points = labs_kinetics.series(file, analyte)
+        if points:
+            out[analyte] = {**labs_kinetics.summary(points), "points": points,
+                            "split": points[0]["split"]}
+    return out
+
+
+def grades(file: PatientFile) -> list[dict]:
+    """The CTCAE v5.0 grade of every value of a graded analyte (by analyte, each in date
+    order): the point and
+    ``labs_grades.grade``'s result. A value dated after a treatment's start is graded against
+    that treatment's baseline (the latest start before it that has one); any other value has
+    no baseline."""
+    starts = sorted(((w["start"], w["analytes"]) for w in labs_kinetics.windows(file)),
+                    key=lambda s: s[0])
+    out = []
+    for analyte, points in series(file).items():
+        if analyte not in labs_grades.GRADES["5.0"]:
+            continue
+        for p in points:
+            base = next((rows[analyte]["baseline"] for start, rows in reversed(starts)
+                         if p["date"] and start < p["date"] and analyte in rows
+                         and rows[analyte]["baseline"]
+                         and rows[analyte]["baseline"]["unit"] == p["unit"]), None)
+            g = labs_grades.grade(analyte, p["value"], p["unit"], p["low"], p["high"],
+                                  base["value"] if base else None)
+            out.append({"analyte": analyte, "point": p, "baseline": base, "grade": g})
+    return out
+
+
+def kidney(file: PatientFile) -> dict:
+    """The eGFR from the latest dated creatinine (``result``), or None and the ``reason``.
+    Age is the year of the value minus the profile's birth year, so it is known to within a
+    year."""
+    points = labs_kinetics.series(file, "Creatinine")
+    p = points[-1] if points else None
+
+    def none(reason):
+        return {"result": None, "reason": reason, "point": p}
+
+    if p is None:
+        return none("no dated creatinine value")
+    if p["unit"] != "mg/dL":
+        return none(f"the creatinine is in {str(p['unit'])[:40]}, not mg/dL")
+    profile = file.profile
+    sex, year = profile.get("sex"), profile.get("birth_year")
+    if not (isinstance(sex, str) and sex.strip().lower() in ("female", "male")):
+        return none("the profile has no sex of female or male: the equation needs it")
+    if isinstance(year, bool) or not isinstance(year, int):
+        return none("the profile has no birth year: the equation needs the age")
+    if file.dates == "relative":
+        return none("this file's dates are relative, so the age at the value is not known")
+    age = int(p["date"][:4]) - year
+    result = labs_grades.egfr(p["value"], age, sex)
+    if result is None:
+        return none(f"age {age} at the value: the equation is for adults (18 and over)"
+                    if age < 18 else "the creatinine is not above zero")
+    return {"result": result, "reason": "", "point": p}
+
+
+def per_30_days(slope: float) -> float:
+    return (math.exp(30 * slope) - 1) * 100
+
+
+def kinetics_text(file: PatientFile, analyte: str, fit: dict) -> str:
+    slope, (a, b) = fit["slope_per_day"], fit["time_ci"] or (None, None)
+    move = "rose" if slope > 0 else "fell" if slope < 0 else "held level"
+    if slope:
+        name = "doubling time" if slope > 0 else "half-life"
+        days = fit["doubling_days"] or fit["half_life_days"]
+        upper = f"{b:.0f}" if b is not None else "no upper bound"
+        time = f"; {name} {days:.0f} days (95% interval {a:.0f} to {upper})"
+    else:
+        time = ""
+    return (f"{analyte} {move} about {per_30_days(slope):+.0f} percent per 30 days over "
+            f"{fit['n']} values ({show_date(file, fit['from'])} to {show_date(file, fit['to'])})"
+            f"{time} (log-linear fit; it describes these values and predicts nothing).")
+
+
+def _grade_key(row: dict) -> str:
+    return f"labs:{row['analyte']}:grade:{row['point']['entry_id']}"
+
+
+def _graded(file: PatientFile) -> list[dict]:
+    return [r for r in grades(file) if r["grade"] and r["grade"]["grade"]]
+
+
+def _grade_text(file: PatientFile, r: dict) -> str:
+    p = r["point"]
+    return f"{r['analyte']} {p['value']:g} {p['unit']} on {show_date(file, p['date'])}: " \
+           f"{r['grade']['rule']}."
+
+
 def findings(file: PatientFile) -> list[Finding]:
     out = []
     for analyte, points in series(file).items():
@@ -128,17 +243,59 @@ def findings(file: PatientFile) -> list[Finding]:
             f"{show_date(file, after['date'])}; {_interval(after)}).",
             OBSERVED, "labs", (before["entry_id"], after["entry_id"]), {"value": pct,
                                                                         "unit": "percent"}))
+    for analyte, k in kinetics(file).items():
+        fit = k["fit"]
+        if fit:
+            lo, hi = fit["slope_ci"]
+            out.append(Finding(
+                f"labs:{analyte}:kinetics", kinetics_text(file, analyte, fit), INFERENCE, "labs",
+                tuple(p["entry_id"] for p in k["points"]),
+                {"value": fit["slope_per_day"], "unit": "natural log per day",
+                 "uncertainty": (hi - lo) / 2, "slope_ci": fit["slope_ci"],
+                 "doubling_days": fit["doubling_days"], "half_life_days": fit["half_life_days"],
+                 "time_ci": fit["time_ci"], "n": fit["n"], "method": fit["method"],
+                 "source": fit["source"].cite}))
+    for r in _graded(file):
+        g = r["grade"]
+        out.append(Finding(
+            _grade_key(r), _grade_text(file, r), OBSERVED, "labs", (r["point"]["entry_id"],),
+            {"value": g["grade"], "unit": f"CTCAE v{g['version']} grade", "term": g["term"],
+             "source": g["source"].cite}))
+    k = kidney(file)
+    if k["result"]:
+        e, p = k["result"], k["point"]
+        out.append(Finding(
+            "labs:Creatinine:egfr",
+            f"eGFR {e['value']:.0f} {e['unit']} from creatinine {p['value']:g} mg/dL on "
+            f"{show_date(file, p['date'])}, age {e['age']:g}, {e['sex']} (2021 CKD-EPI, no race "
+            f"term; {e['uncertainty_note']}).",
+            INFERENCE, "labs", (p["entry_id"],),
+            {"value": e["value"], "unit": e["unit"], "uncertainty": e["uncertainty"],
+             "source": e["source"].cite}))
     return out
 
 
+GRADE_ALERT = 3  # CTCAE v5.0 introduction (page 2): grade 3 is severe or medically significant
+
+
 def alerts(file: PatientFile) -> list[Alert]:
-    return [Alert(
+    out = [Alert(
         f"{analyte} rose {pct:.0f} percent to {after['value']:g} {after['unit']} "
         f"({_interval(after)})",
         OBSERVED, rule.text(), rule.source, after["date"], "moderate",
         f"One rise in one specimen; {rule.confirm}.", 2, ("labs", after["entry_id"]),
         f"labs:{analyte}:rise:{rule.name}")
         for analyte, rule, _before, after, pct in _rises(file)]
+    for r in _graded(file):
+        g, p = r["grade"], r["point"]
+        if g["grade"] >= GRADE_ALERT:
+            out.append(Alert(
+                f"{r['analyte']} {p['value']:g} {p['unit']}: CTCAE v{g['version']} grade "
+                f"{g['grade']} ({g['term']})",
+                OBSERVED, g["rule"], g["source"], p["date"], "strong",
+                "An observed value against a published grade; the grade does not say what "
+                "caused it.", 2, ("labs", p["entry_id"]), _grade_key(r)))
+    return out
 
 
 def summary(file: PatientFile) -> dict:
@@ -159,6 +316,30 @@ def methods() -> list[dict]:
          "source": r.source, "status": IMPLEMENTED,
          "applies_to": f"{', '.join(r.analytes)} in {', '.join(r.cancers)} cancer"}
         for r in RULES]
+
+
+def methods_in_depth() -> list[dict]:
+    """The rules of the kinetics, windows, grades and eGFR, in the shape of ``methods``. Kept
+    apart from ``methods`` for now: its test pins one sourced rule (the lead folds them in)."""
+    k, g = labs_kinetics, labs_grades
+    graded = ", ".join(g.GRADES["5.0"])
+    return [
+        {"rule": f"kinetics: {k.FIT_METHOD}, with a 95% interval from the fit (model inference; "
+                 "no alert comes from it)", "source": k.FIT_SOURCE, "status": IMPLEMENTED,
+         "applies_to": "every analyte with values in one unit, every cancer"},
+        {"rule": "treatment windows: the baseline, the nadir on treatment and the first value "
+                 "after it", "source": k.BASELINE_SOURCE, "status": IMPLEMENTED,
+         "applies_to": "every dated treatment entry"},
+        {"rule": "the patient's own range before the first treatment", "source": k.BAND_SOURCE,
+         "status": IMPLEMENTED, "applies_to": "every analyte"},
+        {"rule": "two analytes that move together: rank correlation, and which one leads",
+         "source": k.PAIR_SOURCE, "status": IMPLEMENTED, "applies_to": "any two analytes"},
+        {"rule": f"CTCAE v5.0 laboratory grades of each value; grade {GRADE_ALERT} or higher is "
+                 "an alert", "source": Source(GUIDELINE, g.CTCAE_V5), "status": IMPLEMENTED,
+         "applies_to": f"{graded}, every cancer"},
+        {"rule": "eGFR from the latest creatinine: the 2021 CKD-EPI creatinine equation, without "
+                 "race", "source": g.CKD_EPI_2021, "status": IMPLEMENTED,
+         "applies_to": "creatinine in mg/dL, adults with sex and birth year in the profile"}]
 
 
 WORKBENCH = register(Workbench(

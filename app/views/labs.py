@@ -1,7 +1,10 @@
-"""Labs: each analyte's values over time against its reference interval, and every value as
-the file gave it and as it is stored."""
+"""Labs: each analyte's values over time against its reference interval, the patient's own range,
+the treatment windows and the CTCAE grades; the kinetics, the grades and the eGFR as tables; and
+every value as the file gave it and as it is stored, with a search and a CSV download."""
 
 from __future__ import annotations
+
+import re
 
 import altair as alt
 import pandas as pd
@@ -9,9 +12,11 @@ import streamlit as st
 
 from app import ui
 from tumorkit.model import day_of, show_date
-from tumorkit.workbench import labs
+from tumorkit.workbench import labs, labs_kinetics
 
 FLAGS = {"in range": "#5c6b80", "high": "#b45309", "low": "#6d28d9", "no interval": "#8a919c"}
+BANDS = {"reference interval": "#5c6b80", "own range before treatment": "#b45309"}
+WINDOW = "#0f766e"
 
 
 def _interval(p: dict) -> str:
@@ -64,6 +69,134 @@ def _chart(df: pd.DataFrame, relative: bool):
             .configure_axis(labelFontSize=11, labelColor="#4d5260", gridColor="#eef0f3"))
 
 
+def _x(file, d: str):
+    """A date as the chart's x: the day number in a relative file, else the date."""
+    return day_of(file, d) if file.dates == "relative" else d
+
+
+def _detail(file, points: list[dict], band: dict | None, windows: list[dict],
+            graded: dict[str, int]):
+    """One analyte in one unit: the reference interval and the patient's own range as bands,
+    the treatment windows shaded, the values by flag and each grade written above its value."""
+    relative = file.dates == "relative"
+    kind = "Q" if relative else "T"
+    x = alt.X(f"x:{kind}", title="day" if relative else None,
+              axis=alt.Axis() if relative else alt.Axis(format="%b %Y", labelAngle=0))
+    df = pd.DataFrame([{"x": _x(file, p["date"]), "Value": p["value"], "Flag": p["flag"],
+                        "Date": show_date(file, p["date"]), "Reference": _interval(p),
+                        "Grade": f"G{graded[p['entry_id']]}" if p["entry_id"] in graded else ""}
+                       for p in points])
+    last = points[-1]
+
+    def band_of(low, high, name, opacity):  # a band across the chart: no x encoding
+        return (alt.Chart(pd.DataFrame([{"low": low, "high": high, "Band": name}]))
+                .mark_rect(opacity=opacity, color=BANDS[name])
+                .encode(y="low:Q", y2="high:Q", tooltip=["Band", "low", "high"]))
+
+    layers = []
+    if last["high"] is not None:  # a one-sided interval "below 30" is drawn from zero
+        low = last["low"] if last["low"] is not None else 0
+        layers.append(band_of(low, last["high"], "reference interval", 0.12))
+    elif last["low"] is not None:
+        layers.append(alt.Chart(pd.DataFrame([{"low": last["low"]}]))
+                      .mark_rule(strokeDash=[4, 3], color=BANDS["reference interval"])
+                      .encode(y="low:Q"))
+    if band:
+        layers.append(band_of(band["low"], band["high"], "own range before treatment", 0.2))
+    end_of_chart = max(points[-1]["date"], *(w["start"] for w in windows)) if windows else None
+    shaded = [{"x": _x(file, w["start"]),
+               "x2": _x(file, end_of_chart if w["end"] == "ongoing" else w["end"]),
+               "Treatment": w["name"], "Until": w["end"]} for w in windows]
+    if shaded:
+        layers.append(alt.Chart(pd.DataFrame(shaded)).mark_rect(opacity=0.08, color=WINDOW)
+                      .encode(x=alt.X(f"x:{kind}"), x2="x2", tooltip=["Treatment", "Until"]))
+    base = alt.Chart(df).encode(x)
+    layers += [
+        base.mark_line(color="#9aa1ad").encode(y=alt.Y("Value:Q", title=None,
+                                                       scale=alt.Scale(zero=False))),
+        base.mark_circle(size=60, opacity=1).encode(
+            y="Value:Q", color=alt.Color("Flag:N", scale=alt.Scale(
+                domain=list(FLAGS), range=list(FLAGS.values())), legend=None),
+            tooltip=["Date", "Value", "Flag", "Reference", "Grade"]),
+        base.mark_text(dy=-12, fontSize=11, fontWeight=600, color="#991b1b")
+        .encode(y="Value:Q", text="Grade:N")]
+    return (alt.layer(*layers).properties(height=170).configure_view(stroke="#e6e9ee")
+            .configure_axis(labelFontSize=11, labelColor="#4d5260", gridColor="#eef0f3"))
+
+
+def _kinetics_rows(file, kin: dict) -> list[dict]:
+    out = []
+    for analyte, k in kin.items():
+        if "first" not in k:   # no summary: the reason is in why_no_fit
+            out.append({"Analyte": ui.esc(analyte), "Fit": ui.esc(k["why_no_fit"])})
+            continue
+        fit = k["fit"]
+        time, ci = "", ""
+        if fit and fit["slope_per_day"]:
+            name = "doubling" if fit["slope_per_day"] > 0 else "half-life"
+            days = fit["doubling_days"] or fit["half_life_days"]
+            a, b = fit["time_ci"]
+            time = f"{name} {days:.0f} days"
+            ci = f"{a:.0f} to {b:.0f} days" if b is not None else f"{a:.0f} days or more"
+        nadir, peak = k["nadir"], k["peak"]
+        out.append({
+            "Analyte": ui.esc(analyte), "Unit": ui.esc(k["unit"]), "Values": ui.code(k["n"]),
+            "First": ui.code(f"{k['first']['value']:g}"),
+            "Latest": ui.code(f"{k['latest']['value']:g}"),
+            "Change": ui.code(f"{k['change']:+g}"),
+            "Nadir": ui.esc(f"{nadir['value']:g} on {show_date(file, nadir['date'])}"),
+            "Peak": ui.esc(f"{peak['value']:g} on {show_date(file, peak['date'])}"),
+            "From nadir": ui.code(f"{k['from_nadir_pct']:+.0f}%") if k["from_nadir_pct"]
+            is not None else "",
+            "Rate per 30 days": ui.code(f"{labs.per_30_days(fit['slope_per_day']):+.1f}%")
+            if fit else "",
+            "Doubling or half-life": ui.esc(time), "95% interval": ui.esc(ci),
+            "Fit": ui.esc("; ".join(x for x in (
+                f"{fit['n']} values over {fit['days']} days" if fit else k["why_no_fit"],
+                k["left_out"], k["split"]) if x))})
+    return out
+
+
+def _grade_rows(file, grades: list[dict]) -> list[dict]:
+    return [{"Date": ui.code(show_date(file, r["point"]["date"])), "Analyte": ui.esc(r["analyte"]),
+             "Value": ui.esc(f"{r['point']['value']:g} {r['point']['unit']}"),
+             "Grade": ui.chip(f"grade {r['grade']['grade']}",
+                              "red" if r["grade"]["grade"] >= labs.GRADE_ALERT else "orange"),
+             "Rule": ui.esc(r["grade"]["rule"]),
+             "Baseline": ui.esc(f"{r['baseline']['value']:g} on "
+                                f"{show_date(file, r['baseline']['date'])}")
+             if r["baseline"] else "", "Source": ui.source(r["grade"]["source"])}
+            for r in grades if r["grade"] and r["grade"]["grade"]]
+
+
+def _window_rows(file, windows: list[dict], analytes: list[str]) -> list[dict]:
+    def at(p):
+        return f"{p['value']:g} on {show_date(file, p['date'])}" if p else ""
+
+    out = []
+    for w in windows:
+        for analyte, r in w["analytes"].items():
+            if analyte in analytes and (r["baseline"] or r["nadir"] or r["after"]):
+                out.append({"Treatment": ui.esc(w["name"]),
+                            "From": ui.code(show_date(file, w["start"])),
+                            "To": ui.code(w["end"] if w["end"] == "ongoing"
+                                          else show_date(file, w["end"])),
+                            "Analyte": ui.esc(analyte),
+                            "Baseline": ui.esc(at(r["baseline"]) or r["baseline_note"]),
+                            "Nadir on treatment": ui.esc(at(r["nadir"])),
+                            "First after": ui.esc(at(r["after"]) or r["after_note"])})
+    return out
+
+
+def _csv_safe(v):
+    """A text cell that a spreadsheet would read as a formula gets a leading quote."""
+    return f"'{v}" if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
+
+
+def _matches(query: str, analyte: str) -> bool:
+    return query.casefold() in analyte.casefold()
+
+
 def render(file, store) -> None:
     wb = ui.top(file, "labs", "Lab values over time, the latest against its reference interval, "
                               "and the rise rules that apply to this cancer.")
@@ -86,11 +219,79 @@ def render(file, store) -> None:
     st.caption("One chart per analyte and unit. Dashed lines: the reference interval. "
                "Values are stored in one unit per analyte; the table keeps each as reported."
                + (f" {undated} undated values are in the table only." if undated else ""))
+
+    query = st.text_input("Find an analyte", key="labs-search", max_chars=60,
+                          placeholder="part of a name, such as CA 15 or creat").strip()
+    analytes = [a for a in labs.series(file) if _matches(query, a)]
+    if query and not analytes:
+        st.caption(ui.esc(f"No analyte in this file matches {query[:40]!r}."))
+    kin = labs.kinetics(file)
+    windows = labs_kinetics.windows(file)
+    first = min((w["start"] for w in windows), default=None)
+    grades = labs.grades(file)
+    graded = {r["point"]["entry_id"]: r["grade"]["grade"] for r in grades
+              if r["grade"] and r["grade"]["grade"]}
+
+    st.markdown("#### Each analyte")
+    for analyte in analytes:
+        points = kin.get(analyte, {}).get("points") or []
+        if not points:
+            continue
+        band = labs_kinetics.baseline_band(points, before=first) if first else None
+        st.markdown(f"**{ui.esc(analyte)}** ({ui.esc(points[-1]['unit'] or 'no unit')})")
+        st.altair_chart(_detail(file, points, band, windows, graded))
+        k = kin[analyte]
+        note = (labs.kinetics_text(file, analyte, k["fit"]) if k["fit"]
+                else k["why_no_fit"][:1].upper() + k["why_no_fit"][1:] + ".")
+        own = (f" Own range before treatment: median {band['median']:g}, {band['low']:g} to "
+               f"{band['high']:g} ({band['n']} values)." if band else "")
+        st.caption(f"{ui.evidence('model inference') if k['fit'] else ''} {ui.esc(note + own)} "
+                   + ui.esc(k["split"]))
+    st.caption("Bands: the reference interval (from zero when only an upper limit is given) and "
+               "the patient's own range, the median, lowest and highest of at least 3 values "
+               "before the first treatment. Shaded: treatment windows. G1 to G4: CTCAE v5.0 "
+               f"grades. {ui.source(labs_kinetics.BAND_SOURCE)}")
+
+    st.markdown("#### Kinetics")
+    ui.table(_kinetics_rows(file, {a: k for a, k in kin.items() if a in analytes}),
+             empty="No dated values.")
+    st.caption(f"{ui.evidence('model inference')} {ui.esc(labs_kinetics.FIT_METHOD)}, with a 95% "
+               "interval from the fit; it describes these values and predicts nothing, and no "
+               f"alert comes from it. {ui.source(labs_kinetics.FIT_SOURCE)}")
+
+    st.markdown("#### Treatment windows")
+    ui.table(_window_rows(file, windows, analytes), empty="No dated treatment with a value "
+                                                         "around it in this file.")
+    st.caption(ui.source(labs_kinetics.BASELINE_SOURCE))
+
+    st.markdown("#### CTCAE v5.0 grades")
+    ui.table(_grade_rows(file, [r for r in grades if r["analyte"] in analytes]),
+             empty="No value in a CTCAE grade band.")
+    st.caption(f"{ui.evidence('observed')} each value against the NCI's published grade, for "
+               "clinician review: a grade says how far a value is from its limits, not what "
+               f"caused it, and is not dose advice. Grade {labs.GRADE_ALERT} or higher is listed "
+               "under Look here first.")
+
+    st.markdown("#### Kidney function")
+    k = labs.kidney(file)
+    if k["result"]:
+        e, p = k["result"], k["point"]
+        st.markdown(f"{ui.evidence('model inference')} eGFR **{e['value']:.0f}** "
+                    f"{ui.esc(e['unit'])} from creatinine {p['value']:g} mg/dL on "
+                    f"{ui.code(show_date(file, p['date']))}, age {e['age']:g}, {ui.esc(e['sex'])}"
+                    " (age from the birth year, so within a year).")
+        st.caption(f"{ui.esc(e['uncertainty_note'])}. {ui.source(e['source'])}. Shown as a "
+                   "value with its source, not dose advice.")
+    else:
+        st.caption(ui.esc(f"No eGFR: {k['reason']}."))
+
     st.markdown("#### All values")
-    st.dataframe(df[["Date", "Analyte", "Value", "Unit", "As reported", "Flag", "Reference",
-                     "Reference from"]], hide_index=True, width="stretch",
+    cols = ["Date", "Analyte", "Value", "Unit", "As reported", "Flag", "Reference",
+            "Reference from"]
+    shown = df[[_matches(query, a) for a in df["Analyte"]]][cols]
+    st.dataframe(shown, hide_index=True, width="stretch",
                  # every row up to 25; a longer list scrolls inside its box
-                 row_height=32, height=32 * (min(len(df), 25) + 1) + 3,
+                 row_height=32, height=32 * (min(len(shown), 25) + 1) + 3,
                  column_config={"Value": st.column_config.NumberColumn(format="%g",
                                                                       width="small"),
                                 "Analyte": st.column_config.TextColumn(width="medium"),
@@ -99,6 +300,13 @@ def render(file, store) -> None:
                                 "As reported": st.column_config.TextColumn(width=110),
                                 **{c: st.column_config.TextColumn(width="small")
                                    for c in ("Unit", "Flag")}})
+    st.download_button("Download this table (CSV)", shown.map(_csv_safe).to_csv(index=False),
+                       file_name=re.sub(r"[^A-Za-z0-9_-]", "_", file.id)[:60] + "-labs.csv",
+                       mime="text/csv", key="labs-csv")
     st.caption(f"{ui.evidence('observed')} each value as measured; the flag compares it with the "
                "interval in the Reference column.")
     ui.bottom(file, wb)
+    st.markdown("#### Sources of the kinetics, windows, grades and eGFR")
+    ui.table([{"Rule": ui.esc(m["rule"]), "Applies to": ui.esc(m["applies_to"]),
+               "Status": ui.chip(m["status"]), "Threshold": ui.source(m["source"])}
+              for m in labs.methods_in_depth()])

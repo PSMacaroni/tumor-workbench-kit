@@ -1,0 +1,104 @@
+"""The labs page on the synthetic patients (streamlit.testing AppTest)."""
+
+import pytest
+
+pytest.importorskip("streamlit")
+
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+from app.views import labs as view  # noqa: E402
+
+
+def run(tmp_path, monkeypatch, patient):
+    monkeypatch.setenv("TUMORKIT_HOME", str(tmp_path))
+    at = AppTest.from_file("../app/streamlit_app.py", default_timeout=60)
+    at.query_params["patient"] = patient
+    at.query_params["view"] = "labs"
+    return at.run()
+
+
+def text(at) -> str:
+    """Every value and label in the main column, without Markdown's escapes."""
+    out = []
+
+    def walk(node):
+        for attr in ("value", "label"):
+            try:
+                v = getattr(node, attr, None)
+            except Exception:  # noqa: BLE001  an element without that field
+                continue
+            if v is not None:
+                out.append(v.to_string() if hasattr(v, "to_string") else str(v))
+        for child in getattr(node, "children", {}).values():
+            walk(child)
+
+    walk(at.main)
+    for t in at.table:  # a wide table's to_string is cut short: read every cell
+        out += [str(v) for row in t.value.itertuples(index=False) for v in row]
+    return "\n".join(out).replace("\\", "")
+
+
+def test_the_breast_page_shows_kinetics_windows_grades_and_egfr(tmp_path, monkeypatch):
+    at = run(tmp_path, monkeypatch, "SYN-BREAST-001")
+    assert not at.exception
+    shown = text(at)
+    for heading in ("Values over time", "Each analyte", "Kinetics", "Treatment windows",
+                    "CTCAE v5.0 grades", "Kidney function", "All values"):
+        assert heading in shown
+    assert "doubling 779 days" in shown and "Letrozole" in shown   # a kinetics and a window row
+    assert "Own range before treatment" not in shown  # no 3 values before the first treatment
+    assert "Alkaline phosphatase increased, grade 1" in shown and "eGFR **91**" in shown
+    assert "placeholder" in shown and "Inker et al" in shown
+    assert len(at.get("vega_lite_chart")) >= 8  # the overview and one per analyte
+    assert len(at.get("download_button")) == 1
+
+
+def test_the_search_narrows_the_page_to_matching_analytes(tmp_path, monkeypatch):
+    at = run(tmp_path, monkeypatch, "SYN-BREAST-001")
+    at.text_input(key="labs-search").input("alkaline").run()
+    assert not at.exception
+    assert len(at.get("vega_lite_chart")) == 2   # the overview and alkaline phosphatase
+    table = at.dataframe[0].value
+    assert set(table["Analyte"]) == {"Alkaline phosphatase"} and len(table) == 6
+    at.text_input(key="labs-search").input("zz[x]").run()
+    assert not at.exception and "No analyte in this file matches 'zz[x]'" in text(at)
+
+
+def test_the_colorectal_page_says_why_there_is_no_egfr(tmp_path, monkeypatch):
+    at = run(tmp_path, monkeypatch, "SYN-CRC-001")
+    assert not at.exception
+    shown = text(at)
+    assert "No eGFR: no dated creatinine value." in shown and "Anemia, grade 1" in shown
+    assert "half-life 57 days" in shown
+
+
+@pytest.mark.parametrize("dates", ["calendar", "relative"])
+def test_the_own_range_band_and_a_grade_three_on_a_hand_made_file(tmp_path, monkeypatch, dates):
+    from tumorkit.model import Entry, add_version, new_file
+    from tumorkit.store import Store
+
+    def anc(d, v):
+        return Entry(kind="lab", name="Neutrophils (absolute)", date=d, workbench="labs",
+                     result=f"{v} x10^9/L",
+                     details={"analyte": "Neutrophils (absolute)", "value": v, "unit": "x10^9/L",
+                              "low": 1.56, "high": 6.45, "ref_source": "the lab report",
+                              "ref_cite": "", "known": True, "reported": f"{v} x10^9/L"})
+
+    f = new_file("SYN-T-001", "Synthetic patient: test", "breast", kind="synthetic", dates=dates)
+    f = add_version(f, [anc("2000-01-10", 3.1), anc("2000-01-20", 2.9), anc("2000-01-30", 3.3),
+                        anc("2000-02-20", 0.8),
+                        Entry(kind="treatment", name="Drug", date="2000-02-01",
+                              end_date="2000-03-01", details={})], "synthetic values")
+    Store(tmp_path).save(f)
+    at = run(tmp_path, monkeypatch, "SYN-T-001")
+    assert not at.exception
+    shown = text(at)
+    assert "Own range before treatment: median 3.1, 2.9 to 3.3 (3 values)" in shown
+    assert "Neutrophil count decreased, grade 3" in shown and "3.3 on" in shown
+    assert "grade 3" in shown.split("Look here first")[1].split("Values over time")[0]
+
+
+def test_a_spreadsheet_formula_in_the_csv_is_quoted():
+    assert view._csv_safe("=HYPERLINK(1)") == "'=HYPERLINK(1)"
+    assert view._csv_safe("-x") == "'-x" and view._csv_safe(-3) == -3
+    assert view._csv_safe("CEA") == "CEA"
