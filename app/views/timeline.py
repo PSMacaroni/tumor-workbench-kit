@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from app import ui
-from tumorkit import model, timeline
+from tumorkit import compare, model, timeline
 from tumorkit.model import day_of, show_date
 
 LANES = ("Tests", "Treatment", "Events")
@@ -51,15 +51,33 @@ def _chart(file, rows: list[dict]):
             .configure_view(stroke="#e6e9ee"))
 
 
-def inline_diff(before: str, after: str, label: str = "", note: str = "") -> None:
-    """A finding's old and new text as one line: removed words struck, added ones marked."""
+def _marked(segments) -> str:
+    """Segments of ``timeline.inline`` as HTML: removed words struck, added ones marked."""
     out = []
-    for kind, text in timeline.inline(before, after):
+    for kind, text in segments:
         t = re.sub(r"([\\`*_\[\]~$])", r"\\\1", html.escape(text))  # HTML, then Markdown
         out.append(f"<ins>{t}</ins>" if kind == "added" else f"<del>{t}</del>"
                    if kind == "removed" else t)
-    st.markdown(f'{label} <span class="tk-diff">{"".join(out)}</span>{html.escape(note)}',
-                unsafe_allow_html=True)
+    return f'<span class="tk-diff">{"".join(out)}</span>'
+
+
+def inline_diff(before: str, after: str, label: str = "", note: str = "",
+                whole: bool = False) -> None:
+    """An old and a new text as one line, removed words struck and added ones marked; with
+    ``whole`` (they share too little for that to read well) both texts in full."""
+    if whole:
+        body = (_marked([("removed", before)]) + "<br>" + _marked([("added", after)]))
+    else:
+        body = _marked(timeline.inline(before, after))
+    st.markdown(f"{label} {body}{html.escape(note)}", unsafe_allow_html=True)
+
+
+def _alerts(file, title: str, items) -> None:
+    if items:
+        st.markdown(title)
+        ui.table([{"Alert": ui.esc(x.what), "Evidence": ui.evidence(x.evidence),
+                   "Consequence": ui.esc(ui.CONSEQUENCE[x.consequence]),
+                   "Threshold": ui.source(x.threshold)} for x in items])
 
 
 def _compare(file) -> None:
@@ -74,8 +92,9 @@ def _compare(file) -> None:
     if older == newer:
         st.caption("Choose two different versions.")
         return
-    d = timeline.diff(file, older, newer)
-    st.markdown(f"**{ui.esc(timeline.summary_line(d))}**")
+    d = compare.compare(file, older, newer)
+    st.markdown(f"**{ui.esc(compare.summary_line(d))}**")
+    st.caption(ui.esc(d["snapshot"]))
     if d["entries_added"]:
         st.markdown("Entries added")
         ui.entries(file, d["entries_added"])
@@ -89,17 +108,23 @@ def _compare(file) -> None:
     if d["findings_changed"]:
         st.markdown("Findings changed")
         for c in d["findings_changed"]:
-            before, after = c["before"], c["after"]
             note = ""
             if c["beyond_uncertainty"] is not None:
                 note = (" Beyond its stated uncertainty." if c["beyond_uncertainty"]
                         else " Within its stated uncertainty.")
-            inline_diff(before.text, after.text, ui.evidence(after.evidence), note)
-    for key, title in (("alerts_raised", "Alerts raised"), ("alerts_cleared", "Alerts cleared")):
-        if d[key]:
-            st.markdown(title)
-            ui.table([{"Alert": ui.esc(x.what), "Evidence": ui.evidence(x.evidence),
-                       "Threshold": ui.source(x.threshold)} for x in d[key]])
+            inline_diff(c["before"].text, c["after"].text, ui.evidence(c["after"].evidence),
+                        note, c["whole"])
+    _alerts(file, "Alerts raised", d["alerts_raised"])
+    if d["alerts_reworded"]:
+        st.markdown("Alerts reworded (still raised)")
+        for x in d["alerts_reworded"]:
+            inline_diff(x["before"].what, x["after"].what, ui.evidence(x["after"].evidence),
+                        whole=x["whole"])
+    _alerts(file, "Alerts cleared", d["alerts_cleared"])
+    if d["cards_changed"]:
+        st.markdown("Workbench summaries changed")
+        for c in d["cards_changed"]:
+            inline_diff(c["before"], c["after"], f"**{ui.esc(c['title'])}**", whole=c["whole"])
     if d["profile_changed"]:
         st.markdown("Profile fields changed")
         ui.table([{"Field": ui.esc(k), "Before": ui.esc(v["before"] or ""),

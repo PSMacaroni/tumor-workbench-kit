@@ -1,4 +1,6 @@
-"""Patients: every file in the store, a search, a new file, and the files that cannot be read."""
+"""Patients: the worklist of every file in the store (what each holds, its open alerts, what
+changed since you opened it), its search, filters and sort kept in the address, a new file, and
+the files that cannot be read (``tumorkit.worklist``)."""
 
 from __future__ import annotations
 
@@ -6,15 +8,24 @@ import pandas as pd
 import streamlit as st
 
 from app import ui
-from tumorkit import overview
+from tumorkit import cohort, workbench, worklist
 from tumorkit.intake import form
+from tumorkit.model import FILE_KINDS, count
+from tumorkit.review import Ledger
 from tumorkit.store import Store
 
+LIST = "worklist-address"  # the list's address parameters as this session last wrote them
+SEEN = "worklist-seen"     # {file id: worklist.seen(row)} when a file was opened from the list
+WIDGETS = {"query": "wl-q", "stages": "wl-stage", "genes": "wl-gene", "holds": "wl-holds",
+           "kinds": "wl-kind", "open_only": "wl-open", "sort": "wl-sort", "reverse": "wl-rev"}
 
-def _open_selected(ids: list[str]) -> None:
+
+def _open_selected(shown: list[dict]) -> None:
     rows = st.session_state["patients-table"].selection.rows
     if rows:
-        ui.go(patient=ids[rows[0]], view="file")
+        r = shown[rows[0]]
+        st.session_state.setdefault(SEEN, {})[r["id"]] = worklist.seen(r)
+        ui.go(patient=r["id"], view="file")
 
 
 def _new_patient(store) -> None:
@@ -59,49 +70,142 @@ def _new_patient(store) -> None:
 
 
 @st.cache_data(max_entries=2000, show_spinner=False)
-def _row(root: str, file_id: str, mtime_ns: int) -> dict:
-    """One file's row of the list, or the reason it cannot be read. Cached on the file's path
-    and modification time, so a keystroke in the search box runs no workbench."""
+def _row(root: str, file_id: str, mtime_ns: int, marks_ns: int) -> dict:
+    """One file's worklist row, or the reason it cannot be read. Cached on the file's path and
+    modification time and its review marks' modification time, so a keystroke in the search
+    box or a change of filter runs no workbench."""
     try:
         f = Store(root).load(file_id)
     except (ValueError, KeyError) as err:  # the reasons Store.problems() gives
         return {"problem": str(err)}
     try:
-        alerts = len(overview.queue(f))
-    except Exception as err:  # noqa: BLE001  one file a workbench cannot read stops no other
+        r = worklist.row(f, Ledger(root))
+    except Exception as err:  # noqa: BLE001  one file that cannot be read stops no other
         return {"problem": f"it loads, but a workbench cannot read it ({type(err).__name__}: "
-                           f"{err})"}
-    return {"row": {"ID": f.id, "Title": f.title,
-                    "Kind": "Synthetic" if f.kind == "synthetic" else f.kind,
-                    "Cancer": f.cancer, "Entries": len(f.active),
-                    "Open alerts": alerts, "Updated": f.latest.created[:10]}}
+                           f"{str(err)[:40]})"}
+    return {"problem": f"it loads, but {r['problem']}"} if r["problem"] else {"row": r}
 
 
-def render(file, store) -> None:
-    st.title("Patients")
+def _mtime(path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def _rows(store) -> tuple[list[dict], dict[str, str]]:
     rows, problems = [], {}
     for file_id in store.ids():
-        path = store.root / f"{file_id}.json"
-        try:
-            got = _row(str(store.root), file_id, path.stat().st_mtime_ns)
-        except FileNotFoundError:  # removed since the folder was listed
+        mtime = _mtime(store.root / f"{file_id}.json")
+        if not mtime:  # removed since the folder was listed
             continue
+        got = _row(str(store.root), file_id, mtime,
+                   _mtime(store.root / "reviews" / f"{file_id}.jsonl"))
         if "problem" in got:
             problems[file_id] = got["problem"]
         else:
             rows.append(got["row"])
-    query = st.text_input("Search", placeholder="id, title or cancer", key="search",
-                          label_visibility="collapsed").strip().lower()
-    if query:
-        rows = [r for r in rows if query in f"{r['ID']} {r['Title']} {r['Cancer']}".lower()]
-    if rows:
-        ids = [r["ID"] for r in rows]
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", key="patients-table",
-                     on_select=lambda: _open_selected(ids), selection_mode="single-row")
-        st.caption("Select a row to open its file. Synthetic files are written by hand and "
-                   "describe no real person.")
+    return rows, problems
+
+
+def _clear() -> None:
+    defaults = worklist.from_address({})  # fresh lists, never DEFAULTS' own
+    for k, w in WIDGETS.items():
+        st.session_state[w] = defaults[k]
+    st.session_state[LIST] = {}
+    for name in worklist.ADDRESS.values():
+        if name in st.query_params:
+            del st.query_params[name]
+
+
+def _state(options: dict) -> dict:
+    """The list's state for this run. A filter given in the address sets the widgets; coming
+    back from a file (``ui.go`` keeps only patient and view) the list puts back the filters this
+    session last wrote. The widgets are not bound to the address: the list writes it."""
+    names = set(worklist.ADDRESS.values())
+    params = {k: st.query_params[k] for k in st.query_params if k in names}
+    mine = st.session_state.get(LIST)
+    if not params and mine:
+        st.query_params.update(mine)
+        params = dict(mine)
+    if params != mine or any(w not in st.session_state for w in WIDGETS.values()):
+        given = worklist.from_address(params, options)
+        for k, w in WIDGETS.items():
+            st.session_state[w] = given[k]
+    for k in ("stages", "genes", "holds", "kinds"):  # an option gone since (a file changed)
+        w = WIDGETS[k]
+        st.session_state[w] = [x for x in st.session_state[w] if x in options[k]]
+    return params
+
+
+def _controls(options: dict) -> dict:
+    a, b, c = st.columns([5, 2, 1])
+    a.text_input("Search", placeholder="id, title, cancer, stage, diagnosis, gene or test",
+                 key=WIDGETS["query"], label_visibility="collapsed", max_chars=worklist.MAX_QUERY)
+    b.selectbox("Sort by", worklist.SORTS, key=WIDGETS["sort"], label_visibility="collapsed")
+    c.checkbox("Reverse", key=WIDGETS["reverse"])
+    d, e, f, g, h = st.columns([2, 2, 3, 2, 2])
+    d.multiselect("Stage", options["stages"], key=WIDGETS["stages"])
+    e.multiselect("Gene", options["genes"], key=WIDGETS["genes"])
+    f.multiselect("Holds", options["holds"], key=WIDGETS["holds"], format_func=ui.label_of)
+    g.multiselect("Kind", options["kinds"], key=WIDGETS["kinds"])
+    h.checkbox("Open alerts only", key=WIDGETS["open_only"])
+    h.button("Clear filters", key="wl-clear", on_click=_clear, type="tertiary")
+    return {k: st.session_state[w] for k, w in WIDGETS.items()}
+
+
+def _top(r: dict) -> str:
+    top = worklist.top_open(r)
+    return f"{top['what']} ({ui.CONSEQUENCE[top['consequence']]})" if top else ""
+
+
+def _table(rows: list[dict]) -> None:
+    seen = st.session_state.get(SEEN, {})
+    df = pd.DataFrame([{
+        "ID": r["id"], "Title": r["title"],
+        "Kind": "Synthetic" if r["kind"] == "synthetic" else r["kind"],
+        "Cancer": r["cancer"], "Stage": r["stage"] or "",
+        "Holds": " · ".join(ui.label_of(k) for k in r["holds"]),
+        "Open alerts": r["open"],
+        "Top open alert": _top(r),
+        "Versions": r["versions"], "Last change": r["updated"][:10],
+        "Changed since you opened it": worklist.changed_since(r, seen.get(r["id"])),
+    } for r in rows])
+    st.dataframe(df, hide_index=True, width="stretch", key="patients-table",
+                 on_select=lambda: _open_selected(rows), selection_mode="single-row")
+
+
+def render(file, store) -> None:
+    st.title("Patients")
+    rows, problems = _rows(store)
+    options = {"stages": sorted({r["stage"] or cohort.NOT_RECORDED for r in rows}),
+               "genes": sorted({g for r in rows for g in r["genes"]}),
+               "holds": [k for k in workbench.load_all() if any(k in r["holds"] for r in rows)],
+               "kinds": [k for k in FILE_KINDS if any(r["kind"] == k for r in rows)]}
+    params = _state(options)
+    state = _controls(options)
+    address = worklist.to_address(state)
+    if address != params:
+        for name in set(params) - set(address):
+            del st.query_params[name]
+        st.query_params.update(address)
+    st.session_state[LIST] = address
+    shown = worklist.sort_rows(worklist.filter_rows(
+        rows, query=state["query"], stages=state["stages"], genes=state["genes"],
+        holds=state["holds"], open_only=state["open_only"], kinds=state["kinds"]),
+        state["sort"], state["reverse"])
+    st.caption(f"{count(len(rows), 'file', 'files')} · {sum(bool(r['open']) for r in rows)} "
+               f"with open alerts · {sum(r['kind'] == 'synthetic' for r in rows)} synthetic"
+               + (f" · {len(shown)} shown" if len(shown) != len(rows) else ""))
+    if shown:
+        _table(shown)
+        st.caption("Select a row to open its file. Ordered by what the record holds, never by a "
+                   "score. Open alerts: alerts without a review mark (a mark of any verdict "
+                   "closes one). Changed since you opened it: since you last opened the file "
+                   "from this list, in this session only. Synthetic files are written by hand "
+                   "and describe no real person.")
     else:
-        st.caption("No file matches." if query else "No patient files yet.")
+        st.caption("No file matches." if rows else "No patient files yet.")
     if problems:
         st.markdown("#### Files that cannot be read")
         ui.table([{"File": ui.code(i), "Why": ui.esc(reason)} for i, reason in problems.items()])
