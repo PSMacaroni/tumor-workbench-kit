@@ -236,6 +236,73 @@ def test_a_course_with_no_drug_name_is_never_placed_silently():
                "course name, so it was placed by its dates alone" in r for r in line["reasons"])
 
 
+R, P, S = "recognised in the name", "partly recognised in the name", "split from the name"
+
+
+@pytest.mark.parametrize("name, drugs, how", [
+    ("Paclitaxel 80 mg/m2 weekly", ["paclitaxel"], R),
+    ("Paclitaxel 80 mg/m\u00b2", ["paclitaxel"], R),
+    ("Docetaxel 75 mg/m2 every 3 weeks", ["docetaxel"], R),
+    ("Carboplatin (AUC 5) + Pemetrexed (500 mg/m2)", ["carboplatin", "pemetrexed"], P),
+    ("Carboplatin AUC5 / Paclitaxel 175 mg/m2", ["carboplatin", "paclitaxel"], R),
+    ("Cycle 3 Pemetrexed", ["pemetrexed"], S),
+    ("Pemetrexed C3D1", ["pemetrexed"], S),
+    ("Pemetrexed (Alimta)", ["pemetrexed"], S),
+    ("3-weekly pemetrexed", ["pemetrexed"], S),
+    ("Docetaxel Ramucirumab", ["docetaxel", "ramucirumab"], P),
+    ("R-CHOP x6", ["r-chop"], S),
+    ("FOLFOX", ["folfox"], S),
+    ("Paclitaxel weekly x12", ["paclitaxel"], R),
+    ("Docetaxel cycle 3", ["docetaxel"], R),
+    ("Trastuzumab (Herceptin)", ["trastuzumab"], R),
+    ("Pemetrexed q3w D1", ["pemetrexed"], S),
+    ("5-FU", ["5-fu"], S),
+    ("10-mg", [], "no drug name read"),
+    ("Radiotherapy", [], "no drug name read"),
+    ("Chemotherapy", [], "no drug name read"),
+])
+def test_how_a_course_name_is_read(name, drugs, how):
+    [c] = treatment.courses(make(tx(name, 0)))
+    assert (c["drugs"], c["drugs_from"]) == (drugs, how)
+
+
+@pytest.mark.parametrize("first, second, cancer", [
+    ("Paclitaxel 80 mg/m2 weekly", "Paclitaxel 175 mg/m2 q3w", "breast"),
+    ("Carboplatin + Pemetrexed", "Pemetrexed maintenance", "nsclc"),
+    ("Pemetrexed q3w", "Pemetrexed", "nsclc"),
+    ("Nivolumab every 2 weeks", "Nivolumab", "nsclc"),
+])
+def test_a_dose_or_schedule_change_is_not_a_new_line(first, second, cancer):
+    f = make(tx(first, 0, 84), tx(second, 100), cancer=cancer)
+    assert len(treatment.lines(f)) == 1
+
+
+def test_a_course_that_names_no_drug_is_placed_by_its_dates_and_says_so():
+    f = make(tx("Docetaxel", 0, 60), tx("Radiotherapy", 70, 80), tx("Chemotherapy", 250))
+    one, two = treatment.lines(f)
+    assert one["drugs"] == ["docetaxel"] and two["drugs"] == []
+    said = "no drug name could be read from the course name, so it was placed by its dates alone"
+    assert any(r.startswith("e0002 belongs to it") and said in r for r in one["reasons"])
+    assert two["reasons"][0].startswith("e0003 starts it") and said in two["reasons"][0]
+    shown = " ".join(x.text for x in treatment.findings(f))
+    assert "radiotherapy" not in shown.lower() and "chemotherapy" not in shown.lower()
+
+
+def test_the_note_also_names_courses_already_in_the_compared_line():
+    f = make(tx("Herceptin + Perjeta", 0, 60), tx("Trastuzumab + Pertuzumab", 100))
+    two = treatment.lines(f)[1]
+    assert "drug names of e0001 were read from the course name" in two["reasons"][0]
+    assert "set details.drugs to state them" in two["reasons"][0]
+
+
+def test_reading_a_long_name_is_fast():
+    import time
+    name = ("Paclitaxel 80 mg/m2 weekly + " * 7000)[:200_000]
+    t = time.perf_counter()
+    treatment.courses(make(tx(name, 0)))
+    assert time.perf_counter() - t < 5
+
+
 def test_a_name_the_list_does_not_know_is_split_and_cleaned():
     [c] = treatment.courses(make(tx("Drugx 2.5 mg and Drugy / m2, 5 units + AUC", 0)))
     assert c["drugs"] == ["drugx", "drugy"] and c["drugs_from"] == "split from the name"

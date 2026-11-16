@@ -8,7 +8,7 @@ pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from tests.test_app import shown  # noqa: E402
-from tests.test_workbench_treatment import event, make, tx  # noqa: E402
+from tests.test_workbench_treatment import day, event, make, tx  # noqa: E402
 from tumorkit.store import Store  # noqa: E402
 
 SCRIPT = """
@@ -58,3 +58,24 @@ def test_a_file_without_treatment(tmp_path, monkeypatch):
 def test_a_line_without_a_start_date_draws_no_bar(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch, make(tx("A", None, line=1)))
     assert not at.exception and "No line has a start date to draw" in text(at)
+
+
+def test_the_bar_tooltip_keeps_the_stop_apart_from_where_the_bar_is_drawn(monkeypatch):
+    from app.views import treatment as view
+    from tumorkit.workbench import treatment
+
+    charts = []
+    monkeypatch.setattr(view.st, "altair_chart", lambda c, **k: charts.append(c.to_dict()))
+    monkeypatch.setattr(view.st, "caption", lambda *a, **k: None)
+    f = make(tx("A", 0, 90, stopped_for="toxicity"), tx("B", 120),
+             event(200, "Seen", type="last contact"))
+    view._chart(f, treatment.swimmer(f))
+    [spec] = charts
+    bar = spec["layer"][0]
+    rows = spec["datasets"][bar["data"]["name"]]
+    assert [(x["label"], x["stop"], x["drawn_to"], x["stopped"]) for x in rows] == [
+        ("Line 1", day(90), day(90), "toxicity"),
+        ("Line 2", "no stop date recorded", f"{day(200)}, the file's last dated entry", "")]
+    titles = {t.get("title") for t in bar["encoding"]["tooltip"]}
+    assert {"stop", "bar drawn to", "stopped for"} <= titles
+    assert not any("ongoing" in x[k] for x in rows for k in ("stop", "drawn_to", "stopped"))

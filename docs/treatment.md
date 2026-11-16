@@ -21,19 +21,37 @@ the true time on treatment may be shorter or longer"; when a later line starts, 
 <date>; this line's stop is not recorded"). The data keeps a boolean `ongoing` for it.
 
 Where a course's drugs come from (`drugs_from`): `details.drugs` when it names one ("stated").
-Else the course name is split on `+`, `/`, `,` and the word "and", and each part gives the drug
-names the kit's shared list (`tumorkit.drugs.agents`) recognises in it, so a dose ("Letrozole 2.5
-mg") or a dosing note ("AUC5", "175 mg/m2") is not a drug. A part the list recognises nothing in
-is kept under its own cleaned name, because the list is not exhaustive (it began as a breast
-list: no pemetrexed, ramucirumab, osimertinib or nivolumab): the part is cut before its first
-word that starts with a digit, unless it opens with a drug code such as `5-FU` or `6-MP`, and is
-kept when it starts with a letter or is such a code, is not a bare unit, and is not in
-`NOT_DRUGS` (words that are not anticancer drugs, each with its reason, e.g. hyaluronidase). So
-`drugs_from` is "recognised in the name" (every part recognised), "partly recognised in the
-name", "split from the name" (none recognised) or "no drug name read". Whenever a rule places a
-course whose names were not all recognised, the line's reason says so and asks to set
-`details.drugs`; a course with no drug name read is placed by its dates alone, and the reason
-says that too.
+Otherwise the course name is read a word at a time, in this order:
+
+1. Everything in parentheses is cut ("Pemetrexed (Alimta)", "(AUC 5)"); `²` is read as 2.
+2. Doses are removed before any split, so "mg/m2" never becomes a separator: a number with a
+   unit (mg, g, mcg, ug, iu, unit, units, ml, auc) and an optional `/m2`, `/kg`, `/day` or `/d`;
+   "AUC 5" and "AUC5"; a bare number.
+3. The name is split on `+`, `/`, `,` and the word "and".
+4. In each part, words that are not drug names are dropped one at a time, from data with a
+   reason for each (`NOT_DRUG_WORDS`, `NOT_DRUG_SHAPES`): schedule and cycle words (weekly,
+   daily, every, cycle, day, week, maintenance, induction, q3w, qw, x6, C3, C3D1, D1), course
+   words that name no drug (chemotherapy, chemo, radiotherapy, radiation, surgery,
+   immunotherapy, therapy, treatment, regimen), units, hyaluronidase, and a word that starts
+   with a digit and is not a drug code ("3-weekly", "5FU"). A drug code is 1 to 2 digits, a
+   hyphen and 1 to 3 letters that are not a unit (`5-FU`, `6-MP`).
+5. The kit's shared list (`tumorkit.drugs.agents`) is run on the part. The names it recognises
+   are taken out; words left over are kept together as one more drug name. So `drugs_from` is
+   "recognised in the name" (every part recognised), "partly recognised in the name" (something
+   recognised, something kept as written), "split from the name" (nothing recognised; the
+   part's words are the drug name), or "no drug name read".
+6. A part with nothing left is no drug. A course with no drug at all is placed by its dates
+   alone, and its reason says so.
+
+Whenever a rule places a course, the reason says when the drug names of that course, or of a
+course already in the line it was compared with, were read from a name and not all are in the
+kit's list, and asks to set `details.drugs`.
+
+The kit's list is not exhaustive (it began as a breast list: no pemetrexed, ramucirumab,
+osimertinib or nivolumab) and holds no synonyms. **A brand name or an abbreviation the list does
+not hold counts as a different drug from its generic name**: "5-FU" then "Fluorouracil" reads
+as two drugs, "Herceptin" then "Trastuzumab" as two, until `details.drugs` states them. Synonyms,
+brand names and regimen acronyms belong in `tumorkit/drugs.py`, not here.
 
 ## The functions
 

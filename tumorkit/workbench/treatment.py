@@ -44,15 +44,29 @@ NO_STOP = "no stop date recorded"
 DRUGS_STATED, DRUGS_RECOGNISED, DRUGS_PARTLY, DRUGS_SPLIT, DRUGS_NONE = (
     "stated", "recognised in the name", "partly recognised in the name", "split from the name",
     "no drug name read")
-# bare unit tokens a split name leaves behind ("175 mg/m2" splits on "/")
-UNITS = {"mg", "g", "mcg", "ug", "kg", "m2", "ml", "l", "iu", "unit", "units", "auc", "x"}
-# words a course name may hold that are not anticancer drugs, each with the reason
-NOT_DRUGS = {
+SCHEDULE = "a schedule or cycle word, not a drug"
+COURSE = "a word for a kind of course that names no drug"
+# words a course name may hold that are not drug names, each with the reason; a word is dropped
+# from a part of the name before the part is read as a drug name
+NOT_DRUG_WORDS = {
+    **dict.fromkeys(("weekly", "daily", "every", "biweekly", "monthly", "cycle", "cycles", "day",
+                     "days", "week", "weeks", "maintenance", "induction", "consolidation"),
+                    SCHEDULE),
+    **dict.fromkeys(("chemotherapy", "chemo", "radiotherapy", "radiation", "surgery",
+                     "immunotherapy", "therapy", "treatment", "regimen"), COURSE),
+    **dict.fromkeys(("mg", "g", "mcg", "ug", "kg", "m2", "ml", "iu", "unit", "units", "auc"),
+                    "a unit"),
     "hyaluronidase": "an enzyme co-formulated for subcutaneous delivery "
                      "(trastuzumab/hyaluronidase), not an anticancer drug",
-    "saline": "a diluent",
-    "dextrose": "a diluent",
 }
+NOT_DRUG_SHAPES = (
+    (re.compile(r"q[0-9]{0,2}[wd]"), SCHEDULE + " (q3w, qw, q2d)"),
+    (re.compile(r"x[0-9]{1,3}"), SCHEDULE + " (x6: six cycles)"),
+    (re.compile(r"c[0-9]{1,3}(d[0-9]{1,3})?"), SCHEDULE + " (C3, C3D1)"),
+    (re.compile(r"d[0-9]{1,3}"), SCHEDULE + " (D1)"),
+    (re.compile(r"[0-9].*"), "a dose or schedule fragment: a word that starts with a digit and "
+                             "is not a drug code (3-weekly, 5FU)"),
+)
 
 
 @dataclass(frozen=True)
@@ -94,7 +108,13 @@ RULES = (
 )
 DEFAULT = next(r for r in RULES if not r.cancers)
 _SPLIT = re.compile(r"[+/,]|\band\b", re.IGNORECASE)
-_CODE = re.compile(r"[0-9]{1,3}-[a-z]{1,10}")  # a drug code such as 5-fu or 6-mp
+_CODE = re.compile(r"[0-9]{1,2}-[a-z]{1,3}")  # a drug code such as 5-fu or 6-mp
+_PARENS = re.compile(r"\([^()]{0,200}\)")
+# a dose: a number and a unit (with /m2, /kg, /day or /d), AUC 5 or AUC5, or a bare number
+_DOSE = re.compile(
+    r"\bauc ?[0-9]+(?:\.[0-9]+)?\b"
+    r"|\b[0-9]+(?:\.[0-9]+)? ?(?:mg|g|mcg|ug|iu|units?|ml|auc)(?:/(?:m2|kg|day|d))?\b"
+    r"|(?<![\w.-])[0-9]+(?:\.[0-9]+)?(?![\w-])", re.IGNORECASE)
 
 
 def _plain(name: str) -> str:
@@ -108,24 +128,26 @@ def rule_for(cancer: str) -> LineRule:
     return next((r for r in RULES if name in {_plain(c) for c in r.cancers}), DEFAULT)
 
 
-def _clean(part: str) -> str:
-    """One part of a split course name as a drug name, or "": cut before its first word that
-    starts with a digit (a dose), unless the part opens with a drug code (5-FU); kept only when
-    it starts with a letter or is such a code, and is not a bare unit or a word in NOT_DRUGS."""
-    words = []
-    for w in part.lower().split():
-        if w[0].isdigit() and (words or not _CODE.fullmatch(w)):
-            break
-        words.append(w)
-    token = " ".join(words)
-    ok = token[:1].isalpha() or _CODE.fullmatch(words[0] if words else "")
-    return token if ok and token not in UNITS and token not in NOT_DRUGS else ""
+def _not_drug(word: str) -> bool:
+    if word in NOT_DRUG_WORDS:
+        return True
+    if _CODE.fullmatch(word) and word.split("-")[1] not in NOT_DRUG_WORDS:  # 10-mg is no code
+        return False
+    return any(shape.fullmatch(word) for shape, _ in NOT_DRUG_SHAPES)
+
+
+def _words(part: str) -> str:
+    """A part of a course name without the words that are not drug names."""
+    words = (w.strip(".;:-") for w in part.lower().split())
+    return " ".join(w for w in words if any(ch.isalnum() for ch in w) and not _not_drug(w))
 
 
 def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
     """(the drugs, how they were got). ``given`` (details.drugs) when it names a drug. Else the
-    name is split on +, /, "," and "and"; each part gives the drug names the kit's list
-    recognises in it, else its own cleaned name, so a drug the list does not hold is kept."""
+    course name is read: parentheses cut, doses removed, split on +, /, "," and "and", words that
+    are not drug names dropped; in each part the names the kit's list recognises are taken, and
+    any words left are kept together as one more drug name, so a drug the list does not hold is
+    kept."""
     from tumorkit.drugs import agents  # the shared list of drug names
 
     stated = (list(dict.fromkeys(n.strip().lower() for n in given
@@ -133,33 +155,42 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
               if isinstance(given, (list, tuple)) else [])
     if stated:
         return stated, DRUGS_STATED
+    text = name.replace("\u00b2", "2") if isinstance(name, str) else ""
+    text = _DOSE.sub(" ", _PARENS.sub(" ", text))
     out, known, unknown = [], False, False
-    for part in _SPLIT.split(name if isinstance(name, str) else ""):
-        found = agents(part, cancer)
-        if not found and _clean(part):
-            found, unknown = [_clean(part)], True
-        elif found:
-            known = True
-        out += found
+    for part in _SPLIT.split(text):
+        rest = _words(part)
+        found = agents(rest, cancer)
+        for drug in found:
+            rest = re.sub(r"(?<![\w-])" + re.escape(drug) + r"(?![\w-])", " ", rest)
+        rest = _words(rest)
+        known = known or bool(found)
+        unknown = unknown or bool(rest)
+        out += found + ([rest] if rest else [])
     how = (DRUGS_NONE if not out else DRUGS_PARTLY if known and unknown
            else DRUGS_RECOGNISED if known else DRUGS_SPLIT)
     return list(dict.fromkeys(out)), how
 
 
-def _name_note(c: dict) -> str:
-    """What a reason adds about how a course's drugs were read, or ""."""
+def _name_note(c: dict, line: dict | None = None) -> str:
+    """What a reason adds about how the drugs of course ``c``, and of the courses already in the
+    compared ``line``, were read, or ""."""
+    said = []
     if c["drugs_from"] == DRUGS_NONE:
-        return (" (no drug name could be read from the course name, so it was placed by its "
-                "dates alone)")
-    if c["drugs_from"] in (DRUGS_PARTLY, DRUGS_SPLIT):
-        return (f" (drug names {c['drugs_from']}: a name the kit's list does not hold was kept "
-                "as written; set details.drugs to state them)")
-    return ""
+        said.append("no drug name could be read from the course name, so it was placed by its "
+                    "dates alone")
+    unsure = [x["id"] for x in [c] + (line["courses"] if line else [])
+              if x["drugs_from"] in (DRUGS_PARTLY, DRUGS_SPLIT)]
+    if unsure:
+        said.append(f"drug names of {', '.join(dict.fromkeys(unsure))} were read from the course "
+                    "name and not all are in the kit's list; set details.drugs to state them")
+    return f" ({'; '.join(said)})" if said else ""
 
 
 def courses(file: PatientFile) -> list[dict]:
     """Each active treatment entry as a course, in date order (undated last). ``drugs_from``
-    says how its drugs were got: stated, recognised in the name, or split from the name."""
+    says how its drugs were got: stated, recognised in the name, partly recognised in the name,
+    split from the name, or no drug name read."""
     out = []
     for e in by_date(x for x in file.active if x.kind == "treatment"):
         d = e.details if isinstance(e.details, dict) else {}
@@ -236,13 +267,14 @@ def lines(file: PatientFile) -> list[dict]:
         why = _new_line_because(current, c, rule) if current else "the first course in the record"
         if why:
             x = _line(None, f"reconstructed by {rule.name}", c)
-            x["reasons"].append(f"{c['id']} starts it: {why}{_name_note(c)}")
+            x["reasons"].append(f"{c['id']} starts it: {why}{_name_note(c, current)}")
             out.append(x)
             continue
         current["courses"].append(c)
         current["placed"].append(c["id"])
         current["drugs"] += [d for d in c["drugs"] if d not in current["drugs"]]
-        current["reasons"].append(f"{c['id']} belongs to it by {rule.name}{_name_note(c)}")
+        current["reasons"].append(
+            f"{c['id']} belongs to it by {rule.name}{_name_note(c, current)}")
     out.sort(key=lambda x: (x["start"] is None, x["start"] or "",
                             x["number"] if x["number"] is not None else 0))
     used, previous = set(stated), 0
