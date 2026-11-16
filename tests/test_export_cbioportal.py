@@ -1,5 +1,7 @@
 """Patient files out as a cBioPortal study, and read back to the same entries."""
 
+from dataclasses import replace
+
 from tumorkit import export_cbioportal as export
 from tumorkit.intake import cbioportal
 from tumorkit.model import Entry, add_version, new_file
@@ -8,9 +10,10 @@ from tumorkit.store import Store
 LICENSE = "CC0 1.0 (a synthetic example written by hand)"
 
 
-def saved(tmp_path):
+def saved(tmp_path, files=None, license=LICENSE):
     store = Store(tmp_path)
-    ids = cbioportal.save(cbioportal.read_study(cbioportal.EXAMPLE, license=LICENSE), store)
+    ids = cbioportal.save(cbioportal.read_study(files or cbioportal.EXAMPLE, license=license),
+                          store, kind="synthetic")
     return [store.load(i) for i in ids]
 
 
@@ -28,7 +31,8 @@ def test_the_round_trip_gives_the_same_entries_and_profile(tmp_path):
     files = saved(tmp_path)
     out = export.write(files, study_id="synthetic_round_trip", name="Round trip",
                        description="Synthetic files written back")
-    assert export.NOTES not in out
+    notes = out[export.NOTES].decode()
+    assert notes.startswith("Licenses") and "Refused" not in notes and "Id not" not in notes
     back = cbioportal.read_study(out, license=LICENSE)
     assert not back.unusable and back.rejected == [] and back.cancer == "breast"
     assert list(back.patients) == ["SYNTH-P1", "SYNTH-P2", "SYNTH-P3"]
@@ -44,7 +48,8 @@ def test_the_files_follow_cbioportals_format(tmp_path):
     out = export.write(saved(tmp_path), study_id="synthetic_round_trip", name="Round trip",
                        description="Synthetic\nfiles")
     meta = out["meta_study.txt"].decode()
-    assert "type_of_cancer: breast\n" in meta and "description: Synthetic files\n" in meta
+    assert "type_of_cancer: breast\n" in meta
+    assert f"description: Synthetic files. License: {LICENSE}\n" in meta
     patient = out["data_clinical_patient.txt"].decode().splitlines()
     assert [ln[0] for ln in patient[:4]] == ["#"] * 4 and patient[4].startswith("PATIENT_ID\t")
     assert "SYNTH-P2\tfemale\t61\tStage IV" in patient[6] and "1:DECEASED\t17.97" in patient[6]
@@ -56,6 +61,57 @@ def test_the_files_follow_cbioportals_format(tmp_path):
     assert maf[0].startswith("Hugo_Symbol\tVariant_Classification\tTumor_Sample_Barcode")
     assert "case_list_ids: SYNTH-P1-T1\tSYNTH-P2-T2\tSYNTH-P2-T1" in \
         out["case_lists/cases_sequenced.txt"].decode()
+
+
+def test_an_undated_death_goes_out_as_deceased_and_comes_back_undated(tmp_path):
+    files = dict(cbioportal.EXAMPLE)
+    files["data_clinical_patient.txt"] = files["data_clinical_patient.txt"].replace(b"17.97",
+                                                                                    b"NA")
+    out = export.write(saved(tmp_path, files), study_id="s", name="s", description="")
+    row = [ln for ln in out["data_clinical_patient.txt"].decode().splitlines()
+           if ln.startswith("SYNTH-P2\t")][0]
+    assert row.endswith("1:DECEASED\tNA")
+    death = [e for r in cbioportal.read_study(out, license=LICENSE).patients["SYNTH-P2"]
+             .results.values() for e in r.entries if e.details.get("type") == "death"]
+    assert [e.date for e in death] == [None]
+
+
+def test_the_licenses_travel_with_the_files(tmp_path):
+    one = saved(tmp_path / "a")
+    out = export.write(one, study_id="s", name="s", description="Synthetic.")
+    assert f"description: Synthetic. License: {LICENSE}\n" in out["meta_study.txt"].decode()
+    assert f"  {LICENSE}: P-0001, P-0002, P-0003" in out[export.NOTES].decode()
+    second = dict(cbioportal.EXAMPLE)
+    second["meta_study.txt"] = second["meta_study.txt"].replace(b"synthetic_mini_study",
+                                                                b"another_study")
+    other = [replace(f, id=f"Q-{k:04d}") for k, f in
+             enumerate(saved(tmp_path / "b", second, "ODbL 1.0 (a made-up second study)"))]
+    kit_made = add_version(new_file("P-0100", "Synthetic, made in the kit", "breast",
+                                    kind="synthetic", dates="relative"),
+                           [Entry(kind="event", name="Clinic review", date="2000-02-01")])
+    out = export.write(one + other[:1] + [kit_made], study_id="s", name="s", description="x")
+    notes = out[export.NOTES].decode()
+    assert "Several licenses apply, or some files record none" in out["meta_study.txt"].decode()
+    assert "  ODbL 1.0 (a made-up second study): Q-0000" in notes
+    assert "  (none recorded): P-0100" in notes
+    assert "Id not the study's own: Q-0000: written as PATIENT_ID Q-0000: its study_patient_id " \
+           "SYNTH-P1 is taken by a file of another study" in notes
+    assert "Id not the study's own: P-0100: written as PATIENT_ID P-0100: no study_patient_id" \
+        in notes
+
+
+def test_the_same_patient_twice_is_left_out_and_replaced_ids_are_said(tmp_path):
+    files = saved(tmp_path)
+    twin = replace(files[0], id="P-0050")
+    sample = next(e for e in files[1].entries if e.kind == "sequencing")
+    clash = add_version(files[1], [replace(sample, details={**sample.details, "sample":
+                                                            "SYNTH-P1-T1"})])
+    out = export.write([files[0], twin, clash], study_id="s", name="s", description="")
+    notes = out[export.NOTES].decode()
+    assert "Refused: P-0050: the same patient as P-0001 (SYNTH-P1 of synthetic_mini_study): " \
+           "left out" in notes
+    assert "Id not the study's own: P-0002: sample 'SYNTH-P1-T1' written as SYNTH-P2-S" in notes
+    assert out["data_clinical_patient.txt"].decode().count("SYNTH-P1\t") == 1
 
 
 def test_days_count_from_the_diagnosis_of_a_calendar_file():

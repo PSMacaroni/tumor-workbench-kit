@@ -3,7 +3,9 @@ patients) and broken copies of it."""
 
 import time
 
-from tumorkit import intake
+import pytest
+
+from tumorkit import intake, outcomes
 from tumorkit.intake import MAX_BYTES, cbioportal
 from tumorkit.model import show_date
 from tumorkit.store import Store
@@ -179,14 +181,14 @@ def test_a_long_line_reads_quickly():
     assert time.monotonic() - start < 5
 
 
-def test_save_makes_one_public_relative_file_per_patient(tmp_path):
+def test_save_makes_one_relative_file_per_patient(tmp_path):
     store = Store(tmp_path)
     store.new("Already here", "breast")  # P-0001 is taken
     s = study()
-    ids = cbioportal.save(s, store, author="test")
+    ids = cbioportal.save(s, store, author="test", kind="synthetic")
     assert ids == ["P-0002", "P-0003", "P-0004"]
     f = store.load("P-0003")
-    assert (f.kind, f.dates, f.cancer) == ("public", "relative", "breast")
+    assert (f.kind, f.dates, f.cancer) == ("synthetic", "relative", "breast")
     assert f.profile["study_patient_id"] == "SYNTH-P2" and f.profile["license"] == LICENSE
     assert f.profile["study"] == "synthetic_mini_study" and f.profile["vital_status"] == "deceased"
     assert "SYNTH-P2" not in f.id and "SYNTH-P2" not in f.title
@@ -203,7 +205,89 @@ def test_save_writes_nothing_for_an_unusable_study(tmp_path):
     store = Store(tmp_path)
     assert cbioportal.save(cbioportal.read_study(cbioportal.EXAMPLE, license=""), store) == []
     s = study(meta_study__txt=None)
-    assert cbioportal.save(s, store) == [] and store.ids() == []
+    assert cbioportal.save(s, store, kind="synthetic") == [] and store.ids() == []
+    by_hand = study()
+    by_hand.license = " "  # a Study built or changed by hand, with patients and no license
+    assert cbioportal.save(by_hand, store, kind="synthetic") == [] and store.ids() == []
+    assert "no license" in by_hand.unusable
+    with pytest.raises(ValueError, match="kind"):
+        cbioportal.save(study(), store, kind="local")
+
+
+def death_file(tmp_path, months: bytes):
+    patient = cbioportal.EXAMPLE["data_clinical_patient.txt"].replace(b"17.97", months)
+    s = study(data_clinical_patient__txt=patient)
+    store = Store(tmp_path)
+    ids = cbioportal.save(s, store, kind="synthetic")
+    return s, store.load(ids[1])  # SYNTH-P2, deceased
+
+
+@pytest.mark.parametrize("months", [b"NA", b"soon"])
+def test_a_death_with_no_usable_months_stays_a_death(tmp_path, months):
+    s, f = death_file(tmp_path, months)
+    deaths = [e for e in f.entries if e.details.get("type") == "death"]
+    assert len(deaths) == 1 and deaths[0].date is None
+    assert "OS_STATUS 1:DECEASED, no usable OS_MONTHS" in deaths[0].details["note"]
+    assert f.profile["vital_status"] == "deceased"
+    os_ = outcomes.endpoints(f)["os"]
+    assert "reason" in os_ and os_.get("event") is not False
+    refused = [r.reason for r in s.patients["SYNTH-P2"].rejected]
+    assert any("OS_MONTHS 'soon'" in r for r in refused) == (months == b"soon")
+
+
+def test_a_stray_tab_refuses_the_row_and_a_trailing_tab_does_not(tmp_path):
+    tl = cbioportal.EXAMPLE["data_timeline_treatment.txt"] + (
+        b"SYNTH-P1\t200\t\t\tTREATMENT\tMedical Therapy\tChemo\tDocetaxel\n"   # a stray tab
+        b"SYNTH-P1\t210\t\tTREATMENT\tMedical Therapy\tChemo\tDocetaxel\t\n")  # a trailing one
+    maf = cbioportal.EXAMPLE["data_mutations.txt"] + (
+        b"KRAS\tMissense_Mutation\tSYNTH-P1-T1\tp.G12D\t10\t5\t\n"
+        b"NRAS\tMissense_Mutation\tSYNTH-P1-T1\tp.Q61K\t10\t5\textra\n")
+    s = study(data_timeline_treatment__txt=tl, data_mutations__txt=maf)
+    whats = {r.what: r.reason for r in s.rejected}
+    assert whats["data_timeline_treatment.txt row 5"] == "the row has 8 cells, the header 7"
+    assert whats["data_mutations.txt row 8"] == "the row has 7 cells, the header 6"
+    p1 = s.patients["SYNTH-P1"]
+    docetaxel = [e for e in p1.results["timeline"].entries if e.name == "Docetaxel"]
+    assert [e.date for e in docetaxel] == ["2000-07-29"]  # day 210, read in place
+    kras = [v for v in p1.results["mutations"].entries[0].details["variants"]
+            if v["gene"] == "KRAS"]
+    assert kras == [{"gene": "KRAS", "change": "p.G12D", "consequence": "Missense_Mutation",
+                     "vaf": 0.3333, "alt": 5, "depth": 15}]
+
+
+def test_saving_the_same_study_twice_adds_nothing(tmp_path):
+    store = Store(tmp_path)
+    assert len(cbioportal.save(study(), store, kind="synthetic")) == 3
+    before = {i: store.load(i) for i in store.ids()}
+    again = study()
+    assert set(cbioportal.already(again, store)) == {"SYNTH-P1", "SYNTH-P2", "SYNTH-P3"}
+    assert cbioportal.save(again, store, kind="synthetic") == []
+    assert {i: store.load(i) for i in store.ids()} == before
+    assert "3 of these patients are already files (P-0001, P-0002, P-0003)" in again.saved[0]
+
+
+def test_a_failed_write_returns_what_was_saved_and_says_where_it_stopped(tmp_path, monkeypatch):
+    store, real, calls = Store(tmp_path), Store.save, []
+
+    def full(self, file):
+        calls.append(file.id)
+        if len(calls) == 2:
+            raise OSError("No space left on device")
+        real(self, file)
+
+    monkeypatch.setattr(Store, "save", full)
+    s = study()
+    assert cbioportal.save(s, store, kind="synthetic") == ["P-0001"]
+    assert s.saved[-1] == ("saved 1 of 3: P-0001 to P-0001; stopped at patient SYNTH-P2: No "
+                           "space left on device")
+
+
+def test_rows_repeated_exactly_are_said(tmp_path):
+    tl = cbioportal.EXAMPLE["data_timeline_labs.txt"] + (
+        b"SYNTH-P1\t10\t\tLAB_TEST\tCA 15-3\t44\tU/mL\n")
+    s = study(data_timeline_labs__txt=tl)
+    cbioportal.save(s, Store(tmp_path), kind="synthetic")
+    assert "1 row repeats an entry of the same patient exactly: left out" in s.saved
 
 
 def test_one_study_file_alone_is_detected_and_refused_with_a_note(monkeypatch):

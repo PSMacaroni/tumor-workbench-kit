@@ -40,6 +40,7 @@ from tumorkit.model import (
     STOP_REASONS,
     Entry,
     PatientFile,
+    count,
     new_file,
 )
 
@@ -99,11 +100,11 @@ class Study:
     study_id: str = ""        # cancer_study_identifier in meta_study.txt
     name: str = ""
     cancer: str = ""
-    kind: str = "public"      # the app's synthetic example sets "synthetic"
     patients: dict = field(default_factory=dict)   # the study's patient id -> StudyPatient
     rejected: list = field(default_factory=list)   # files and rows no patient file takes
     notes: list = field(default_factory=list)      # files not read, columns ignored
     unusable: str = ""        # why nothing can be saved; empty when the study can be
+    saved: list = field(default_factory=list)      # what the last save did, for the person
 
 
 def _tsv(*rows) -> bytes:
@@ -219,14 +220,24 @@ def _lines(name: str, data, study: Study) -> list[str] | None:
     try:
         check_size(data)
     except ValueError as err:
-        study.rejected.append(Rejected(name, str(err)))
+        study.rejected.append(Rejected(name[:40], str(err)))
         return None
     return decode(bytes(data)).replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
 
-def _table(lines: list[str]) -> tuple[list[str], list[tuple[int, dict]], int]:
-    """(upper-case column names, [(line number, row)], the ``#`` rows before the header)."""
-    header, rows, comments = None, [], 0
+def _cells(line: str, width: int | None = None) -> list[str]:
+    """A TSV line's cells, stripped; empty cells past ``width`` (trailing tabs) are dropped."""
+    cells = [c.strip() for c in line.split("\t")]
+    while len(cells) > (width or 1) and cells[-1] == "":
+        cells.pop()
+    return cells
+
+
+def _table(lines: list[str]) -> tuple[list[str], list[tuple[int, dict]], int, list]:
+    """(upper-case column names, [(line number, row)], the ``#`` rows before the header, [(line
+    number, reason)] for rows whose cells do not match the header: a stray tab shifts every column
+    after it, so such a row is refused, never read shifted)."""
+    header, rows, comments, bad = None, [], 0, []
     for n, line in enumerate(lines, start=1):
         if not line.strip():
             continue
@@ -234,10 +245,14 @@ def _table(lines: list[str]) -> tuple[list[str], list[tuple[int, dict]], int]:
             if line.startswith("#"):
                 comments += 1
             else:
-                header = [c.strip().upper() for c in line.split("\t")]
+                header = [c.upper() for c in _cells(line)]
             continue
-        rows.append((n, dict(zip(header, (c.strip() for c in line.split("\t")), strict=False))))
-    return header or [], rows, comments
+        cells = _cells(line, len(header))
+        if len(cells) != len(header):
+            bad.append((n, f"the row has {len(cells)} cells, the header {len(header)}"))
+            continue
+        rows.append((n, dict(zip(header, cells, strict=True))))
+    return header or [], rows, comments, bad
 
 
 def _listed(names) -> str:
@@ -392,7 +407,10 @@ def _clinical(attrs: dict, rejected: list, source: str, typed: set) -> Result:
             refuse(status, f"OS_STATUS {status[0][:40]!r} is not 0:LIVING or 1:DECEASED")
         else:
             out.profile["vital_status"] = vital
-    if vital and months:
+    if not vital:
+        return out
+    when = None
+    if months:
         try:
             m = float(months[0])
             if not math.isfinite(m) or m < 0:
@@ -400,17 +418,21 @@ def _clinical(attrs: dict, rejected: list, source: str, typed: set) -> Result:
             when = resolve_when(_RELATIVE, month=m)
         except ValueError:
             refuse(months, f"OS_MONTHS {months[0][:40]!r} is not a number of months from 0")
-            return out
-        what = "death" if vital == "deceased" else "last contact"
-        if what in typed:
-            out.notes.append(f"OS_STATUS's {what} is in the timeline as well: kept once, from "
-                             "the timeline")
-            return out
+    what = "death" if vital == "deceased" else "last contact"
+    if what in typed:
+        out.notes.append(f"OS_STATUS's {what} is in the timeline as well: kept once, from "
+                         "the timeline")
+    elif when is not None:
         note = (f"OS_STATUS {status[0]}, OS_MONTHS {months[0]} (months from diagnosis, "
                 f"{DAYS_PER_MONTH} days a month)")
         out.entries.append(Entry(kind="event", name=what.capitalize(), result=note, date=when,
                                  source=f"{KEY}: {status[1]}",
                                  details={"note": note, "type": what}))
+    elif what == "death":  # a known death stays a death: undated, so survival gives a reason
+        note = f"OS_STATUS {status[0]}, no usable OS_MONTHS: the date of death is not known"
+        out.entries.append(Entry(kind="event", name="Death", result=note, date=None,
+                                 source=f"{KEY}: {status[1]}",
+                                 details={"note": note, "type": "death"}))
     return out
 
 
@@ -424,12 +446,13 @@ def _renumber(text: str, base: str, numbers: list[int]) -> str:
 
 def _maf_by_sample(name: str, lines: list[str], study: Study, samples: dict) -> dict:
     """sample id -> (the MAF of that sample alone, the study MAF's line number of each row). A
-    MAF with t_ref_count and t_alt_count but no t_depth gets t_depth, their sum."""
+    MAF with t_ref_count and t_alt_count but no t_depth gets t_depth, their sum. A row with more
+    cells than the header is refused; a shorter one is padded (MAF writers drop trailing cells)."""
     body = [(n, ln) for n, ln in enumerate(lines, start=1) if ln.strip() and ln[0] != "#"]
-    head = [c.strip() for c in body[0][1].split("\t")] if body else []
+    head = _cells(body[0][1]) if body else []
     if "Tumor_Sample_Barcode" not in head:
-        study.rejected.append(Rejected(name, "no Tumor_Sample_Barcode column: a cBioPortal MAF "
-                                             "names each row's sample"))
+        study.rejected.append(Rejected(name[:40], "no Tumor_Sample_Barcode column: a cBioPortal "
+                                                  "MAF names each row's sample"))
         return {}
     col = head.index("Tumor_Sample_Barcode")
     depth = "t_depth" not in head and {"t_ref_count", "t_alt_count"} <= set(head)
@@ -437,15 +460,20 @@ def _maf_by_sample(name: str, lines: list[str], study: Study, samples: dict) -> 
     header = "\t".join(head + (["t_depth"] if depth else []))
     out: dict = {}
     for n, line in body[1:]:
-        cells = line.split("\t")
-        sid = cells[col].strip() if col < len(cells) else ""
+        cells = _cells(line, len(head))
+        if len(cells) > len(head):  # a stray tab: every later column would shift
+            study.rejected.append(Rejected(f"{name[:40]} row {n}", f"the row has {len(cells)} "
+                                           f"cells, the header {len(head)}"))
+            continue
+        cells += [""] * (len(head) - len(cells))  # a MAF writer may leave trailing cells out
+        sid = cells[col]
         if sid not in samples:
-            study.rejected.append(Rejected(f"{name} row {n}", f"sample {sid[:40]!r} is not in "
-                                           "the sample file" if sid else "no Tumor_Sample_Barcode"))
+            study.rejected.append(Rejected(f"{name[:40]} row {n}", f"sample {sid[:40]!r} is not "
+                                           "in the sample file" if sid else
+                                           "no Tumor_Sample_Barcode"))
             continue
         if depth:
-            cells += [""] * (len(head) - len(cells))
-            r, a = cells[ref].strip(), cells[alt].strip()
+            r, a = cells[ref], cells[alt]
             cells.append(str(int(r) + int(a)) if r.isdigit() and a.isdigit() else "")
         rows, numbers = out.setdefault(sid, ([header], []))
         rows.append("\t".join(cells))
@@ -542,14 +570,15 @@ def read_study(files, *, license, cancer=None) -> Study:
             lines = _lines(base, named[base], study)
             if lines is None:
                 continue
-            header, rows, comments = _table(lines)
+            header, rows, comments, bad = _table(lines)
             if comments != 4:
                 study.notes.append(f"{base[:40]}: {comments} '#' header rows where cBioPortal's "
                                    "format has four; the columns were read anyway")
             need = ("PATIENT_ID", "SAMPLE_ID") if which == "sample" else ("PATIENT_ID",)
             if [c for c in need if c not in header]:
-                study.rejected.append(Rejected(base, f"no {' or '.join(need)} column"))
+                study.rejected.append(Rejected(base[:40], f"no {' or '.join(need)} column"))
                 continue
+            study.rejected += [Rejected(f"{base[:40]} row {n}", why) for n, why in bad]
             ignored = [c for c in header if c and c not in CLINICAL_COLUMNS]
             if ignored:
                 study.notes.append(f"{base[:40]}: columns not read: {_listed(ignored)}")
@@ -558,7 +587,7 @@ def read_study(files, *, license, cancer=None) -> Study:
                 try:
                     pid = _patient_id(row.get("PATIENT_ID", ""))
                 except ValueError as err:
-                    study.rejected.append(Rejected(f"{base} row {n}", str(err)))
+                    study.rejected.append(Rejected(f"{base[:40]} row {n}", str(err)))
                     continue
                 p = patients.setdefault(pid, {"attrs": {}, "rejected": [], "source": base})
                 if which == "sample":
@@ -573,14 +602,14 @@ def read_study(files, *, license, cancer=None) -> Study:
                     problem, key = (f"PATIENT_ID repeats row {seen[pid]}" if pid in seen
                                     else ""), pid
                 if problem:
-                    p["rejected"].append(Rejected(f"{base} row {n}", problem))
+                    p["rejected"].append(Rejected(f"{base[:40]} row {n}", problem))
                     continue
                 seen[key] = n
                 if which == "sample":
                     samples[key] = pid
                 for c in CLINICAL_COLUMNS[2:]:
                     if _v(row, c) and c not in p["attrs"]:
-                        p["attrs"][c] = (row[c], base, n)
+                        p["attrs"][c] = (row[c], base[:40], n)
 
     # the mutations, one MAF per sample
     by_sample: dict = {}
@@ -597,18 +626,20 @@ def read_study(files, *, license, cancer=None) -> Study:
         lines = _lines(base, named[base], study)
         if lines is None:
             continue
-        header, rows, _ = _table(lines)
+        header, rows, _, bad = _table(lines)
         missing = [c for c in TIMELINE_NEEDS if c not in header]
         if missing:
-            study.rejected.append(Rejected(base, f"no {', '.join(missing)} column (a timeline "
-                                                 f"file needs {', '.join(TIMELINE_NEEDS)})"))
+            study.rejected.append(Rejected(base[:40], f"no {', '.join(missing)} column (a "
+                                           f"timeline file needs {', '.join(TIMELINE_NEEDS)})"))
             continue
+        study.rejected += [Rejected(f"{base[:40]} row {n}", why) for n, why in bad]
         unread_columns: set = set()
         for n, row in rows:
             pid = row.get("PATIENT_ID", "")
             if pid not in patients:
-                study.rejected.append(Rejected(f"{base} row {n}", f"patient {pid[:40]!r} is not "
-                                               "in the clinical files" if pid else "no PATIENT_ID"))
+                study.rejected.append(Rejected(f"{base[:40]} row {n}", f"patient {pid[:40]!r} is "
+                                               "not in the clinical files" if pid else
+                                               "no PATIENT_ID"))
                 continue
             res = timeline.setdefault(pid, Result())
             etype, sid = _event_type(row), row.get("SAMPLE_ID", "")
@@ -620,7 +651,7 @@ def read_study(files, *, license, cancer=None) -> Study:
                         continue
                 entry, unread = _timeline_entry(row, f"{KEY}: {base}")
             except ValueError as err:
-                res.rejected.append(Rejected(f"{base} row {n}", str(err)))
+                res.rejected.append(Rejected(f"{base[:40]} row {n}", str(err)))
                 continue
             res.entries.append(entry)
             unread_columns |= unread
@@ -634,8 +665,8 @@ def read_study(files, *, license, cancer=None) -> Study:
         info = dated["SEQUENCING"].get(sid) or dated["OTHER"].get(sid) or {}
         for base, rows, numbers in parts:
             got = variants_route.read("\n".join(rows).encode(), filename=base, sample=sid)
-            res.rejected += [Rejected(f"{base} {_renumber(r.what, base, numbers)}"
-                                      if r.what.startswith("row ") else r.what,
+            res.rejected += [Rejected(f"{base[:40]} {_renumber(r.what, base, numbers)}"
+                                      if r.what.startswith("row ") else r.what[:40],
                                       _renumber(r.reason, base, numbers)) for r in got.rejected]
             res.entries += [replace(e, date=info.get("date"), source=f"{KEY}: {base}",
                                     details={**e.details, **{k: info[k] for k in
@@ -661,40 +692,84 @@ def read_study(files, *, license, cancer=None) -> Study:
     return study
 
 
-def save(study: Study, store, *, author: str = "") -> list[str]:
+def already(study: Study, store) -> dict[str, str]:
+    """The study's patients that are files in ``store`` already (the same ``study`` and
+    ``study_patient_id`` in the profile): study patient id -> file id. A file that cannot be read
+    is skipped (``Store.problems`` reports it)."""
+    out: dict = {}
+    for file_id in store.ids():
+        try:
+            profile = store.load(file_id).profile
+        except (KeyError, ValueError, OSError):
+            continue
+        pid = profile.get("study_patient_id")
+        if (isinstance(pid, str) and pid in study.patients and pid not in out
+                and profile.get("study", "") == study.study_id):
+            out[pid] = file_id
+    return out
+
+
+KINDS = ("public", "synthetic")  # what a study's files may be: real public data, or made up
+
+
+def save(study: Study, store, *, author: str = "", kind: str = "public") -> list[str]:
     """One new file per patient (relative dates, the study's license in the profile), one
-    version per result; the new ids. Nothing is written for an unusable study (``unusable``
-    says why), and every file is built before the first is saved."""
+    version per result; the new ids. A patient that is a file already (``already``) is left
+    out. Nothing is written for an unusable study (``unusable`` says why), every file is built
+    before the first is saved, and ``study.saved`` says what was saved, skipped or stopped."""
+    if kind not in KINDS:  # the caller's argument, not outside input
+        raise ValueError(f"kind: {kind!r} is not one of {', '.join(KINDS)}")
     if not isinstance(study, Study) or study.unusable or not study.patients:
         return []
+    if not isinstance(study.license, str) or not study.license.strip():
+        study.unusable = "no license stated: a study is saved only with its terms"
+        return []
+    study.saved = []
     label = study.name or study.study_id or "cBioPortal study"
-    built = []
+    known = already(study, store)
+    if known:
+        study.saved.append(f"{len(known)} of these patients are already files "
+                           f"({_listed(known.values())}): left out")
+    built, repeats = [], 0
     try:
         for k, p in enumerate(study.patients.values(), start=1):
+            if p.study_id in known:
+                continue
             profile = {"study_patient_id": p.study_id, "license": study.license}
             if study.study_id:
                 profile["study"] = study.study_id
-            f = new_file("new", f"{label}: patient {k}", study.cancer, kind=study.kind,
+            f = new_file("new", f"{label}: patient {k}", study.cancer, kind=kind,
                          dates="relative", profile=profile, author=author)
             for what, res in p.results.items():
-                f, _ = ingest(f, res, f"cBioPortal study {study.study_id or label}: {what}",
-                              author)
-            built.append(f)
+                f, same = ingest(f, res, f"cBioPortal study {study.study_id or label}: {what}",
+                                 author)
+                repeats += len(same)
+            built.append((p.study_id, f))
     except ValueError as err:  # a value a patient file refuses
         study.unusable = f"a patient file could not be built: {str(err)[:200]}"
         return []
-    ids = []
-    for f in built:
+    if repeats:
+        study.saved.append(f"{count(repeats, 'row repeats', 'rows repeat')} an entry of the same "
+                           "patient exactly: left out")
+    ids: list = []
+    for pid, f in built:
         f = replace(f, id=store.next_id())
-        store.save(f)
+        try:
+            store.save(f)
+        except OSError as err:  # a disk full or a folder not writable: say how far it got
+            done = f": {ids[0]} to {ids[-1]}" if ids else ""
+            study.saved.append(f"saved {len(ids)} of {len(built)}{done}; stopped at patient "
+                               f"{pid[:40]}: {str(err)[:120]}")
+            return ids
         ids.append(f.id)
     return ids
 
 
 def read(data, *, filename="", file=None) -> Result:
     """A single study file: refused, with a note that a study is read with its files together."""
-    out = refused(filename, "one file of a cBioPortal study: a study is read with all its files "
-                            "together (the meta files and the data files they name)")
+    out = refused(str(filename)[:40], "one file of a cBioPortal study: a study is read with all "
+                                      "its files together (the meta files and the data files "
+                                      "they name)")
     out.notes.append("Open Import with no patient open (from the patient list) and choose every "
                      "file of the study at once.")
     return out

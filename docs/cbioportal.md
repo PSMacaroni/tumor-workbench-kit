@@ -33,7 +33,7 @@ loader does; a data file no meta file names is listed as not read.
 | `meta_study.txt` | the study's id (profile `study`), its name (each file's title: "name: patient 3"), `type_of_cancer` as the kit's cancer unless `cancer=` is given ("mixed" needs `cancer=`) |
 | clinical patient and sample files (four `#` header rows, then the columns) | profile: `sex` (SEX or GENDER), `age_at_diagnosis` (AGE), `diagnosis` (CANCER_TYPE_DETAILED, else CANCER_TYPE), `stage` (STAGE, AJCC_PATHOLOGIC_TUMOR_STAGE, PATHOLOGIC_STAGE or CLINICAL_STAGE, as stated), `vital_status` (OS_STATUS) |
 | — | a diagnosis event (type `diagnosis`) on day 0: cBioPortal counts every day from the diagnosis |
-| OS_STATUS with OS_MONTHS | an event of type `death` (1:DECEASED) or `last contact` (0:LIVING), at the months times 30.4375 days |
+| OS_STATUS with OS_MONTHS | an event of type `death` (1:DECEASED) or `last contact` (0:LIVING), at the months times 30.4375 days; 1:DECEASED with OS_MONTHS missing or refused is an undated death, so survival gives a reason instead of counting the patient alive |
 | timeline `TREATMENT` | a treatment: name from AGENT, SUBTYPE or TREATMENT_TYPE; `drugs` [AGENT]; STOP_DATE its end |
 | timeline `LAB_TEST` | a lab: TEST, RESULT (a number) and the kit's UNIT column; a value with no unit the reference table knows is refused, never guessed |
 | timeline `IMAGING` | an imaging entry: DIAGNOSTIC_TYPE (modality), DIAGNOSTIC_TYPE_DETAILED, RESULT |
@@ -54,17 +54,34 @@ levels and generic assays (listed in the notes), case lists (the samples come fr
 files), DFS_STATUS and DFS_MONTHS (counted from the first treatment, not from diagnosis) and
 every other survival pair.
 
-**Refused, with the reason:** a file that is empty or over 20 MB, a clinical file without
+**Refused, with the reason:** a clinical or timeline row whose cells do not match the header (a
+stray tab would shift every later column; empty trailing cells are fine), a MAF row with more
+cells than the header (a shorter one is padded, as MAF writers drop trailing cells), a file that
+is empty or over 20 MB, a clinical file without
 PATIENT_ID (and SAMPLE_ID for samples), a timeline file without PATIENT_ID, START_DATE,
 STOP_DATE and EVENT_TYPE, a timeline row of a patient not in the clinical files, a MAF row of a
 sample not in the sample file, a day that is not a whole number, a stop before its start, an age,
 OS_STATUS or OS_MONTHS that is not one. A study with no patient, or no cancer, saves nothing.
 
-In the app: Import with no patient open shows the Study section (choose every file at once, state
-the license, see the patients found, entries per kind and what was refused, then save). The
-synthetic example study is saved as `synthetic` files; any other study as `public`.
+**Saving.** `save(study, store, kind="public")` (or `kind="synthetic"`) leaves out a patient that
+is a file already (`already(study, store)`: the same `study` and `study_patient_id`), so saving
+a study twice adds nothing. A study with no license saves nothing. If a write fails part-way (a
+full disk), it returns the ids saved so far and `study.saved` says where it stopped;
+`study.saved` also says how many patients were left out and how many exact repeat rows were
+dropped.
+
+In the app: Import with no patient open ("Import a study" on the patient list) shows the Study
+section: choose every file at once, say whether the study is public data or synthetic, state the
+license, see the patients found (and those already files), entries per kind and what was
+refused, then save. The built-in synthetic example is always saved as `synthetic`.
 
 ## Writing a study
+
+**What this is and is not.** The export writes files in cBioPortal's study layout that the kit
+reads back. A cBioPortal instance will not load them as written: its MAF needs NCBI_Build,
+Chromosome, Start_Position, End_Position, Reference_Allele and Tumor_Seq_Allele2, and the kit
+keeps no genomic positions or alleles; and `type_of_cancer` must be an OncoTree code, where the
+kit writes its own cancer name.
 
 ```python
 from tumorkit import export_cbioportal
@@ -78,17 +95,21 @@ file, `data_mutations.txt` with `meta_mutations.txt`, and `case_lists/cases_sequ
 Days count from each file's earliest diagnosis event (a relative file without one counts from its
 own day 0). The patient id is `study_patient_id` when the file has one, else the file's id.
 
-It **refuses** a `local` file (the kit does not de-identify) and a calendar-dated file without a
-diagnosis event. Refusals and what is not written (documents, pathology, omics, records,
-evidence, planned or undated entries, sequencing without a variant) are listed in
-`export_notes.txt`, which is among the files returned when there is anything to say.
+It **refuses** a `local` file (the kit does not de-identify), a calendar-dated file without a
+diagnosis event, and a second file of the same patient (the same `study` and
+`study_patient_id`). A file with no `study_patient_id` (one the kit made) is written under its
+file id, and so is one whose study id is taken by a file of another study; every replaced patient
+or sample id is named. `export_notes.txt`, among the files returned whenever there is anything to
+say, lists the **licenses** (each distinct license text with its files, and the files with none
+recorded), the refusals, the replaced ids and what is not written (documents, pathology, omics,
+records, evidence, planned or undated entries, sequencing without a variant). `meta_study.txt`'s
+description names the license when every file shares one, else says several apply and points to
+the notes. A death with no date is written as 1:DECEASED with no OS_MONTHS.
 
 Columns cBioPortal does not define carry the kit's own fields: NAME, NOTE, DRUGS, INTENT, LINE,
 STOPPED_FOR, UNIT, LOW, HIGH and TYPE. Reading the study back gives the same entries
 (`tests/test_export_cbioportal.py`), except a sequencing entry's count of MAF records not kept.
 
-**Limits.** The kit keeps no genomic positions or alleles, so the MAF has gene, classification,
-protein change and read counts but no Chromosome, Start_Position, Reference_Allele or
-Tumor_Seq_Allele2: cBioPortal's validator asks for them. `type_of_cancer` is the kit's cancer name,
-not an OncoTree code. An imaging entry keeps only its modality, description and result line, not a
+**Limits.** The MAF has gene, classification, protein change and read counts only (see the start
+of this section). An imaging entry keeps only its modality, description and result line, not a
 report's text, read or lesions.

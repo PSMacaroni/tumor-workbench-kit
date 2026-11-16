@@ -48,7 +48,7 @@ def _options(key: str, file) -> dict:
         out["title"] = st.text_input("Title (empty: the file's name)", key=f"opt-{key}-title")
     if key == "image":
         out["what"] = st.selectbox("What the image shows", list(image.WHAT), key="opt-what")
-    for o in declared:  # a date option is the date, day or month widgets above
+    for o in declared:  # a date option is the date or day widgets above
         if o.kind == "date" or o.name in out:
             continue
         wkey, tip = f"opt-{key}-{o.name}", o.help or None
@@ -217,11 +217,19 @@ def _withdraw(file, store) -> None:
 STUDY_ROWS = 200  # patients listed in a study's preview; the rest are counted
 
 
-def _study_preview(study) -> None:
-    """Patients found, entries per kind, what was refused and the study's notes."""
-    kind = ui.chip("Synthetic", "orange") if study.kind == "synthetic" else ui.chip(study.kind)
+STUDY_KINDS = {"public data": "public", "synthetic (made up)": "synthetic"}
+
+
+def _study_preview(study, kind: str, known: dict) -> None:
+    """Patients found, entries per kind, the patients that are files already, what was refused
+    and the study's notes."""
+    chip = ui.chip("Synthetic", "orange") if kind == "synthetic" else ui.chip(kind)
     st.markdown(f"**{ui.esc(study.name or study.study_id or 'A study without meta_study.txt')}**"
-                f" · {ui.esc(study.cancer or 'cancer not stated')} {kind}")
+                f" · {ui.esc(study.cancer or 'cancer not stated')} {chip}")
+    if known:
+        shown = ", ".join(list(known.values())[:STUDY_ROWS])
+        st.info(ui.esc(f"{len(known)} of these patients are already files ({shown}): they are "
+                       "left out."))
     rows = []
     for pid, p in list(study.patients.items())[:STUDY_ROWS]:
         kinds = Counter(e.kind for r in p.results.values() for e in r.entries)
@@ -259,28 +267,39 @@ def _study(store) -> None:
     example = not ups and st.session_state.get("study-example", False)
     if ups:
         files = {u.name: u.getvalue() for u in ups}
+        kind = STUDY_KINDS[st.radio("This study is", list(STUDY_KINDS), key="study-kind",
+                                    horizontal=True)]
     elif example:
-        files = dict(cbioportal.EXAMPLE)
+        files, kind = dict(cbioportal.EXAMPLE), "synthetic"
+        st.caption("The example is written by hand: it is saved as synthetic files.")
     else:
         st.caption("Choose the files to see what would be saved.")
         return
     study = cbioportal.read_study(files, license=terms, cancer=cancer.strip() or None)
-    if example:  # written by hand: its files are synthetic, never public
-        study = dataclasses.replace(study, kind="synthetic")
+    known = cbioportal.already(study, store) if study.patients else {}
     if study.patients or not study.unusable.startswith("no license"):
-        _study_preview(study)
+        _study_preview(study, kind, known)
     if study.unusable:
         st.error(ui.esc(f"Nothing can be saved: {study.unusable}."))
         return
-    label = f"Save {count(len(study.patients), 'patient', 'patients')} as new files"
+    fresh = len(study.patients) - len(known)
+    if not fresh:
+        st.info("Every patient of this study is a file already: there is nothing to save.")
+        return
+    label = f"Save {count(fresh, 'patient', 'patients')} as new files"
     if not st.button(label, key="study-save", type="primary"):
         return
-    ids = cbioportal.save(study, store, author=ui.AUTHOR)
-    if not ids:
-        st.error(ui.esc(f"Nothing was saved: {study.unusable}."))
+    ids = cbioportal.save(study, store, author=ui.AUTHOR, kind=kind)
+    said = " ".join(f"{line[0].upper()}{line[1:]}." for line in study.saved)
+    if any(line.startswith("saved ") for line in study.saved):  # stopped part-way
+        st.error(ui.esc(said))
         return
-    ui.flash(f"Saved {count(len(ids), 'new patient file', 'new patient files')}, "
-             f"{ids[0]} to {ids[-1]}." if len(ids) > 1 else f"Saved a new patient file, {ids[0]}.")
+    if not ids:
+        st.error(ui.esc(f"Nothing was saved: {study.unusable or said}."))
+        return
+    ui.flash((f"Saved {count(len(ids), 'new patient file', 'new patient files')}, "
+              f"{ids[0]} to {ids[-1]}." if len(ids) > 1 else
+              f"Saved a new patient file, {ids[0]}.") + (f" {said}" if said else ""))
     st.session_state.pop("study-example", None)
     st.session_state["study-n"] = n + 1
     ui.go()
