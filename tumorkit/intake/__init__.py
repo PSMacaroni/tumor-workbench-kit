@@ -145,8 +145,8 @@ def resolve_when(file: PatientFile | None, *, date=None, day=None, month=None) -
             raise ValueError("this file counts days from a start point: give a day or a month, "
                              "not a calendar date")
         iso = parse_date(date)
-        if iso is None:
-            raise ValueError(f"{date!r} is not a date like 2026-03-14")
+        if iso is None:  # quote only the start of a bad value: a reason must stay short
+            raise ValueError(f"{str(date)[:40]!r} is not a date like 2026-03-14")
         return iso
     if day in blank and month in blank:
         return None
@@ -156,7 +156,8 @@ def resolve_when(file: PatientFile | None, *, date=None, day=None, month=None) -
     try:
         days = float(day) if day not in blank else float(month) * DAYS_PER_MONTH
     except (TypeError, ValueError):
-        raise ValueError(f"{day if day not in blank else month!r} is not a number") from None
+        offset = str(day if day not in blank else month)[:40]
+        raise ValueError(f"{offset!r} is not a number") from None
     return from_offset(file, days)
 
 

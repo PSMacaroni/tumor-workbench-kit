@@ -56,6 +56,10 @@ def test_resolve_when_follows_the_dates_rule():
                      (cal, {"date": "14/03/2026"}), (rel, {"day": "soon"})):
         with pytest.raises(ValueError):
             resolve_when(file, **kw)
+    for file, kw in ((cal, {"date": "x" * 5000}), (rel, {"day": "y" * 5000})):
+        with pytest.raises(ValueError) as refusal:  # a bad value is quoted, never in full
+            resolve_when(file, **kw)
+        assert len(str(refusal.value)) < 120
 
 
 def test_helpers_at_the_boundary():
