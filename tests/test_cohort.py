@@ -171,6 +171,27 @@ def test_a_hand_edited_file_stops_no_function():
     assert cohort.strip([f])["by_stage"] == {"not recorded": 1}
 
 
+def test_a_profile_number_too_large_for_a_float_stops_nothing():
+    huge = int("1" * 400)
+    f = make("SYN-0", "breast", None, [lab("2026-01-05", 20)])
+    f = add_version(f, profile={"stage": huge, "diagnosis": huge, "notes": [huge],
+                                "biomarkers": {"ER": huge}}, now=NOW)
+    f = PatientFile.from_dict(json.loads(json.dumps(f.to_dict())))  # as a store loads it
+    r = cohort.row(f)
+    assert r["stage"] is None and r["diagnosis"] is None
+    assert cohort.table([f]) == [r] and cohort.strip([f])["by_stage"] == {"not recorded": 1}
+    assert cohort.search([f], "111") == []
+    assert cohort.similar([f, *six()], f)[0]["file"] == "SYN-A"
+    assert cohort.position([f, *six()], f, "CA 15-3")["rank"] == 2  # 20 ties SYN-A's 20
+
+
+def test_strip_takes_the_rows_a_caller_already_has(monkeypatch):
+    files = six()
+    rows = cohort.table(files)
+    monkeypatch.setattr(cohort, "row", lambda f: pytest.fail("the rows were computed again"))
+    assert cohort.strip(files, rows)["files"] == 6
+
+
 def _breaking_labs(monkeypatch):
     import dataclasses
 
@@ -246,6 +267,10 @@ def test_search_keeps_the_kinds_asked_for():
     assert {h["kind"] for h in cohort.search(files, "ductal", kinds="profile")} == {"profile"}
     assert cohort.search(files, "ductal", kinds=["sequencing"]) == []
     assert len(cohort.search(files, "ca 15-3", kinds=("lab",))) == 6  # each lab's name
+    every = cohort.search(files, "pik3ca")
+    for odd in (5, 1.5, {"lab": 1}.keys(), object()):  # not a list of kinds: no filter
+        assert cohort.search(files, "pik3ca", kinds=odd) == every
+    assert cohort.search(files, "pik3ca", kinds=[5, "sequencing"]) == every
 
 
 @pytest.mark.parametrize("query", ["", "   ", "\n\t", "x" * 10_000, None, 42, b"PIK3CA"])
@@ -330,13 +355,38 @@ def _holds(f, feature, item) -> bool:
         "stage": lambda: f.profile.get("stage", "").casefold() == item,
         "variant": lambda: any(f"{v['gene']} {v['change']}".casefold() == item for v in variants),
         "gene": lambda: any(v["gene"].casefold() == item for v in variants),
-        "lab flag": lambda: any(f"{x['analyte']} high".casefold() == item
-                                for x in (e.details for e in f.active if e.kind == "lab")),
+        "lab flag": lambda: _latest_flag_is(f, item),
         "treatment": lambda: any(e.name.strip().casefold() == item for e in f.active
                                  if e.kind == "treatment"),
         "fact": lambda: any(f"{x['name']}: {x['value']}".casefold() == item
                             for e in f.active for x in e.details.get("facts", [])),
     }[feature]()
+
+
+def _latest_flag_is(f, item) -> bool:
+    """``item`` ("ca 15-3 high") names an analyte whose latest dated value is above its high
+    end or below its low end, read from the file's lab entries."""
+    latest = {}
+    for e in sorted((e for e in f.active if e.kind == "lab" and e.date), key=lambda e: e.date):
+        latest[e.details["analyte"]] = e.details
+    for analyte, d in latest.items():
+        high = d["high"] is not None and d["value"] > d["high"]
+        low = d["low"] is not None and d["value"] < d["low"]
+        if (high or low) and f"{analyte} {'high' if high else 'low'}".casefold() == item:
+            return True
+    return False
+
+
+def test_the_lab_flag_reason_is_checked_against_the_latest_value():
+    a = make("SYN-1", "breast", "I", [lab("2026-01-01", 50), lab("2026-02-01", 60)])
+    b = make("SYN-2", "breast", "II", [lab("2026-01-01", 40)])
+    [r] = cohort.similar([a, b], a)
+    assert {"feature": "lab flag", "shared": ["CA 15-3 high"], "weight": 1,
+            "points": 1} in r["reasons"]
+    assert _latest_flag_is(a, "ca 15-3 high") and _latest_flag_is(b, "ca 15-3 high")
+    fell = make("SYN-3", "breast", "II", [lab("2026-01-01", 40), lab("2026-02-01", 20)])
+    assert not _latest_flag_is(fell, "ca 15-3 high")  # high once, in range at the latest
+    assert all(x["feature"] != "lab flag" for x in cohort.similar([a, fell], a)[0]["reasons"])
 
 
 def test_a_file_is_never_similar_to_itself():
@@ -411,6 +461,13 @@ def test_position_of_an_analyte_the_file_lacks_or_an_odd_name():
     for analyte in ("CEA", "", None, 3, "x" * 500):
         p = cohort.position(files, files[0], analyte)
         assert "rank" not in p and p["reason"] and len(p["analyte"]) <= 40
+
+
+def test_the_reason_quotes_at_most_40_characters_of_the_unit_and_cancer():
+    f = make("SYN-0", "c" * 300, "I", [lab("2026-01-01", 3, unit="u" * 300)])
+    reason = cohort.position([f], f, "CA 15-3")["reason"]
+    assert "u" * 40 in reason and "u" * 41 not in reason
+    assert "c" * 40 in reason and "c" * 41 not in reason
 
 
 def test_position_leaves_out_other_units_and_other_kinds():

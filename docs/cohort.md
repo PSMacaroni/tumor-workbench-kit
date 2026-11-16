@@ -19,7 +19,7 @@ patient's comparison, and a real patient never appears in a synthetic one's.
 | `load(store)` | every readable file, in id order; the others are skipped (`store.problems()` says why) |
 | `row(file)` | one worklist row, plain JSON types (below) |
 | `table(files)` | `row` for each file, in the order given |
-| `strip(files)` | `files`, `by_cancer`, `by_stage` (`"not recorded"` when the profile has none), `with_alerts`, `problems`, and the counts `synthetic`, `public`, `local` |
+| `strip(files, rows=None)` | (`rows`: the files' `table`, when the caller has it) `files`, `by_cancer`, `by_stage` (`"not recorded"` when the profile has none), `with_alerts`, `problems`, and the counts `synthetic`, `public`, `local` |
 | `search(files, query, *, kinds=None, limit=50)` | hits `{file, entry, kind, matched, snippet}` |
 | `similar(files, file, *, k=5)` | the `k` files sharing the most with `file`, with reasons |
 | `position(files, file, analyte)` | where the file's latest value sits, or the reason it cannot |
@@ -43,7 +43,8 @@ searched; the entries they rest on are.
 Each hit names the file, the entry id (or `"profile"`), the entry kind, what matched (`name`,
 `result`, `fact grade`, `variant`, `imaging read`, `profile stage`) and a snippet of at most 120
 characters around the match. Files come in the order given, the profile first, then entries by
-date, at most `limit` hits. `kinds` keeps only those entry kinds (`"profile"` for the profile).
+date, at most `limit` hits. `kinds` (a kind, or a list, tuple or set of them) keeps only those entry kinds (`"profile"` for
+the profile); anything else is no filter.
 An empty query, a query over 200 characters or one that is not text finds nothing. 500 files
 take a few milliseconds.
 
@@ -83,8 +84,11 @@ The minimum of 5 is the brief's, a display rule: fewer values say nothing about 
 
 ## The page
 With no file open: the counts, one search box (each hit has **Open**, which opens the entry's
-workbench, or the file for a profile hit) and the table with filters by cancer, stage and "has
-alerts" (select a row to open the file). With a file open: **Patients like this one** and
+workbench, or the file for a profile hit; the first 50 hits are shown and the page says when
+there are more) and the table with filters by cancer, stage and "has alerts" (select a row to
+open the file; a relative file's last entry reads "day 120"). Files a workbench cannot read are
+listed under the table whatever the filters. The rows are computed once for the counts and the
+table. With a file open: **Patients like this one** and
 **Where this patient sits**. Every row marks a synthetic file as synthetic.
 
 ## Known limits

@@ -10,7 +10,8 @@ pytest.importorskip("streamlit")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from tests.test_app import said, shown  # noqa: E402
-from tests.test_cohort import six  # noqa: E402
+from tests.test_cohort import NOW, lab, make, six  # noqa: E402
+from tumorkit.model import add_version, from_offset, new_file  # noqa: E402
 from tumorkit.store import Store  # noqa: E402
 
 SCRIPT = """
@@ -87,6 +88,47 @@ def test_an_empty_store_and_an_unreadable_file(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch)
     assert not at.exception
     assert "1 file cannot be read" in shown(at) and len(table(at)) == 6
+
+
+def test_a_relative_file_shows_its_last_entry_as_a_day(tmp_path, monkeypatch):
+    rel = new_file("SYN-R", "Synthetic patient, relative dates", "breast", kind="synthetic",
+                   dates="relative", now=NOW)
+    rel = add_version(rel, [lab(from_offset(rel, 120), 20)], "v", now=NOW)
+    at = run(tmp_path, monkeypatch, files=[*six(), rel])
+    df = table(at)
+    assert df.set_index("ID").loc["SYN-R", "Last entry"] == "day 120"
+    assert df.set_index("ID").loc["SYN-A", "Last entry"] == "2026-02-01"
+
+
+def test_open_alerts_is_a_number_column(tmp_path, monkeypatch):
+    df = table(run(tmp_path, monkeypatch))
+    assert str(df["Open alerts"].dtype) == "Int64"
+    assert list(df["Open alerts"]) == [0, 1, 1, 0, 0, 1]
+
+
+def test_files_a_workbench_cannot_read_stay_listed_under_any_filter(tmp_path, monkeypatch):
+    from tests.test_cohort import _breaking_labs
+
+    _breaking_labs(monkeypatch)
+    at = run(tmp_path, monkeypatch)
+    assert not at.exception
+    assert "A workbench cannot read" in shown(at)
+    assert table(at)["Open alerts"].isna().all()
+    at.checkbox(key="cohort-alerts").check().run()
+    assert not at.exception
+    text = shown(at)
+    assert "No file matches these filters" in text and "Files a workbench cannot read" in text
+    assert "cannot check" in text and "SYN-F" in text
+
+
+@pytest.mark.parametrize("n, more", [(50, False), (51, True)])
+def test_the_page_says_when_there_are_more_hits_than_it_shows(tmp_path, monkeypatch, n, more):
+    files = [make(f"SYN-{i:03d}", "breast", "I", [lab("2026-01-01", 20)]) for i in range(n)]
+    at = run(tmp_path, monkeypatch, files=files)
+    at.text_input(key="cohort-search").input("ca 15-3").run()
+    assert not at.exception
+    assert sum(b.key.startswith("cohort-hit-") for b in at.button) == 50
+    assert ("the first 50 are shown" in shown(at)) is more
 
 
 def test_with_a_file_open_it_shows_the_files_like_it_and_where_it_sits(tmp_path, monkeypatch):

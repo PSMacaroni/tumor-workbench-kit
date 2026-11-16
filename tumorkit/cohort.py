@@ -39,9 +39,12 @@ def _text(value) -> str | None:
     """A profile value as one line of text; None when empty or not text or a finite number."""
     if isinstance(value, str):
         return " ".join(value.split()) or None
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-        return str(value)
-    return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return str(value) if math.isfinite(value) else None
+    except (OverflowError, ValueError):  # an int too large for a float, or for str()
+        return None
 
 
 def _str(value) -> str:
@@ -103,10 +106,11 @@ def table(files) -> list[dict]:
     return [row(f) for f in files]
 
 
-def strip(files) -> dict:
+def strip(files, rows=None) -> dict:
     """The counts across files: how many, by cancer, by stage, how many with open alerts, how
-    many a workbench cannot read, and how many of each kind (synthetic, public, local)."""
-    rows = table(files)
+    many a workbench cannot read, and how many of each kind (synthetic, public, local).
+    ``rows``: the files' ``table``, when the caller has it (each workbench then runs once)."""
+    rows = table(files) if rows is None else rows
     kinds = Counter(r["kind"] for r in rows)
     return {"files": len(rows),
             "by_cancer": dict(sorted(Counter(r["cancer"] for r in rows).items())),
@@ -166,8 +170,9 @@ def search(files, query, *, kinds=None, limit=50) -> list[dict]:
     """Every place ``query`` appears (case-insensitive, as plain text, not a pattern) in entry
     names and results, facts, variant genes and changes, imaging reads and profile values:
     {file, entry (an id or "profile"), kind, matched, snippet}, files in the order given, the
-    profile first, then entries by date, at most ``limit``. ``kinds`` keeps only those entry
-    kinds ("profile" for the profile). An empty query or one over ``MAX_QUERY`` characters
+    profile first, then entries by date, at most ``limit``. ``kinds`` (a kind, or a list, tuple
+    or set of them) keeps only those entry kinds ("profile" for the profile); anything else is
+    no filter. An empty query or one over ``MAX_QUERY`` characters
     finds nothing."""
     if (not isinstance(query, str) or len(query) > MAX_QUERY
             or not isinstance(limit, int) or isinstance(limit, bool) or limit < 1):
@@ -175,7 +180,12 @@ def search(files, query, *, kinds=None, limit=50) -> list[dict]:
     q = " ".join(query.split()).casefold()
     if not q:
         return []
-    wanted = None if kinds is None else {kinds} if isinstance(kinds, str) else set(kinds)
+    if isinstance(kinds, str):
+        wanted = {kinds}
+    elif isinstance(kinds, (list, tuple, set, frozenset)):
+        wanted = {x for x in kinds if isinstance(x, str)}
+    else:
+        wanted = None  # None, or something that is not a list of kinds: no filter
     hits = []
     for f in files:
         fields = []
@@ -295,7 +305,7 @@ def position(files, file: PatientFile, analyte) -> dict:
             continue
         group[f.id] = x["value"]
     n = len(group)
-    unit = mine["unit"] or "no unit"
+    unit = mine["unit"][:40] or "no unit"
     out.update(unit=mine["unit"], value=mine["value"], date=mine["date"], n=n,
                other_units=other_units)
     if n < MIN_GROUP:

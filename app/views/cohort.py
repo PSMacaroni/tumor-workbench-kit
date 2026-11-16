@@ -11,6 +11,7 @@ from app import ui
 from tumorkit import cohort, workbench
 from tumorkit.model import count, show_date
 
+SHOWN = 50  # search hits on the page
 SYNTHETIC = ("Synthetic files are written by hand and describe no real person; they are compared "
              "only with other synthetic files.")
 
@@ -31,11 +32,12 @@ def _open_selected(ids: list[str]) -> None:
         ui.go(patient=ids[rows[0]], view="file")
 
 
-def _strip(files) -> None:
-    s = cohort.strip(files)
+def _strip(files, rows) -> None:
+    s = cohort.strip(files, rows)
     ui.strip([("Files", s["files"]),
               ("By cancer", " · ".join(f"{k} {n}" for k, n in s["by_cancer"].items()) or "none"),
               ("With open alerts", s["with_alerts"]),
+              ("A workbench cannot read", s["problems"]),
               ("Synthetic", s["synthetic"]), ("Public", s["public"]), ("Local", s["local"])])
     st.caption("By stage, as each profile records it: "
                + ui.esc(" · ".join(f"{k} {n}" for k, n in s["by_stage"].items())))
@@ -49,7 +51,9 @@ def _search(files) -> None:
     if len(query) > cohort.MAX_QUERY:
         st.caption(f"A search takes at most {cohort.MAX_QUERY} characters.")
         return
-    hits = cohort.search(files, query)
+    hits = cohort.search(files, query, limit=SHOWN + 1)  # one more: are there more?
+    more = f"; the first {SHOWN} are shown" if len(hits) > SHOWN else ""
+    hits = hits[:SHOWN]
     if not hits:
         st.caption("No file holds that text.")
         return
@@ -61,12 +65,12 @@ def _search(files) -> None:
                       f"{ui.esc(h['matched'])}  \n{ui.esc(h['snippet'])}")
         ui.button("Open", f"cohort-hit-{i}", where=side, patient=f.id,
                   view="file" if h["entry"] == "profile" else _opens(f, h["entry"]))
-    more = "; the first 50 are shown" if len(hits) == 50 else ""
     st.caption(f"The text as written, case aside: {count(len(hits), 'match', 'matches')}{more}.")
 
 
-def _table(files) -> None:
-    rows = cohort.table(files)
+def _table(files, rows) -> None:
+    by_id = {f.id: f for f in files}
+    problems = [r for r in rows if r["problem"]]  # before the filters, so it stays in view
     a, b, c = st.columns([3, 3, 2])
     cancers = a.multiselect("Cancer", sorted({r["cancer"] for r in rows}), key="cohort-cancer")
     stages = b.multiselect("Stage", sorted({r["stage"] or cohort.NOT_RECORDED for r in rows}),
@@ -75,28 +79,32 @@ def _table(files) -> None:
     rows = [r for r in rows if (not cancers or r["cancer"] in cancers)
             and (not stages or (r["stage"] or cohort.NOT_RECORDED) in stages)
             and (not alerts_only or r["alerts"])]
-    if not rows:
+    if rows:
+        shown = pd.DataFrame([{
+            "ID": r["id"], "Title": r["title"], "Kind": _kind(r["kind"]), "Cancer": r["cancer"],
+            "Stage": r["stage"] or "", "Diagnosis": r["diagnosis"] or "",
+            "Versions": r["versions"],
+            "Last entry": (show_date(by_id[r["id"]], r["last_date"]) if r["last_date"]
+                           else ""),
+            "Entries": " · ".join(f"{k} {n}" for k, n in r["counts"].items()),
+            "Open alerts": r["alerts"],
+            "Top alert": (f"{r['top_alert']} ({ui.CONSEQUENCE[r['top_consequence']]})"
+                          if r["top_alert"] else ""),
+            "Lab flags": " · ".join(f"{k} {x['flag']}" for k, x in r["labs"].items()
+                                    if x["flag"] in ("high", "low")),
+        } for r in rows])
+        shown["Open alerts"] = shown["Open alerts"].astype("Int64")  # a number; empty: unchecked
+        ids = [r["id"] for r in rows]
+        st.dataframe(shown, hide_index=True, width="stretch", key="cohort-table",
+                     on_select=lambda: _open_selected(ids), selection_mode="single-row")
+        st.caption("Select a row to open its file. Open alerts are every alert the workbenches "
+                   "raise now; empty where a workbench cannot read the file. " + SYNTHETIC)
+    else:
         st.caption("No file matches these filters.")
-        return
-    shown = [{
-        "ID": r["id"], "Title": r["title"], "Kind": _kind(r["kind"]), "Cancer": r["cancer"],
-        "Stage": r["stage"] or "", "Diagnosis": r["diagnosis"] or "", "Versions": r["versions"],
-        "Last entry": r["last_date"] or "",
-        "Entries": " · ".join(f"{k} {n}" for k, n in r["counts"].items()),
-        "Open alerts": "cannot check" if r["alerts"] is None else str(r["alerts"]),
-        "Top alert": (f"{r['top_alert']} ({ui.CONSEQUENCE[r['top_consequence']]})"
-                      if r["top_alert"] else ""),
-        "Lab flags": " · ".join(f"{k} {x['flag']}" for k, x in r["labs"].items()
-                                if x["flag"] in ("high", "low")),
-    } for r in rows]
-    ids = [r["id"] for r in rows]
-    st.dataframe(pd.DataFrame(shown), hide_index=True, width="stretch", key="cohort-table",
-                 on_select=lambda: _open_selected(ids), selection_mode="single-row")
-    st.caption("Select a row to open its file. Open alerts are every alert the workbenches "
-               "raise now. " + SYNTHETIC)
-    problems = [r for r in rows if r["problem"]]
     if problems:
-        ui.table([{"File": ui.code(r["id"]), "Why": ui.esc(r["problem"])} for r in problems])
+        st.markdown("#### Files a workbench cannot read")
+        ui.table([{"File": ui.code(r["id"]), "Open alerts": "cannot check",
+                   "Why": ui.esc(r["problem"])} for r in problems])
 
 
 def _like(file, files) -> None:
@@ -150,7 +158,8 @@ def render(file, store) -> None:
     if not files:
         st.caption("No patient files yet.")
         return
-    _strip(files)
+    rows = cohort.table(files)  # once: the strip and the table share it
+    _strip(files, rows)
     _search(files)
     st.markdown("#### Every file")
-    _table(files)
+    _table(files, rows)
