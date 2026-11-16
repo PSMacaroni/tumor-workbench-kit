@@ -102,8 +102,10 @@ A route with options of its own (a date, a sample name, a kind of sample) declar
 `Adapter`: `options=(Option("sample", "Sample name"), Option("purity", "Tumor purity",
 "number"), Option("sample_type", "Sample type", "choice", ("tissue", "plasma")), Option("date",
 "Date, when the file gives none", "date"))`, with `Option` imported from `tumorkit.intake`. The
-kinds are `text`, `number`, `choice` (with its `choices`), `genes` (a comma list, passed as a
-list or None) and `date` (drawn as the screen's date or day widgets, passed as `date` or `day`).
+kinds are `text`, `number` (always passed as a float), `choice` (with its `choices`), `genes` (a
+comma list, passed as a list or None) and `date` (drawn as the screen's date widget, or its day
+widget for a relative file, passed as `date` or `day`; only a date option may be named `date`,
+`day` or `month`).
 The Import screen draws them and passes each one that is filled in to `read` as a keyword
 argument, so `read` gives every option a default. Without them, the app calls `read` with none.
 

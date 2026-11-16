@@ -54,10 +54,12 @@ OPTION_KINDS = ("text", "number", "choice", "genes", "date")
 
 @dataclass(frozen=True)
 class Option:
-    """A keyword ``read`` takes, so the Import screen can draw it: text, a number, one of
-    ``choices``, genes (a comma list, given as a list or None) or a date (the screen's date, day
-    or month widgets, given as ``date`` or ``day``). An option left empty is not passed, except
-    genes, which is passed as None."""
+    """A keyword ``read`` takes, so the Import screen can draw it: text, a number (always passed
+    as a float: a route that feeds it to a whole-number key converts it), one of ``choices``,
+    genes (a comma list, passed as a list or None) or a date (the screen's date or day widget,
+    passed as ``date`` or ``day``). An option left empty is not passed, except genes, which is
+    passed as None. The names ``date``, ``day`` and ``month`` belong to the date widgets: only a
+    date option may use them."""
     name: str
     label: str
     kind: str = "text"
@@ -69,6 +71,9 @@ class Option:
             raise ValueError(f"option kind: {self.kind!r} is not one of {', '.join(OPTION_KINDS)}")
         if (self.kind == "choice") != bool(self.choices):
             raise ValueError("option choices: a choice option needs them, no other kind takes them")
+        if self.name in ("date", "day", "month") and self.kind != "date":
+            raise ValueError(f"option name: {self.name!r} belongs to the date widgets; give this "
+                             "option another name, or the kind date")
 
 
 @dataclass(frozen=True)

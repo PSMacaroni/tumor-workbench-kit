@@ -3,8 +3,14 @@ ctDNA, evolution, documents), so each finds a drug in a record's text and names 
 
 Data is keyed by the cancer's name in lower case, or ``general`` for what holds for every cancer;
 a function given a cancer reads ``general`` and that cancer's rows. Names are spelled as the NCI
-Thesaurus spells them (CC BY 4.0), lower case; a class is a pharmacology fact about its members.
-Finding a drug's name says the record names it, nothing more: nothing here suggests a treatment.
+Thesaurus spells them (CC BY 4.0), lower case. Class names follow the NCI Thesaurus class terms
+(Aromatase Inhibitor, Selective Estrogen Receptor Modulator, Selective Estrogen Receptor
+Degrader, CDK4/6 Inhibitor, PI3K Inhibitor, PARP Inhibitor, Platinum Compound); the members are
+MuFFLe++'s, not rechecked against the Thesaurus here.
+
+``NAMES`` is not exhaustive: it began as MuFFLe++'s breast list (no oxaliplatin, no irinotecan).
+A name not found means "not recognised here", never "not named in the record". Finding a name
+says the record names that drug, nothing more: nothing here suggests a treatment.
 """
 
 from __future__ import annotations
@@ -34,7 +40,12 @@ CLASSES = {"general": {
     "PARP inhibitor": ("olaparib", "talazoparib", "niraparib", "rucaparib", "veliparib"),
     "platinum": ("carboplatin", "cisplatin"),
 }}
-ENDOCRINE = {"general": ("aromatase inhibitor", "SERM", "SERD")}  # MuFFLe++ evolution.ENDOCRINE
+# the classes that count as endocrine therapy, by cancer (read with ENDOCRINE.get(cancer, ()):
+# a cancer with no row has none). Breast: MuFFLe++ evolution.ENDOCRINE; the endocrine therapies
+# of HR-positive breast cancer in Burstein et al., ASCO guideline update, J Clin Oncol
+# 2021;39:3959-3977, doi 10.1200/JCO.21.01392 (PMID 34324367). It leaves out ovarian function
+# suppression. Another cancer means something else (prostate: androgen deprivation).
+ENDOCRINE = {"breast": ("aromatase inhibitor", "SERM", "SERD")}
 
 
 def _key(cancer) -> str:

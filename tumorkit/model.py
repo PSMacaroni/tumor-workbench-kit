@@ -40,7 +40,11 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
                  assay, reference {name, n}, rejected
 
 An optional key that is absent means not stated: no sample type is not tissue, no detection limit
-is not zero, no reference means the values are not relative to a cohort.
+is not zero, no reference means no cohort is stated. A text key holds text or is left out (null is
+refused); a number key holds a number or null. A fact's ``start`` and ``end`` are character
+offsets into the entry's ``text``, ``end`` exclusive: ``text[start:end]`` is the sentence the fact
+was read from. Read counts (``alt``, ``depth``) are at most ``MAX_READS``; each list key added in
+0.2 holds at most ``LIST_CAPS[key]`` items, and an omics entry at most ``OMICS_MAX_FEATURES``.
 
 The keys a workbench reads (a lab's value, a variant's gene and change, a fact's name, value and
 sentence, an imaging read) are checked when a version is added and when a file is loaded.
@@ -71,6 +75,8 @@ OMICS_SCALES = ("counts", "tpm", "fpkm", "log2(tpm+1)", "log2", "z-score", "beta
                 "other")
 NONNEGATIVE_SCALES = ("counts", "tpm", "fpkm")
 OMICS_MAX_FEATURES = 60_000  # one value per gene of a whole transcriptome; probes are refused
+MAX_READS = 10**9  # a read count above this is a typing error, and floats it safely
+LIST_CAPS = {"copy_number": 50_000, "segments": 50_000, "tracked": 5_000, "set_aside": 5_000}
 SET_ASIDE = ("negated", "hedged")  # why a document's match was set aside, not kept as a fact
 LESION_ROLES = ("target", "non-target", "new")
 EVENT_TYPES = ("diagnosis", "progression", "recurrence", "death", "last contact")
@@ -405,9 +411,12 @@ def _whole_signed(value) -> bool:
 
 
 def _list(d: dict, key: str, need) -> list:
-    """``d[key]`` when it is a list (or tuple), ``[]`` when absent; refused when anything else."""
+    """``d[key]`` when it is a list (or tuple) of at most ``LIST_CAPS[key]`` items, ``[]`` when
+    absent; refused when anything else."""
     value = d.get(key, [])
     need(isinstance(value, (list, tuple)), key, "a list, when given")
+    cap = LIST_CAPS.get(key)
+    need(cap is None or len(value) <= cap, key, f"at most {cap:,} items" if cap else "")
     return value
 
 
@@ -436,8 +445,9 @@ def _check_details(kind: str, d: dict) -> None:
             need(vaf is None or (_finite(vaf) and 0 <= vaf <= 1), f"variants[{i}].vaf",
                  "a number from 0 to 1, or null")
             for key in ("alt", "depth"):
-                need(v.get(key) is None or _whole(v[key]), f"variants[{i}].{key}",
-                     "a whole number of reads, 0 or more, or null")
+                need(v.get(key) is None or (_whole(v[key]) and v[key] <= MAX_READS),
+                     f"variants[{i}].{key}",
+                     f"a whole number of reads from 0 to {MAX_READS:,}, or null")
             if _whole(v.get("alt")) and _whole(v.get("depth")):
                 need(v["alt"] <= v["depth"], f"variants[{i}].alt", "no more than the depth")
         need(d.get("sample_type", "") in ("",) + SAMPLE_TYPES, "sample_type",
@@ -585,7 +595,7 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-_now = now  # its name before 0.2
+_now = now  # new_file and add_version take an argument called now, so they call the clock this
 
 
 def new_file(id: str, title: str, cancer: str, kind: str = "local", dates: str = "calendar",

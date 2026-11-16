@@ -272,9 +272,9 @@ SEQ = {"sample": "SYN-S1", "assay": "synthetic panel", "panel": None,
                     {"chrom": "8", "start": 5, "end": 6, "log2": None, "copies": 3.0}]}
 DOC = {"text": "ER positive. HER2 negative.", "rules": "synthetic-1",
        "facts": [{"name": "ER", "value": "positive", "sentence": "ER positive.", "field": "er",
-                  "rule": "status", "start": 0, "end": 11},
+                  "rule": "status", "start": 0, "end": 12},
                  {"name": "HER2", "value": "negative", "sentence": "HER2 negative.",
-                  "start": 27, "end": 27}],
+                  "start": 13, "end": 27}],  # text[start:end] is the sentence, end exclusive
        "set_aside": [{"name": "PR", "value": "positive", "sentence": "No PR positive.",
                       "why": "negated"}]}
 OMICS = {"layer": "rna", "scale": "tpm", "values": {"ESR1": 12.5, "ERBB2": 0, "X" * 64: 1},
@@ -282,6 +282,8 @@ OMICS = {"layer": "rna", "scale": "tpm", "values": {"ESR1": 12.5, "ERBB2": 0, "X
 
 
 def test_the_wave_2_keys_load_when_good_and_when_absent():
+    for fact in DOC["facts"]:
+        assert DOC["text"][fact["start"]:fact["end"]] == fact["sentence"]
     goods = [("sequencing", SEQ), ("document", DOC), ("pathology", DOC), ("omics", OMICS),
              ("omics", {**OMICS, "values": {}}),
              ("omics", {"layer": "methylation", "scale": "beta",
@@ -339,6 +341,9 @@ BAD_WAVE_2 = [  # (kind, details, the key the refusal names)
     ("sequencing", _variant(alt=-1), "details.variants[0].alt"),
     ("sequencing", _variant(depth=NAN), "details.variants[0].depth"),
     ("sequencing", _variant(depth=100.0), "details.variants[0].depth"),
+    ("sequencing", _variant(alt=30, depth=10**9 + 1), "details.variants[0].depth"),
+    ("sequencing", _variant(alt=10**400, depth=10**400), "details.variants[0].alt"),
+    ("sequencing", _variant(alt=None, depth=10**400), "details.variants[0].depth"),
     ("sequencing", {**SEQ, "sample_type": "blood"}, "details.sample_type"),
     ("sequencing", {**SEQ, "sample_type": None}, "details.sample_type"),
     ("sequencing", {**SEQ, "sample_type": ["plasma"]}, "details.sample_type"),
@@ -469,6 +474,22 @@ def test_an_omics_entry_holds_at_most_60000_features():
     with pytest.raises(ValueError, match=re.escape("details.values:")):
         add_version(started(), [Entry(kind="omics", name="x", details={**OMICS, "values": many})],
                     "v", now=NOW)
+
+
+def test_read_counts_and_the_new_lists_have_caps():
+    from tumorkit.model import LIST_CAPS, MAX_READS, _check_details
+    assert MAX_READS == 10**9
+    assert LIST_CAPS == {"copy_number": 50_000, "segments": 50_000, "tracked": 5_000,
+                         "set_aside": 5_000}
+    _check_details("sequencing", _variant(alt=MAX_READS, depth=MAX_READS))
+    rows = {"copy_number": {"gene": "ERBB2", "copies": 2.0}, "tracked": SEQ["tracked"][0],
+            "segments": {"chrom": "1", "start": 0, "end": 1, "copies": 2.0},
+            "set_aside": DOC["set_aside"][0]}
+    for key, cap in LIST_CAPS.items():
+        kind, base = ("document", DOC) if key == "set_aside" else ("sequencing", SEQ)
+        _check_details(kind, {**base, key: [rows[key]] * cap})
+        with pytest.raises(ValueError, match=re.escape(f"details.{key}: at most {cap:,}")):
+            _check_details(kind, {**base, key: [rows[key]] * (cap + 1)})
 
 
 def test_the_checks_raise_only_value_error_on_nested_huge_or_odd_input():

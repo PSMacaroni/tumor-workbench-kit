@@ -23,10 +23,11 @@ def sample_type(entry) -> str:
 
 def samples(file: PatientFile, types=None) -> list:
     """The active sequencing entries in date order (undated last). ``types``: keep only these
-    sample types, with "" for not stated; ``("tissue", "")`` is tissue and not-stated samples."""
+    sample types, with "" for not stated; ``("tissue", "")`` is tissue and not-stated samples, and
+    one string such as ``"plasma"`` is that one type."""
     out = [e for e in file.active if e.kind == "sequencing"]
     if types is not None:
-        keep = set(types)
+        keep = {types} if isinstance(types, str) else set(types)
         out = [e for e in out if sample_type(e) in keep]
     return by_date(out)
 
@@ -46,10 +47,12 @@ def is_copy_number(entry) -> bool:
 def wilson(alt, depth, z: float = 1.96) -> tuple[float, float] | None:
     """The Wilson score interval of an allele fraction from read counts (95% with z = 1.96;
     Wilson EB, J Am Stat Assoc 1927;22:209-212). A depth of 0 gives (0, 1): the reads say
-    nothing. None for counts that are not whole numbers with 0 <= alt <= depth, or a z that is
-    not above 0. Adapted from MuFFLe++ ``workbench/genome.wilson``."""
-    if not (_whole(alt) and _whole(depth) and alt <= depth and _finite(z) and z > 0):
-        return None
+    nothing. None for counts that are not whole numbers with 0 <= alt <= depth, a depth too
+    large for a float, or a z that is not a finite number above 0. Adapted from MuFFLe++
+    ``workbench/genome.wilson``."""
+    if not (_whole(alt) and _whole(depth) and alt <= depth and _finite(depth)
+            and _finite(z) and z > 0 and _finite(z * z)):
+        return None  # _finite(depth): a count too large for a float would overflow below
     if depth == 0:
         return (0.0, 1.0)
     p, zz = alt / depth, z * z

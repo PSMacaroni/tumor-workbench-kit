@@ -27,13 +27,15 @@ def test_classes_of_the_drugs_named():
 
 
 def test_the_data_is_keyed_general_lower_case_with_every_class_member_a_name():
-    assert set(drugs.NAMES) == set(drugs.CLASSES) == set(drugs.ENDOCRINE) == {"general"}
+    assert set(drugs.NAMES) == set(drugs.CLASSES) == {"general"}
+    assert set(drugs.ENDOCRINE) == {"breast"}  # endocrine therapy means other things elsewhere
+    assert drugs.ENDOCRINE.get("prostate", ()) == ()
     for names in drugs.NAMES.values():
         assert all(n == n.lower().strip() for n in names) and len(set(names)) == len(names)
     for table in drugs.CLASSES.values():
         for members in table.values():
             assert all(m == m.lower().strip() for m in members)
-    assert set(drugs.ENDOCRINE["general"]) <= set(drugs.CLASSES["general"])
+    assert set(drugs.ENDOCRINE["breast"]) <= set(drugs.CLASSES["general"])
 
 
 def test_finding_names_in_a_long_text_is_fast():

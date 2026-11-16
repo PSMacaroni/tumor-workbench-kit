@@ -26,6 +26,10 @@ def test_wilson_matches_the_hand_computed_interval():
                        ("3", 10), (1, float("nan"))):
         assert dna.wilson(alt, depth) is None
     assert dna.wilson(3, 10, z=0) is None and dna.wilson(3, 10, z=float("inf")) is None
+    assert dna.wilson(3, 10, z=1e200) is None  # z squared is not finite
+    big = 10**400  # a 401-digit count loads from a hand-edited file only if the model allows it
+    assert dna.wilson(1, big) is None and dna.wilson(big, big) is None
+    assert dna.wilson(10**9, 10**9) == pytest.approx((1.0, 1.0), abs=1e-8)
 
 
 def test_ccf_matches_the_formula_and_its_worked_examples():
@@ -70,6 +74,8 @@ def test_samples_are_in_date_order_and_filtered_by_type():
     assert dates == ["2026-01-05", "2026-02-01", "2026-03-01", "2026-04-01"]
     assert [e.date for e in dna.samples(f, ("tissue", ""))] == ["2026-01-05", "2026-02-01"]
     assert [e.date for e in dna.samples(f, ["plasma"])] == ["2026-03-01"]
+    assert [e.date for e in dna.samples(f, "plasma")] == ["2026-03-01"]  # one type as a string
+    assert [e.date for e in dna.samples(f, "")] == ["2026-02-01"]
     g = add_version(f, withdraw=[dna.samples(f, ["plasma"])[0].id], event="wrong", now=NOW)
     assert dna.samples(g, ["plasma"]) == []
 

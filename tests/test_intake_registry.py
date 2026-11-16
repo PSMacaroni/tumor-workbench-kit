@@ -122,6 +122,11 @@ def test_an_adapter_declares_its_options():
     for bad in ({"kind": "slider"}, {"kind": "choice"}, {"kind": "text", "choices": ("a",)}):
         with pytest.raises(ValueError, match="option"):
             Option("x", "X", **bad)
+    for name in ("date", "day", "month"):  # the date widgets' names: only a date option
+        assert Option(name, "When", "date").name == name
+        for kind in ("text", "number", "genes"):
+            with pytest.raises(ValueError, match="option name"):
+                Option(name, "When", kind)
 
 
 def _draw_declared_options():
