@@ -31,12 +31,22 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
                  none, not that none is present (not stated is null or absent). purity is the
                  share of tumour cells in a tissue sample; tumor_fraction is the share of
                  cell-free DNA from the tumour, and a plasma sample fills tumor_fraction and
-                 leaves purity out. call is the discrete call as in GISTIC: -2 deep deletion,
-                 -1 loss, 0 neutral, 1 gain, 2 amplification. copies is the tumour's total copy
-                 number at that gene or segment (2 = two copies); log2 is the log2 ratio of
-                 tumour to normal, a SEG file's seg.mean. chrom has no chr prefix (1 to 22, X,
-                 Y, MT: a route strips it); genome_build is GRCh37 or GRCh38 (a route turns hg19
-                 and hg38 into those; another assembly keeps its own name). Positions count from
+                 leaves purity out. detection_limit is the lowest variant allele fraction the
+                 assay reports, not a tumour-fraction limit. consequence is as the source file
+                 states it: a Sequence Ontology term from a VCF (missense_variant; the most
+                 severe when several are joined by &), a Variant_Classification from a MAF
+                 (Missense_Mutation). counts: records is the variant records in the file, passed
+                 those whose FILTER is PASS (all, when the file has no FILTER), protein_altering
+                 those passed with a protein-altering consequence; each is counted before any
+                 panel filter. call is the discrete call as in GISTIC: -2 deep deletion,
+                 -1 loss, 0 neutral, 1 gain, 2 amplification. copies is the tumour cells' own
+                 total copy number at that gene or segment (2 = two copies), as a caller that
+                 corrects for purity gives it, never derived from log2; log2 is the log2 ratio
+                 of tumour to normal, a SEG file's seg.mean. A copy_number row's chrom and start
+                 place the gene, not the segment its call came from. chrom has no chr prefix (1
+                 to 22, X, Y, MT: a route strips it, and writes chrM as MT); genome_build is
+                 GRCh37 or GRCh38 (a route turns hg19, b37 and a patch name such as GRCh38.p14
+                 into those; another assembly keeps its own name). Positions count from
                  1, and a segment's start and end are both inside it, as in a SEG file (a 0-based
                  BED start gets 1 added): a one-base segment has start == end. No variants and
                  copy number or segments: a copy-number test, not a variant test that found
@@ -56,9 +66,13 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
     event        note, type     (type, when given, is one of EVENT_TYPES)
     evidence     source, ref, url, statement, level, about {gene, change, cancer, drug}, fetched,
                  license      (reference material looked up for the file, not an event in the
-                 patient's course: it has no date and the timeline's lanes leave it out)
+                 patient's course: it has no date and the timeline's lanes leave it out;
+                 about.change is written like a variant's change and about.cancer like the
+                 file's cancer, so they match the file's entries as text)
     omics        layer (rna, protein, methylation), scale, values {feature: number}, sample,
                  assay, reference {name, n}, rejected
+                 (a feature is an HGNC gene symbol for rna and methylation, one value per gene,
+                 and the assay's own antibody name for protein)
 
 An optional key that is absent means not stated: no sample type is not tissue, no detection limit
 is not zero, no reference means no cohort is stated. A text key added in 0.2 holds text or is
