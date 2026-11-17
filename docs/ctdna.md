@@ -57,8 +57,12 @@ draws after detection). A value at the limit, also by rounding (0.7% against 0.0
 detected. A variant reported below the sample's stated limit is "detected, below the stated limit"
 (above): it ends a run toward clearance and changes nothing else. The next informative detection
 keeps its own call: new, re-detected when an informative draw below the limit came before or
-after the report, or rising or falling against the last informative value. Its rule names every
-report below the limit made since the last informative detection. The finding counts such draws
+after the report or in another sample of the report's date, or rising or falling against the
+last informative value. Its rule names every report below the limit made since the last
+informative detection ("in between", or "before it" at a first detection). Samples that share a
+date are read together and never ordered against each other: an informative detection in any of
+them is a detection on that date, and a sample is not called cleared on a date when another
+sample of that date reports the variant. The finding counts such draws
 apart ("detected in 0 of 0 informative draws; reported below the stated limit in 1 draw"). When a
 variant left out of the molecular-response arithmetic was detected at either draw, the change of
 the maximum is not computable and no band is met; the row names the variant and what was

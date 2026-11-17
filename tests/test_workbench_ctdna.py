@@ -192,7 +192,9 @@ def esr1_csv(*cells):
 def test_a_report_below_the_limit_between_two_draws_keeps_the_later_call(cells, expected, alert):
     f = make(tx("Letrozole with palbociclib", "2025-01-01"), *esr1_csv(*cells))
     assert calls(f, ESR) == expected
-    assert "reported below the stated limit on 2026-02-05 (0.3%) in between" in \
+    # "in between" two informative detections; "before it" when it is the first one
+    where = "in between" if expected[0] == "detected" else "before it"
+    assert f"reported below the stated limit on 2026-02-05 (0.3%) {where}" in \
         rows_of(f, ESR)[-1]["rule"]
     keys = {a.key for a in ctdna.alerts(f)}
     assert {alert, "ctdna:trigger:ESR1:p.Y537S"} <= keys
@@ -211,7 +213,7 @@ def test_a_report_below_the_limit_does_not_hide_a_draw_below_the_limit_before_it
     # the report is still named when a draw below the limit comes between it and the detection
     g = make(*esr1_csv("0.003", "", "0.01"))
     assert calls(g, ESR) == [ctdna.BELOW_LIMIT, "not detected", "new"]
-    assert "reported below the stated limit on 2026-01-05 (0.3%) in between" in \
+    assert "reported below the stated limit on 2026-01-05 (0.3%) before it" in \
         rows_of(g, ESR)[-1]["rule"]
     h = make(*esr1_csv("0.01", "0.003", "", "0.03"))
     assert calls(h, ESR) == ["detected", ctdna.BELOW_LIMIT, "not detected", ctdna.REDETECTED]
@@ -223,11 +225,48 @@ def test_a_report_below_the_limit_does_not_hide_a_draw_below_the_limit_before_it
                              ctdna.CLEARED]
 
 
+def test_two_samples_of_one_date_are_read_together():
+    # one sample of the date does not find it, the other reports it below the limit: the draw
+    # below the limit still counts, so the next detection is a return and not a rise from 1%
+    f = make(tx("Letrozole with palbociclib", "2025-01-01"),
+             plasma("2026-01-05", {ESR: 0.01}, limit=0.005),
+             plasma("2026-02-05", {}, tracked=[ESR], limit=0.005),
+             plasma("2026-02-05", {ESR: 0.003}, limit=0.005),
+             plasma("2026-03-05", {ESR: 0.02}, limit=0.005))
+    assert calls(f, ESR) == ["detected", "not detected", ctdna.BELOW_LIMIT, ctdna.REDETECTED]
+    assert "reported below the stated limit on 2026-02-05 (0.3%) in between" in \
+        rows_of(f, ESR)[-1]["rule"]
+    assert not any(a.key.endswith((":rising", ":new")) for a in ctdna.alerts(f))
+    # a sample is not called cleared on a date when another sample of that date reports it
+    g = make(plasma("2026-01-05", {ESR: 0.01}, limit=0.005),
+             plasma("2026-02-05", {}, tracked=[ESR], limit=0.005),
+             plasma("2026-03-05", {}, tracked=[ESR], limit=0.005),
+             plasma("2026-03-05", {ESR: 0.003}, limit=0.005))
+    assert calls(g, ESR) == ["detected", "not detected", "not detected", ctdna.BELOW_LIMIT]
+    assert "not called cleared: another sample of this date reports the variant" in \
+        rows_of(g, ESR)[2]["rule"]
+
+
 def test_a_value_is_not_said_twice_after_its_call():
     f = make(plasma("2026-01-05", {PIK: 0.01}, tracked=[PIK], limit=0.001),
              plasma("2026-02-05", {}, tracked=[PIK], limit=0.001))
     [x] = [x for x in ctdna.findings(f) if x.key == "ctdna:PIK3CA:p.H1047R"]
     assert "not detected on 2026-02-05 (<0.1%)" in x.text and "(not detected" not in x.text
+    assert ctdna.summary(f)["lines"] == ["PIK3CA p.H1047R: not detected (<0.1%)"]
+    # a detection with no allele fraction, and a report below the limit, each say it once
+    g = make(plasma("2026-01-05", {PIK: None}, tracked=[PIK], limit=0.001))
+    [x] = [x for x in ctdna.findings(g) if x.key == "ctdna:PIK3CA:p.H1047R"]
+    assert "detected on 2026-01-05 (no allele fraction given)" in x.text
+    h = make(plasma("2026-01-05", {PIK: 0.0005}, limit=0.001))
+    assert ctdna.summary(h)["lines"] == [
+        "PIK3CA p.H1047R: detected, below the stated limit (0.05%; the limit is 0.1%)"]
+
+
+def test_an_intent_cut_inside_its_word_names_the_whole_word():
+    intent = "given as part of the patient's planned neoadjuvant course"
+    f = esr1_rise(tx("Letrozole with palbociclib", "2025-01-01", intent=intent))
+    [t] = ctdna.triggers(f)
+    assert not t["applies"] and "(…neoadjuvant…)" in t["what"] and "(…adjuvant…)" not in t["what"]
 
 
 def test_with_no_stated_limit_a_reported_variant_is_detected_and_qualified():
