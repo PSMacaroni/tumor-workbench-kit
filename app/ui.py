@@ -164,11 +164,16 @@ def strip(pairs) -> None:
     st.markdown(f'<div class="tk-strip">{cells}</div>', unsafe_allow_html=True)
 
 
-def alerts(file, items, open_buttons: bool = False, key: str = "alert") -> None:
+NO_ALERTS = "Nothing here needs attention."
+
+
+def alerts(file, items, open_buttons: bool = False, key: str = "alert",
+           empty: str = NO_ALERTS) -> None:
     """Alerts as a list: what, its evidence label and trust, the rule and the threshold's
-    source."""
+    source. ``empty`` is said when there are none: a page that lists lines for review which are
+    not alerts passes its own words, so it never says nothing needs attention above them."""
     if not items:
-        st.caption("Nothing here needs attention.")
+        st.caption(empty)
         return
     for i, a in enumerate(items):
         text, side = st.columns([12, 2]) if open_buttons else (st.container(), None)
@@ -198,13 +203,13 @@ def sources(wb) -> None:
            for m in wb.methods()], empty="This workbench states no rules.")
 
 
-def top(file, key: str, about: str):
-    """Title, what this is, look here first. Returns the workbench."""
+def top(file, key: str, about: str, empty: str = NO_ALERTS):
+    """Title, what this is, look here first (``empty``: see ``alerts``). Returns the workbench."""
     wb = workbench.load_all()[key]
     header(file, wb.title)
     st.markdown(f"{esc(about)} {chip(wb.status)}")
     st.markdown("#### Look here first")
-    alerts(file, wb.alerts(file))
+    alerts(file, wb.alerts(file), empty=empty)
     return wb
 
 
