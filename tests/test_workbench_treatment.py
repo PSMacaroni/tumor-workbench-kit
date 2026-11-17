@@ -203,29 +203,45 @@ def test_drug_names_from_the_kit_list_before_a_split():
 
 
 def test_a_drug_the_list_does_not_hold_is_kept_beside_one_it_does():
-    # NSCLC drugs the kit's breast-derived list lacks: pemetrexed, ramucirumab
-    f = make(tx("Carboplatin + Pemetrexed", 0, 80), tx("Pemetrexed", 85), cancer="nsclc")
+    # Drugx stands for a drug the kit's list does not hold
+    f = make(tx("Carboplatin + Drugx", 0, 80), tx("Drugx", 85), cancer="nsclc")
     a, b = treatment.courses(f)
-    assert a["drugs"] == ["carboplatin", "pemetrexed"]
+    assert a["drugs"] == ["carboplatin", "drugx"]
     assert a["drugs_from"] == "partly recognised in the name"
     assert b["drugs_from"] == "split from the name"
-    [line] = treatment.lines(f)                        # pemetrexed maintenance: one line
-    assert line["drugs"] == ["carboplatin", "pemetrexed"]
-    g = make(tx("Docetaxel", 0), tx("Docetaxel + Ramucirumab", 20), cancer="nsclc")
+    [line] = treatment.lines(f)                        # drugx goes on alone: one line
+    assert line["drugs"] == ["carboplatin", "drugx"]
+    g = make(tx("Docetaxel", 0), tx("Docetaxel + Drugx", 20), cancer="nsclc")
     [line] = treatment.lines(g)
-    assert line["drugs"] == ["docetaxel", "ramucirumab"]
+    assert line["drugs"] == ["docetaxel", "drugx"]
     assert any(r.startswith("e0002 belongs to it") and "set details.drugs to state them" in r
                for r in line["reasons"])
-    h = make(tx("Docetaxel", 0, 30), tx("Ramucirumab", 200), cancer="nsclc")
+    h = make(tx("Docetaxel", 0, 30), tx("Drugx", 200), cancer="nsclc")
     assert "set details.drugs to state them" in treatment.lines(h)[1]["reasons"][0]
+    # drugs the list holds need no such note: pemetrexed maintenance stays in its line
+    k = make(tx("Carboplatin + Pemetrexed", 0, 80), tx("Pemetrexed maintenance", 85),
+             cancer="nsclc")
+    [line] = treatment.lines(k)
+    assert line["drugs"] == ["carboplatin", "pemetrexed"]
+    assert not any("details.drugs" in r for r in line["reasons"])
 
 
-def test_a_drug_code_such_as_5_fu_is_a_drug():
+def test_an_abbreviation_or_a_brand_name_reads_as_its_generic_name():
     f = make(tx("Docetaxel", 0, 60), tx("5-FU 400 mg/m2", 100))
-    assert numbers(f) == [(1, ["docetaxel"]), (2, ["5-fu"])]
+    assert numbers(f) == [(1, ["docetaxel"]), (2, ["fluorouracil"])]
     [c] = treatment.courses(make(tx("5-FU + Docetaxel", 0)))
-    assert c["drugs"] == ["5-fu", "docetaxel"]
-    assert c["drugs_from"] == "partly recognised in the name"
+    assert (c["drugs"], c["drugs_from"]) == (["fluorouracil", "docetaxel"],
+                                             "recognised in the name")
+    # the abbreviation, the brand name and the generic name are one drug: no new line
+    assert len(treatment.lines(make(tx("5-FU", 0, 60), tx("Fluorouracil", 100)))) == 1
+    assert len(treatment.lines(make(tx("Herceptin + Perjeta", 0, 60),
+                                    tx("Trastuzumab + Pertuzumab", 100)))) == 1
+
+
+def test_a_premedication_starts_no_line():
+    f = make(tx("Docetaxel", 0, 60), tx("Docetaxel with dexamethasone premedication", 100))
+    [line] = treatment.lines(f)
+    assert line["drugs"] == ["docetaxel"]
 
 
 def test_a_course_with_no_drug_name_is_never_placed_silently():
@@ -243,20 +259,38 @@ R, P, S = "recognised in the name", "partly recognised in the name", "split from
     ("Paclitaxel 80 mg/m2 weekly", ["paclitaxel"], R),
     ("Paclitaxel 80 mg/m\u00b2", ["paclitaxel"], R),
     ("Docetaxel 75 mg/m2 every 3 weeks", ["docetaxel"], R),
-    ("Carboplatin (AUC 5) + Pemetrexed (500 mg/m2)", ["carboplatin", "pemetrexed"], P),
+    ("Carboplatin (AUC 5) + Pemetrexed (500 mg/m2)", ["carboplatin", "pemetrexed"], R),
     ("Carboplatin AUC5 / Paclitaxel 175 mg/m2", ["carboplatin", "paclitaxel"], R),
-    ("Cycle 3 Pemetrexed", ["pemetrexed"], S),
-    ("Pemetrexed C3D1", ["pemetrexed"], S),
-    ("Pemetrexed (Alimta)", ["pemetrexed"], S),
-    ("3-weekly pemetrexed", ["pemetrexed"], S),
-    ("Docetaxel Ramucirumab", ["docetaxel", "ramucirumab"], P),
-    ("R-CHOP x6", ["r-chop"], S),
-    ("FOLFOX", ["folfox"], S),
+    ("Cycle 3 Pemetrexed", ["pemetrexed"], R),
+    ("Pemetrexed C3D1", ["pemetrexed"], R),
+    ("Pemetrexed (Alimta)", ["pemetrexed"], R),
+    ("3-weekly pemetrexed", ["pemetrexed"], R),
+    ("Docetaxel Ramucirumab", ["docetaxel", "ramucirumab"], R),
+    # a regimen acronym reads as its drugs, an abbreviation or a brand name as its generic name
+    ("R-CHOP x6", ["rituximab", "cyclophosphamide", "doxorubicin", "vincristine", "prednisone"],
+     R),
+    ("FOLFOX", ["leucovorin", "fluorouracil", "oxaliplatin"], R),
+    ("5-FU", ["fluorouracil"], R),
+    ("5FU", ["fluorouracil"], R),
+    ("T-DM1", ["trastuzumab emtansine"], R),
+    ("Abraxane", ["nab-paclitaxel"], R),
+    ("Herceptin + Perjeta", ["trastuzumab", "pertuzumab"], R),
+    ("Trastuzumab-dkst", ["trastuzumab"], R),
+    ("ado-trastuzumab emtansine", ["trastuzumab emtansine"], R),
+    ("Olaparib tablets", ["olaparib"], R),
+    ("Docetaxel with dexamethasone premedication", ["docetaxel"], R),
+    # a name the list does not hold is kept, and the reading says so (Drugx, Drugy: made up)
+    ("Carboplatin + Drugx", ["carboplatin", "drugx"], P),
+    ("Drugx", ["drugx"], S),
+    ("Docetaxel Drugx", ["docetaxel", "drugx"], P),
+    ("Drugx followed by Drugy", ["drugx", "drugy"], S),
+    ("Drugx Drugy", ["drugx drugy"], S),  # the documented limit: no separator, one name
+    ("AC then T", ["doxorubicin", "cyclophosphamide", "t"], P),  # T alone is not read
+    ("Anastrozole with ovarian suppression", ["anastrozole", "ovarian suppression"], P),
     ("Paclitaxel weekly x12", ["paclitaxel"], R),
     ("Docetaxel cycle 3", ["docetaxel"], R),
     ("Trastuzumab (Herceptin)", ["trastuzumab"], R),
-    ("Pemetrexed q3w D1", ["pemetrexed"], S),
-    ("5-FU", ["5-fu"], S),
+    ("Pemetrexed q3w D1", ["pemetrexed"], R),
     ("10-mg", [], "no drug name read"),
     ("Radiotherapy", [], "no drug name read"),
     ("Chemotherapy", [], "no drug name read"),
@@ -273,7 +307,7 @@ R, P, S = "recognised in the name", "partly recognised in the name", "split from
     ("Docetaxel with Carboplatin", ["docetaxel", "carboplatin"], R),
     ("Docetaxel then Carboplatin", ["docetaxel", "carboplatin"], R),
     ("Docetaxel followed by Carboplatin", ["docetaxel", "carboplatin"], R),
-    ("Docetaxel; Pemetrexed", ["docetaxel", "pemetrexed"], P),
+    ("Docetaxel; Pemetrexed", ["docetaxel", "pemetrexed"], R),
     ("Arm A: Docetaxel", ["docetaxel"], R),
     ("Docetaxel + saline", ["docetaxel"], R),
     ("Paclitaxel in 250 ml saline", ["paclitaxel"], R),
@@ -282,8 +316,8 @@ R, P, S = "recognised in the name", "partly recognised in the name", "split from
     ("Trastuzumab and hyaluronidase-oysk", ["trastuzumab"], R),
     ("Drugx-Paclitaxel", ["paclitaxel", "drugx"], P),
     ("nab-paclitaxel", ["nab-paclitaxel"], R),
-    ('"Pemetrexed"', ["pemetrexed"], S),
-    ("Pemetrexed (Alimta", ["pemetrexed alimta"], S),  # an unclosed bracket: kept, and flagged
+    ('"Pemetrexed"', ["pemetrexed"], R),
+    ("Pemetrexed (Alimta", ["pemetrexed"], R),  # an unclosed bracket around a brand name
 ])
 def test_how_a_course_name_is_read(name, drugs, how):
     [c] = treatment.courses(make(tx(name, 0)))
@@ -303,6 +337,9 @@ def test_how_a_course_name_is_read(name, drugs, how):
     ("Trastuzumab", "Trastuzumab and hyaluronidase-oysk", "breast"),
     ("Docetaxel", "Docetaxel + saline", "breast"),
     ("Pemetrexed", '"Pemetrexed"', "nsclc"),
+    ("FOLFOX", "FOLFOX-6", "colorectal"),
+    ("Trastuzumab", "Trastuzumab-dkst", "breast"),
+    ("Abraxane", "nab-paclitaxel", "breast"),
 ])
 def test_a_dose_or_schedule_change_is_not_a_new_line(first, second, cancer):
     f = make(tx(first, 0, 84), tx(second, 100), cancer=cancer)
@@ -321,7 +358,7 @@ def test_a_course_that_names_no_drug_is_placed_by_its_dates_and_says_so():
 
 
 def test_the_note_also_names_courses_already_in_the_compared_line():
-    f = make(tx("Herceptin + Perjeta", 0, 60), tx("Trastuzumab + Pertuzumab", 100))
+    f = make(tx("Drugx + Pertuzumab", 0, 60), tx("Trastuzumab + Pertuzumab", 100))
     two = treatment.lines(f)[1]
     assert "drug names of e0001 were read from the course name" in two["reasons"][0]
     assert "set details.drugs to state them" in two["reasons"][0]

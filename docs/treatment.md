@@ -21,46 +21,34 @@ the true time on treatment may be shorter or longer"; when a later line starts, 
 <date>; this line's stop is not recorded"). The data keeps a boolean `ongoing` for it.
 
 Where a course's drugs come from (`drugs_from`): `details.drugs` when it names one ("stated").
-Otherwise the course name is read a word at a time, in this order:
+Otherwise the course name is read by the kit's one reader of drug names, `tumorkit.drugs.read`
+(`docs/drugs.md` says how it reads): this workbench keeps no word lists of its own.
 
-1. Everything in parentheses is cut ("Pemetrexed (Alimta)", "(AUC 5)"); `²` is read as 2.
-2. Doses are removed before any split, so "mg/m2" never becomes a separator: a number with a
-   unit (mg, g, mcg, ug, iu, unit, units, ml, auc) and an optional `/m2`, `/kg`, `/day` or `/d`;
-   "AUC 5" and "AUC5"; a bare number.
-3. The name is split on `+`, `/`, `,`, `;` and the words "and", "plus", "with" and "then".
-4. In each part, words that are not drug names are dropped one at a time, from data with a
-   reason for each (`NOT_DRUG_WORDS`, `NOT_DRUG_SHAPES`): schedule and cycle words (weekly,
-   daily, every, twice, once, bid, tid, cycle, day, week, maintenance, induction, q3w, qw, x6,
-   C3, C3D1, D1, D1-14), routes (iv, po, sc, oral, subcutaneous, intravenous, infusion,
-   injection), joining words (followed, by, on, in, of, for, at), course words that name no
-   drug (chemotherapy, chemo, radiotherapy, radiation, surgery, immunotherapy, therapy,
-   treatment, regimen), units, diluents (saline, dextrose), hyaluronidase, the x and q of a
-   schedule written with a space ("x 6", "q 3 weeks"), and a word that starts with a digit and
-   is not a drug code ("3-weekly", "5FU"). A trial arm's label ("Arm A:") is cut before the
-   split. A drug code is 1 to 2 digits, a hyphen and 1 to 3 letters that are not
-   a unit (`5-FU`, `6-MP`). Punctuation around a word is stripped first.
-5. The kit's shared list (`tumorkit.drugs.agents`) is run on the part. The names it recognises
-   are taken out; words left over are kept together as one more drug name. So `drugs_from` is
-   "recognised in the name" (every part recognised), "partly recognised in the name" (something
-   recognised, something kept as written), "split from the name" (nothing recognised; the
-   part's words are the drug name), or "no drug name read".
-6. A part with nothing left is no drug. A course with no drug at all is placed by its dates
-   alone, and its reason says so.
+- The anticancer agents the reader recognises are the course's drugs. An abbreviation or a
+  brand name reads as its generic name ("5-FU" and "Fluorouracil" are one drug, "Herceptin" and
+  "Trastuzumab" are one), a biosimilar's suffix belongs to its name ("Trastuzumab-dkst"), and a
+  regimen acronym reads as its drugs ("FOLFOX", "R-CHOP x6").
+- Doses, units, schedules, cycles, routes, joining words, diluents and a trial arm's label are
+  the reader's to drop, so "Paclitaxel 80 mg/m2 weekly" then "Paclitaxel 175 mg/m2 q3w" is one
+  drug and one line.
+- A supportive drug named on its own (a premedication) is not a line's drug and starts no line.
+- Each part of the name the reader could not read is kept as one more drug name, so a drug the
+  list does not hold is not lost.
+
+So `drugs_from` is "recognised in the name" (every part read), "partly recognised in the name"
+(something recognised, something kept as written), "split from the name" (nothing recognised;
+what is left is the drug name), or "no drug name read". A course with no drug at all
+("Radiotherapy", "100 mg") is placed by its dates alone, and its reason says so.
 
 Whenever a rule places a course, the reason says when the drug names of that course, or of a
 course already in the line it was compared with, were read from a name and not all are in the
 kit's list, and asks to set `details.drugs`.
 
-The kit's list is not exhaustive (it began as a breast list: no pemetrexed, ramucirumab,
-osimertinib or nivolumab) and holds no synonyms. **A brand name or an abbreviation the list does
-not hold counts as a different drug from its generic name**: "5-FU" then "Fluorouracil" reads
-as two drugs, "Herceptin" then "Trastuzumab" as two, until `details.drugs` states them. Synonyms,
-brand names and regimen acronyms belong in `tumorkit/drugs.py`, not here.
-
 Two limits of the reading that stay until `details.drugs` states the drugs: two drugs the list
 does not hold, written with no separator between them ("Drugx Drugy"), are read as one name;
-and a word that is neither a drug nor in the data above is kept as a drug name. Both show as
-"partly recognised" or "split from the name", and the line's reason says so.
+and a word the reader does not know that is not a drug ("ovarian suppression", the "T" of "AC
+then T") is kept as a drug name. Both show as "partly recognised" or "split from the name", and
+the line's reason says so.
 
 ## The functions
 
