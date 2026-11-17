@@ -126,9 +126,9 @@ def _compare(file) -> None:
                          else " Within its stated uncertainty.")
             inline_diff(before.text, after.text, ui.evidence(after.evidence), note, c["whole"])
     _alerts(file, "Alerts raised", d["alerts_raised"])
-    if d["alerts_reworded"]:
+    if d["alerts_changed"]:
         st.markdown("Alerts changed (still raised)")
-        for x in d["alerts_reworded"]:
+        for x in d["alerts_changed"]:
             if "words" in x["changed"]:
                 inline_diff(x["before"].what, x["after"].what, ui.evidence(x["after"].evidence),
                             whole=x["whole"])
@@ -136,7 +136,7 @@ def _compare(file) -> None:
                    "What changed": ui.esc(", ".join(x["changed"])),
                    "Consequence": ui.esc(_then(x, "consequence", ui.CONSEQUENCE.get)),
                    "Evidence": ui.esc(_then(x, "evidence")),
-                   "Trust": ui.esc(_then(x, "trust"))} for x in d["alerts_reworded"]])
+                   "Trust": ui.esc(_then(x, "trust"))} for x in d["alerts_changed"]])
     _alerts(file, "Alerts cleared", d["alerts_cleared"])
     if d["cards_changed"]:
         st.markdown("Workbench summaries changed")

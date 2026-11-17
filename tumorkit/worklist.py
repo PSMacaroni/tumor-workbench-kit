@@ -64,9 +64,11 @@ def _alert_marks(file: PatientFile, ledger) -> dict:
 
 def _alert(a, marks: dict) -> dict:
     """An alert as the row holds it. It is open without a mark, and open again when its words
-    today differ from the words that were marked (``changed_since_marked``)."""
+    today differ from the words that were marked (``changed_since_marked``). A mark with no
+    words (``Mark.text`` is "" unless given) means the words were not recorded: it closes the
+    alert and is never counted as changed."""
     mark = marks.get(a.key) if a.key else None
-    changed = mark is not None and mark.text != a.what[:review.TEXT_CHARS]
+    changed = mark is not None and bool(mark.text) and mark.text != a.what[:review.TEXT_CHARS]
     return {"key": a.key or a.what, "what": a.what, "consequence": a.consequence,
             "evidence": a.evidence, "open": mark is None or changed,
             "changed_since_marked": changed}
@@ -80,16 +82,16 @@ def row(file: PatientFile, ledger=None) -> dict:
     (the latest version's time) and ``latest_event``. ``alerts``, ``open`` and
     ``changed_since_marked`` are None when a workbench cannot read the file (``problem`` says
     why)."""
-    base = cohort.row(file)
+    try:  # the queue once, handed to cohort.row, so each workbench runs once per row
+        queue, problem = overview.queue(file), None
+    except Exception as err:  # noqa: BLE001  as cohort.row: one file stops no other row
+        queue = []
+        problem = f"a workbench cannot read it ({type(err).__name__}: {str(err)[:40]})"
+    base = cohort.row(file, queue=queue)
     marks = _alert_marks(file, ledger)
-    alerts = None
-    if base["problem"] is None:
-        try:
-            # ponytail: the queue runs a second time (cohort.row ran it); a ``queue`` argument
-            # on cohort.row would halve a cold list
-            alerts = [_alert(a, marks) for a in overview.queue(file)]
-        except Exception as err:  # noqa: BLE001  as cohort.row: one file stops no other row
-            base["problem"] = f"a workbench cannot read it ({type(err).__name__}: {str(err)[:40]})"
+    alerts = None if problem else [_alert(a, marks) for a in queue]
+    if problem:
+        base["problem"] = problem
     return {**base, "holds": _holds(file), "genes": _genes(file), "alerts": alerts,
             "open": None if alerts is None else sum(a["open"] for a in alerts),
             "changed_since_marked": (None if alerts is None

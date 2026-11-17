@@ -136,14 +136,15 @@ def test_an_alert_marked_in_other_words_is_open_and_says_so(tmp_path, monkeypatc
     file_id = ids(at)[0]                     # the file whose top alert weighs the most
     n = int(table(at).set_index("ID").loc[file_id, "Open alerts"])
     f = Store(tmp_path).load(file_id)
-    a = next(a for a in overview.queue(f) if a.key)
+    a = overview.queue(f)[0]                 # the top alert, the one the cell shows
+    assert a.key
     Ledger(tmp_path).add(Mark(file_id=file_id, key=a.key, what="alert", verdict="agree",
                               at=now(), version=1, text="the words as they read before"))
     at.run()
     row = table(at).set_index("ID").loc[file_id]
     assert int(row["Open alerts"]) == n and int(row["Changed since marked"]) == 1
-    if a == overview.queue(f)[0]:
-        assert "changed since it was marked" in row["Top open alert"]
+    assert row["Top open alert"].startswith(a.what)
+    assert "changed since it was marked" in row["Top open alert"]
 
 
 def test_what_changed_since_a_file_was_opened(tmp_path, monkeypatch):

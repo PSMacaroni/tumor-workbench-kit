@@ -88,9 +88,11 @@ def _row(root: str, file_id: str, mtime_ns: int, marks_ns: int) -> dict:
 
 
 def _mtime(path) -> int:
+    """The modification time, or 0 when the file is missing or cannot be read (an unreadable
+    reviews folder must not stop the list)."""
     try:
         return path.stat().st_mtime_ns
-    except FileNotFoundError:
+    except OSError:
         return 0
 
 
@@ -233,7 +235,7 @@ def render(file, store) -> None:
                    "score. Open alerts: alerts without a review mark, or whose words changed "
                    "since they were marked (a mark of any verdict closes one; Changed since "
                    "marked counts those reopened). Changed since you opened it: since you last "
-                   "opened the file, in this session only. Synthetic files are written by hand "
+                   "had the file open, in this session only. Synthetic files are written by hand "
                    "and describe no real person.")
     else:
         st.caption("No file matches." if rows else "No patient files yet.")

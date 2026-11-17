@@ -25,7 +25,7 @@ _SAID = (("entries_added", "entry", "entries", "added"),
          ("findings_changed", "finding", "findings", "changed"),
          ("findings_removed", "finding", "findings", "gone"),
          ("alerts_raised", "alert", "alerts", "raised"),
-         ("alerts_reworded", "alert", "alerts", "changed"),
+         ("alerts_changed", "alert", "alerts", "changed"),
          ("alerts_cleared", "alert", "alerts", "cleared"),
          ("cards_changed", "workbench summary", "workbench summaries", "changed"),
          ("profile_changed", "profile field", "profile fields", "changed"))
@@ -72,14 +72,21 @@ def _pair(before, after) -> dict:
             **_words(before.what, after.what)}
 
 
-def _reworded(fa: PatientFile, fb: PatientFile, raised: list, cleared: list):
-    """(changed, raised, cleared). An alert with the same key in both versions whose words,
-    consequence, evidence or trust differ is changed (still raised); so is a lone alert without
-    a key cleared and a lone one raised by the same rule for the same workbench and entry (its
-    id is its words, so ``timeline.diff`` sees two)."""
-    a_keyed = {x.key: x for x in timeline.all_alerts(fa) if x.key}
-    out = [_pair(a_keyed[y.key], y) for y in timeline.all_alerts(fb)
-           if y.key and y.key in a_keyed and _parts(a_keyed[y.key], y, ALERT_PARTS)]
+def _alert_id(x):
+    """An alert's id as ``timeline.diff`` matches alerts: its key, else its words, rule and
+    what it opens."""
+    return x.key or (x.what, x.rule, x.opens)
+
+
+def _changed_alerts(fa: PatientFile, fb: PatientFile, raised: list, cleared: list):
+    """(changed, raised, cleared). An alert with the same id in both versions (its key, or for
+    one without a key its words, rule and what it opens, as ``timeline.diff`` matches them)
+    whose words, consequence, evidence or trust differ is changed (still raised); so is a lone
+    alert without a key cleared and a lone one raised by the same rule for the same workbench
+    and entry (its id is its words, so ``timeline.diff`` sees two)."""
+    before = {_alert_id(x): x for x in timeline.all_alerts(fa)}
+    out = [_pair(before[i], y) for y in timeline.all_alerts(fb)
+           if (i := _alert_id(y)) in before and _parts(before[i], y, ALERT_PARTS)]
     raised, cleared = list(raised), list(cleared)
     for y in [y for y in raised if not y.key]:
         same = [x for x in cleared if not x.key and (x.rule, x.opens) == (y.rule, y.opens)]
@@ -107,7 +114,7 @@ def compare(file: PatientFile, a: int, b: int) -> dict:
     """What differs between versions ``a`` and ``b``, older first whatever the order given:
     ``timeline.diff``'s keys (raised and cleared without the alerts still raised but changed),
     plus ``cards_changed`` (workbench summaries: key, title, before, after, inline, whole),
-    ``alerts_reworded`` (an alert still raised whose words, consequence, evidence or trust
+    ``alerts_changed`` (an alert still raised whose words, consequence, evidence or trust
     changed: before, after, changed [the parts], inline, whole), each of ``findings_changed``
     with ``changed`` (words, evidence, detail, entries), ``inline`` and ``whole`` (show both
     texts whole when true), ``counts``, ``snapshot`` and ``problem`` (None). A version the file
@@ -119,9 +126,10 @@ def compare(file: PatientFile, a: int, b: int) -> dict:
     d = timeline.diff(file, a, b)
     fa, fb = file.at(d["a"]), file.at(d["b"])
     same = d["a"] == d["b"]
-    reworded, raised, cleared = (([], [], []) if same else
-                                 _reworded(fa, fb, d["alerts_raised"], d["alerts_cleared"]))
-    d.update(alerts_raised=raised, alerts_cleared=cleared, alerts_reworded=reworded,
+    changed, raised, cleared = (
+        ([], [], []) if same
+        else _changed_alerts(fa, fb, d["alerts_raised"], d["alerts_cleared"]))
+    d.update(alerts_raised=raised, alerts_cleared=cleared, alerts_changed=changed,
              cards_changed=[] if same else _cards(fa, fb), snapshot=SNAPSHOT, problem=None,
              findings_changed=[{**c, "changed": _parts(c["before"], c["after"], FINDING_PARTS),
                                 **_words(c["before"].text, c["after"].text)}

@@ -76,6 +76,30 @@ def test_an_alert_reworded_after_its_mark_is_open_again(tmp_path):
     assert worklist.changed_since(x, before) == "1 new version (Labs from CSV); 1 new open alert"
 
 
+def test_a_mark_without_words_closes_its_alert_and_is_not_counted_changed(tmp_path):
+    f = next(x for x in six() if x.id == "SYN-B")
+    [alert] = worklist.row(f)["alerts"]
+    ledger = Ledger(tmp_path)
+    ledger.add(Mark(file_id=f.id, key=alert["key"], what="alert", verdict="agree", at=NOW,
+                    version=2))                       # text left at its default, ""
+    x = worklist.row(f, ledger)
+    assert x["open"] == 0 and x["changed_since_marked"] == 0
+    assert not x["alerts"][0]["open"] and not x["alerts"][0]["changed_since_marked"]
+
+
+def test_each_workbench_runs_once_for_a_row(monkeypatch):
+    import dataclasses
+
+    from tumorkit import workbench
+
+    calls = []
+    wb = workbench.load_all()["labs"]
+    monkeypatch.setitem(workbench.REGISTRY, "labs", dataclasses.replace(
+        wb, alerts=lambda file: calls.append(file.id) or wb.alerts(file)))
+    worklist.row(next(x for x in six() if x.id == "SYN-B"))
+    assert calls == ["SYN-B"]
+
+
 def test_a_mark_on_a_finding_with_the_same_key_closes_no_alert(tmp_path):
     f = next(x for x in six() if x.id == "SYN-B")
     [alert] = worklist.row(f)["alerts"]

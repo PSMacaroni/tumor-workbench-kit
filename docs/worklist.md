@@ -15,7 +15,7 @@ counts, labs) plus:
 | `holds` | the registered workbenches that open one of the file's active entries |
 | `genes` | the genes of the variants its sequencing entries record |
 | `alerts` | every alert in queue order: key, what, consequence, evidence, `open`, `changed_since_marked` |
-| `open` | alerts without a current mark on an alert (`review.Ledger`; any verdict closes one), or whose words today differ from the words that were marked |
+| `open` | alerts without a current mark on an alert (`review.Ledger`; any verdict closes one), or whose words today differ from the words that were marked; a mark with no words (`Mark.text` left "") closes its alert and never counts as changed |
 | `changed_since_marked` | how many open alerts were marked but reworded since (an alert keeps its key across versions, so "rose to 44" marked at one version reopens as "rose to 80"); the top open alert can be one of them |
 | `updated`, `latest_event` | the latest version's time and event |
 
@@ -47,7 +47,9 @@ whenever a filter is active (the sort is not a filter); it resets the filters an
 
 **Fast with many files.** Each row is cached on the file's path, its modification time and its
 review marks' modification time, so typing in the search box, changing a filter or a sort runs no
-workbench. A new mark or a new version rebuilds that one row.
+workbench. A new mark or a new version rebuilds that one row, and a row runs each workbench once
+(its alert queue is built once and handed to `cohort.row`). A file or reviews folder that cannot
+be read counts as missing, so it never stops the list.
 
 **Changed since you opened it.** When a file is opened (`patients.note_opened`, which the shell
 calls on every file view, and the list's own table), the session keeps what its row held:
@@ -63,8 +65,9 @@ plus:
 - `findings_changed[]` with `changed` (words, evidence, detail, entries: a change of evidence
   label alone is shown), `inline` (`timeline.inline`'s changed words) and `whole` (true when the
   texts share too little, `timeline.similarity` below 0.6: show both whole);
-- `alerts_reworded`: an alert still raised that changed, with `changed` naming words,
-  consequence, evidence or trust: the same key in both versions, or a lone alert without a key
+- `alerts_changed`: an alert still raised that changed, with `changed` naming words,
+  consequence, evidence or trust: the same id in both versions (its key, or for an alert without
+  one its words, rule and what it opens, as `timeline.diff` matches them), or a lone alert without a key
   cleared and a lone one raised by the same rule for the same workbench and entry; these are taken
   out of `alerts_raised` and `alerts_cleared`. Two alerts with different keys are two alerts,
   never a rewording. The timeline shows them as "Alerts changed (still raised)" with each part

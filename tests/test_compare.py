@@ -64,10 +64,10 @@ def test_findings_new_gone_and_changed_with_the_changed_words(d):
 
 
 def test_an_alert_reworded_is_neither_raised_nor_cleared(d):
-    pairs = [(x["before"].what, x["after"].what) for x in d["alerts_reworded"]]
+    pairs = [(x["before"].what, x["after"].what) for x in d["alerts_changed"]]
     assert pairs == [("CA 15-3 above 30", "CA 15-3 above 30 U/mL"),   # the same key
                      ("Check the unit", "Check the unit, mg/L")]       # no key, same rule
-    assert d["alerts_reworded"][0]["inline"][-1] == ("added", " U/mL")
+    assert d["alerts_changed"][0]["inline"][-1] == ("added", " U/mL")
     assert [x.key for x in d["alerts_raised"]] == ["labs:new"]       # other keys: other alerts
     assert [x.key for x in d["alerts_cleared"]] == ["labs:old"]
 
@@ -76,7 +76,7 @@ def test_two_unkeyed_alerts_by_one_rule_are_not_guessed_into_a_pair(monkeypatch)
     stand_ins(monkeypatch, findings={}, cards={}, alerts={
         2: [alert("A")], 3: [alert("B"), alert("C")]})
     d = compare.compare(three(), 2, 3)
-    assert d["alerts_reworded"] == [] and len(d["alerts_raised"]) == 2
+    assert d["alerts_changed"] == [] and len(d["alerts_raised"]) == 2
     assert [x.what for x in d["alerts_cleared"]] == ["A"]
 
 
@@ -89,7 +89,7 @@ def test_the_workbench_summaries_that_changed(d):
 def test_counts_and_the_summary_line(d):
     assert d["counts"] == {"entries_added": 1, "entries_withdrawn": 1, "findings_added": 1,
                            "findings_changed": 1, "findings_removed": 1, "alerts_raised": 1,
-                           "alerts_reworded": 2, "alerts_cleared": 1, "cards_changed": 1,
+                           "alerts_changed": 2, "alerts_cleared": 1, "cards_changed": 1,
                            "profile_changed": 0}
     assert compare.summary_line(d) == (
         "Version 2 to 3: 1 entry added, 1 entry withdrawn, 1 finding new, 1 finding changed, "
@@ -107,10 +107,30 @@ def test_an_alert_whose_consequence_evidence_or_trust_changed_under_the_same_wor
         3: [Alert("CA 15-3 above 30", INFERENCE, RULE, key="labs:high", consequence=3,
                   trust="moderate", opens=same.opens)]})
     d = compare.compare(three(), 2, 3)
-    [x] = d["alerts_reworded"]
+    [x] = d["alerts_changed"]
     assert x["changed"] == ["consequence", "evidence", "trust"]
     assert d["alerts_raised"] == [] and d["alerts_cleared"] == [] and d["counts"][
-        "alerts_reworded"] == 1
+        "alerts_changed"] == 1
+
+
+def test_an_alert_without_a_key_whose_consequence_changed_under_the_same_words(monkeypatch):
+    from tumorkit.model import INFERENCE
+
+    old = alert("Check the unit")                     # no key: its id is words, rule, opens
+    stand_ins(monkeypatch, findings={}, cards={}, alerts={
+        2: [old], 3: [Alert(old.what, INFERENCE, RULE, consequence=3, trust="weak",
+                            opens=old.opens)]})
+    d = compare.compare(three(), 2, 3)
+    [x] = d["alerts_changed"]
+    assert x["changed"] == ["consequence", "evidence", "trust"] and not x["after"].key
+    assert d["alerts_raised"] == [] and d["alerts_cleared"] == []
+    assert "1 alert changed" in compare.summary_line(d)
+
+
+def test_an_unchanged_alert_without_a_key_is_not_listed(monkeypatch):
+    stand_ins(monkeypatch, findings={}, cards={}, alerts={
+        2: [alert("Check the unit")], 3: [alert("Check the unit")]})
+    assert compare.compare(three(), 2, 3)["counts"]["alerts_changed"] == 0
 
 
 def test_a_finding_whose_only_change_is_its_evidence_label(monkeypatch):
