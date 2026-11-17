@@ -69,17 +69,18 @@ def test_outside_text_is_escaped_once(tmp_path, monkeypatch):
     def report(name, day, value):
         return Entry(kind="pathology", name=name, date=day, workbench="documents",
                      details={"doc_type": "pathology report", "text": "",
-                              "facts": [{"name": "Margins", "value": value,
-                                         "sentence": f"Margins: {value}."}]})
+                              # not a fact that may differ by specimen (documents.MANY)
+                              "facts": [{"name": "Histology", "value": value,
+                                         "sentence": f"Histology: {value}."}]})
 
     file = new_file("P-0001", "Synthetic patient for a test", "breast", kind="synthetic")
-    file = add_version(file, [report("Biopsy & *core*", "2026-01-05", "clear")])
-    file = add_version(file, [report("Excision", "2026-02-10", "close & *2 mm*")])
+    file = add_version(file, [report("Biopsy & *core*", "2026-01-05", "ductal")])
+    file = add_version(file, [report("Excision", "2026-02-10", "lobular & *mixed*")])
     Store(tmp_path).save(file)
     at = run(tmp_path, monkeypatch, patient="P-0001", view="crosstest")
     assert not at.exception
     raw = shown(at)
-    assert r"close & \*2 mm\*" in raw and r"Biopsy & \*core\*" in raw  # one escape each
+    assert r"lobular & \*mixed\*" in raw and r"Biopsy & \*core\*" in raw  # one escape each
     assert r"\\*" not in raw and "&amp;" not in raw
 
 
