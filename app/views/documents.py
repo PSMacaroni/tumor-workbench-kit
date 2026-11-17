@@ -21,10 +21,13 @@ def _marked(text: str, spans) -> str:
 
 
 def _report(text: str, spans) -> str:
-    """The report exactly as written (no Markdown: an indented line or a row of "=" stays
-    text), escaped, white-space kept, the sentences facts came from marked."""
+    """The report exactly as written (no Markdown: an indented line, a row of "=" or a link
+    stays text), escaped, white-space kept, the sentences facts came from marked. Each line
+    break is written as ``&#10;``, so no blank line ends the HTML block and hands the rest of
+    the report back to Markdown."""
     body = "".join(f"<mark>{html.escape(p)}</mark>" if on else html.escape(p)
                    for p, on in documents.highlight(text, spans))
+    body = body.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "&#10;")
     return f'<div class="tk-report" style="white-space: pre-wrap">{body}</div>'
 
 

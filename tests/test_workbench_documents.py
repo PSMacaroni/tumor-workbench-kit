@@ -91,6 +91,47 @@ def test_two_sides_conflict_unless_a_report_states_bilateral_disease():
     assert documents.conflicts(two("bilateral")) == []
 
 
+def report(day, text, title="report"):
+    from tumorkit.intake import facts
+
+    found, aside = facts.read(text, "breast")
+    return Entry(kind="pathology", name=title, date=day, workbench="documents",
+                 details={"doc_type": title, "text": text, "facts": found, "set_aside": aside})
+
+
+def test_a_correction_within_a_report_is_its_value_and_says_so():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
+        "2026-01-12", "ER positive, PR positive. Amended: PR negative on repeat (previous result "
+                      "in error).")], "v", now=NOW)
+    found = {x.key: x for x in documents.WORKBENCH.findings(f)}
+    assert found["doc:PR"].detail["value"] == "negative"
+    assert found["doc:PR:within:e0001"].text.startswith(
+        "PR: revised within the report of 2026-01-12: now negative (\"Amended:")
+    [w] = documents.within(f)
+    assert w["revised"] and [v["value"] for v in w["values"]] == ["positive", "negative"]
+    # a later report saying positive conflicts with the corrected value, not the old one
+    g = add_version(f, [report("2026-03-01", "PR negative.")], "v", now=NOW)
+    assert documents.conflicts(g) == []
+
+
+def test_two_values_in_one_report_without_a_correction_are_both_shown_and_neither_picked():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
+        "2026-01-12", "Nottingham grade 2. Second focus: Nottingham grade 3.")], "v", now=NOW)
+    found = {x.key: x for x in documents.WORKBENCH.findings(f)}
+    assert found["doc:Grade"].text == ("Grade: stated as 2 and as 3 in the report of "
+                                       "2026-01-12; neither is picked.")
+    assert "stated twice with different values" in found["doc:Grade:within:e0001"].text
+    assert not documents.within(f)[0]["revised"]
+
+
+def test_a_bilateral_report_stops_the_laterality_conflict():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
+        report("2026-01-12", "Left breast, core biopsy."),
+        report("2026-01-13", "Right breast, core biopsy."),
+        report("2026-02-12", "Bilateral breast carcinoma.")], "v", now=NOW)
+    assert documents.conflicts(f) == []
+
+
 def test_a_component_score_conflict_is_a_finding_without_an_alert_of_its_own():
     f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
         doc("a", "2026-01-12", [("Mitotic count score", "1", "Mitoses 1.")]),

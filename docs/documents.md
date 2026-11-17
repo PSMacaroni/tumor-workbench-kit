@@ -53,10 +53,17 @@ when a hedge stands in that window ("possible", "suspicious", "?", "pending", "t
 Ki-67), never starts or ends inside a word, and a negation joined to a word by punctuation
 ("x(no residual") stays inside it. For breast, HER2 "equivocal" is a result category (ASCO/CAP,
 Wolff et al., J Clin Oncol 2018), not a hedge, also with an IHC score before it ("HER2 2+
-equivocal"). Every match in a clause that names a condition ("if", "unless"), a plan ("plan",
-"recommend"), a differential, the history ("history of", "clinical history", "s/p"), a relative,
-an earlier disease ("prior", "previous", "contralateral") or a year as when it was is set aside
-as `context` (`facts.CONTEXT`, each with its reason). A grade followed by an adverse-event word
+equivocal"). A match after a word that names a condition ("if", "unless"), a plan ("plan",
+"recommend"), a differential, the history ("history of", "clinical history", "s/p"), a relative
+or an earlier disease ("prior", "previous"), or right before it ("re-excision recommended"), is
+set aside as `context`; a fact stated before the word stands ("ER positive, plan endocrine
+therapy"). "Contralateral" and a year as when it was cover the whole clause (`facts.CONTEXT`,
+each row with its reason and scope). A clause that says addendum, amended, corrected, revised or
+in error is never context: its facts carry `correction: true` and are the report's value; the
+workbench says "revised within the report: now X, earlier Y" (`within`), and two values of one
+fact in one report without a correction are both shown, neither picked. A control is not a
+result ("ER (positive control stained appropriately): negative" is ER negative), nor is a bound
+("less than 1%"), and "favor" is a hedge. A grade followed by an adverse-event word
 ("grade 3 neutropenia", "grade 3/4 toxicity") is not the tumour's, and a number that is one end
 of a range ("10 - 20%", "1 to 10%", "2-3 mm", "ECOG 1/2", "nodes examined: 1,2") gives no fact.
 

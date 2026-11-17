@@ -315,5 +315,76 @@ def test_a_her2_dense_report_is_read_in_under_2_seconds(text):
 def test_canonical_names_and_the_data_tables():
     assert facts.CANONICAL["grade"] == "Grade" and facts.CANONICAL["her2 ihc"] == "HER2 IHC"
     assert {"Margins", "pT"} <= set(facts.RESECTION_ONLY["breast"])
-    assert all(isinstance(why, str) and why for _, why in facts.CONTEXT)
+    assert all(isinstance(why, str) and why and scope in ("after", "clause")
+               for _, why, scope in facts.CONTEXT)
     assert "Mitotic count score" in facts.NO_ALERT["breast"]
+
+
+# ------------------------------------------------------------------ fix round 2 (the re-review)
+
+@pytest.mark.parametrize("text, want", [
+    # C1. a control is not the result
+    ("ER (positive control stained appropriately): negative.", {("ER", "negative")}),
+    ("PR (positive internal control present): negative.", {("PR", "negative")}),
+    ("HER2 (positive and negative controls appropriate): negative.", {("HER2", "negative")}),
+    ("Estrogen receptor (positive control works, clone SP1): negative (0%).", {("ER", "negative")}),
+    ("ER (positive, 90%).", {("ER", "positive"), ("ER %", "90%")}),
+    # C2. a legend in a joined list gives nothing; intensities in joined values
+    ("ER/PR/HER2: positive (90%), positive (40%), negative (1+).", set()),
+    ("ER/PR: strongly positive/negative.", {("ER", "positive"), ("PR", "negative")}),
+    # 1. values paired across a percent or a score; "&"; nothing when another status follows
+    ("ER/PR: positive (95%)/negative (0%).", {("ER", "positive"), ("PR", "negative")}),
+    ("ER, PR: positive (Allred 8), negative (Allred 0).", {("ER", "positive"), ("PR", "negative")}),
+    ("ER & PR: positive & negative.", {("ER", "positive"), ("PR", "negative")}),
+    ("ER/PR: positive, the other negative.", set()),
+    # 2. a dash before a line break or a bracket is a separator
+    ("The tumor is ER-\npositive and PR-\nnegative.", {("ER", "positive"), ("PR", "negative")}),
+    ("HER2 - (see addendum).", set()),
+    ("ER - (see comment).", set()),
+    ("ER-.", {("ER", "negative")}),
+    ("ER-/PR+.", {("ER", "negative"), ("PR", "positive")}),
+    # I1. a correction is read: both values stand in the report
+    ("ER positive, PR positive. Amended: PR negative on repeat (previous result in error).",
+     {("ER", "positive"), ("PR", "positive"), ("PR", "negative")}),
+    ("ER positive. Addendum: ER is negative on repeat testing, as previously discussed.",
+     {("ER", "positive"), ("ER", "negative")}),
+    # I2. a plan, condition or history word covers what comes after it (or right before it)
+    ("Margins: positive (see comment), re-excision recommended.", {("Margins", "positive")}),
+    ("Margins: positive; re-excision is recommended.", {("Margins", "positive")}),
+    ("ER positive, plan endocrine therapy.", {("ER", "positive")}),
+    ("HER2 positive, will undergo neoadjuvant therapy.", {("HER2", "positive")}),
+    ("Nottingham grade 2, compared with the prior biopsy.", {("Grade", "2")}),
+    # 6. a bound is not a value; 7. a leaning is a hedge
+    ("ER positive (less than 1%).", {("ER", "positive")}),
+    ("Ki-67 greater than 10%.", set()),
+    ("Tumor is at least 2 mm from the closest margin.", set()),
+    ("Favor invasive lobular carcinoma.", set()),
+    # 8. synoptic lines, with the two-answers guard on the second
+    ("Histologic grade (Nottingham): Grade 2 (score 6).",
+     {("Grade", "2"), ("Nottingham score", "6")}),
+    ("HER2 (ERBB2) by immunohistochemistry: Negative (Score 1+).",
+     {("HER2", "negative"), ("HER2 IHC", "1+")}),
+    ("HER2 (ERBB2) by immunohistochemistry: Positive (Score 1+).", {("HER2 IHC", "1+")}),
+    # 5. bilateral beside breast, carcinoma or mastectomy
+    ("Bilateral breast carcinoma.", {("Laterality", "bilateral")}),
+    ("Specimen: bilateral mastectomy.", {("Laterality", "bilateral"),
+                                         ("Specimen", "mastectomy")}),
+])
+def test_the_re_review_cases_read_the_value_the_report_states(text, want):
+    assert pairs(text) == want
+
+
+def test_a_fact_read_in_a_correction_clause_is_marked():
+    found = facts.find("ER positive. Addendum: ER is negative on repeat testing.", "breast")
+    assert [(f["value"], f.get("correction")) for f in found] == [
+        ("positive", None), ("negative", True)]
+    assert aside("Favor invasive lobular carcinoma.") == {
+        ("Histologic type", "invasive lobular carcinoma", "hedged")}
+
+
+@pytest.mark.parametrize("text", ["ER/PR/" * 33_334, "ER/PR/HER2/" * 18_182,
+                                  "ER / PR / " * 20_000, "ER (" * 50_000])
+def test_runs_of_names_are_read_in_under_2_seconds(text):
+    start = time.perf_counter()   # about 0.4 to 0.7 s on an idle machine
+    facts.read(text[:200_000], "breast")
+    assert time.perf_counter() - start < 2.0

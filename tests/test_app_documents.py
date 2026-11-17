@@ -81,11 +81,14 @@ def test_a_report_edited_by_hand_does_not_stop_the_page(tmp_path, monkeypatch):
 def test_the_report_is_shown_exactly_as_written(tmp_path, monkeypatch):
     s = Store(tmp_path)
     f = s.new("Synthetic patient for a test", "breast")
-    text = b"Synthetic report.\nDIAGNOSIS\n=========\n    indented <b>line</b>\nKi-67: 20%."
+    text = (b"Synthetic report.\n\nDIAGNOSIS\n=========\n\n    indented <b>line</b>\n\n"
+            b"See [x](https://example.org).\nKi-67: 20%.")
     f, _ = ingest(f, document.read(text, filename="r.txt", date="2026-01-05",
                                    cancer="breast"), "r", store=s)
     s.save(f)
     at = run(tmp_path, monkeypatch, patient=f.id, view="documents")
     assert not at.exception
-    raw = shown(at)
-    assert "=========\n    indented &lt;b&gt;line&lt;/b&gt;\n<mark>Ki-67: 20%.</mark>" in raw
+    [block] = [line for line in shown(at).split("\n") if 'class="tk-report"' in line]
+    # one line: no blank line can end the HTML block and hand the rest back to Markdown
+    assert ("DIAGNOSIS&#10;=========&#10;&#10;    indented &lt;b&gt;line&lt;/b&gt;&#10;&#10;"
+            "See [x](https://example.org).&#10;<mark>Ki-67: 20%.</mark></div>") in block
