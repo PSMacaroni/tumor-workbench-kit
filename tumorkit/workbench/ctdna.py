@@ -32,6 +32,7 @@ from tumorkit.model import (
     by_date,
     count,
     finite,
+    is_date,
     show_date,
     whole,
 )
@@ -139,6 +140,20 @@ def _uninformative(c: dict, limit) -> tuple[str, str] | None:
     return None
 
 
+def _given(file: PatientFile, day: str) -> list[str]:
+    """The treatments given that day, a course that names only drugs given alongside (no
+    anticancer agent and nothing unread, by ``drugs.read``) marked as such."""
+    out = []
+    for t in drugs.on(file, day):
+        listed = t.details.get("drugs")
+        listed = [x for x in listed if isinstance(x, str)] if isinstance(listed, (list, tuple)) \
+            else []
+        read = drugs.read(" ".join([t.name, *listed]), file.cancer)
+        beside = not read.get("agents") and not read.get("rest") and read.get("alongside")
+        out.append(t.name + (" (given alongside)" if beside else ""))
+    return out
+
+
 def _call(c: dict, limit, s: dict) -> dict:
     """One draw's call for one variant, read against the state before the draw's date ``s``
     (prev, note, seen, below, earlier). The kit never turns a variant the assay reported into
@@ -177,6 +192,7 @@ def _call(c: dict, limit, s: dict) -> dict:
                        rule=f"{ratio:.2g}x the previous detected value (rising at "
                             f"{rules.RISE_FACTOR:g}x or more, falling at {rules.FALL_FACTOR:g}x "
                             "or less: placeholders)")
+        out["rule"] += s["between"]
         if limit is None and c["vaf"] is not None and c["vaf"] < rules.DEFAULT_LIMIT:
             out["rule"] += (f"; reported by the assay at {pct(c['vaf'])}; below "
                             f"{pct(rules.DEFAULT_LIMIT)}, the kit's placeholder limit (the "
@@ -196,17 +212,25 @@ def _call(c: dict, limit, s: dict) -> dict:
 
 def _after(s: dict, day: str, results: list) -> None:
     """The state after one date's draws. Draws that share a date are never ordered against each
-    other: with two values on one date, the next draw has no single value to compare with."""
+    other: with two values on one date, the next draw has no single value to compare with.
+    A date whose only detections are below the stated limit leaves the state as it was, except
+    that it ends a run of draws below the limit; the next informative detection names it."""
     found = [x for x in results if x["detected"]]
-    if found:
-        values = [x["vaf"] for x in found if x["informative"] and x["vaf"] is not None]
+    counted = [x for x in found if x["informative"]]
+    informative = any(x["informative"] for x in results)
+    if counted:
+        values = [x["vaf"] for x in counted if x["vaf"] is not None]
         s.update(seen=True, below=0, prev=values[0] if len(values) == 1 else None,
-                 note=(f" ({len(values)} samples on {day})" if len(values) > 1 else
-                       "" if values else " (the last detection was below the stated limit)"
-                       if any(x["call"] == BELOW_LIMIT for x in found) else ""))
-    elif any(x["informative"] for x in results) and s["seen"]:
+                 note=f" ({len(values)} samples on {day})" if len(values) > 1 else "")
+    elif found:  # reported below the stated limit only: no trend, no reset of what came before
+        s["below"] = 0
+        shown = ", ".join(pct(x["vaf"]) or "no value" for x in found)
+        s["between"] += f"; reported below the stated limit on {day} ({shown}) in between"
+    elif informative and s["seen"]:
         s["below"] += 1
-    s["earlier"] = s["earlier"] or any(x["informative"] for x in results)
+    if informative:
+        s["between"] = "" if not found or counted else s["between"]
+    s["earlier"] = s["earlier"] or informative
 
 
 def series(file: PatientFile) -> list[dict]:
@@ -219,7 +243,7 @@ def series(file: PatientFile) -> list[dict]:
     days = sorted({e.date for e in samples})
     rows = []
     for gene, change in _variants(samples):
-        s = {"prev": None, "note": "", "seen": False, "below": 0, "earlier": False}
+        s = {"prev": None, "note": "", "seen": False, "below": 0, "earlier": False, "between": ""}
         for day in days:
             results = []
             for e in (x for x in samples if x.date == day):
@@ -229,7 +253,7 @@ def series(file: PatientFile) -> list[dict]:
                     "entry_id": e.id, "date": e.date, "gene": gene, "change": change,
                     "vaf": c["vaf"], "interval": c["interval"], "limit": limit,
                     "limit_source": "stated in the entry" if limit is not None else "not stated",
-                    **_call(c, limit, s), "therapy": [t.name for t in drugs.on(file, e.date)],
+                    **_call(c, limit, s), "therapy": _given(file, e.date),
                     "origin": o.get("origin", NOT_IN_TUMOR),
                     "in_picture": o.get("in_picture", True), "pointer": ""})
             _after(s, day, results)
@@ -299,18 +323,23 @@ def origins(file: PatientFile) -> list[dict]:
 
 def _baseline(file: PatientFile, samples: list, on) -> tuple:
     """(the baseline draw, how it was chosen, whether a treatment is recorded at the later
-    draw): the last draw on or before the start of the latest treatment given that day; with no
-    treatment that day, the first draw. A draw on the same date as the later one is never its
-    baseline: two samples on one date have no order."""
-    given = drugs.on(file, on.date)
-    if not given:
+    draw): the last draw on or before the start of the latest line of therapy running that day,
+    as the treatment workbench draws lines (a course of drugs given alongside, such as a bone
+    agent, never starts one); with no line running, the first draw. A draw on the same date as
+    the later one is never its baseline: two samples on one date have no order."""
+    from tumorkit.workbench import treatment  # another workbench: import on use
+
+    running = [x for x in treatment.lines(file) if is_date(x["start"]) and x["start"] <= on.date
+               and (x["end"] == treatment.NO_STOP or (is_date(x["end"]) and x["end"] >= on.date))]
+    if not running:  # a course of drugs given alongside only starts no line
         first = samples[0]
         return first if first.date < on.date else None, "the first plasma draw", False
-    start = max(given, key=lambda t: t.date)
-    before = [d for d in samples if d.date <= start.date and d.date < on.date]
+    line = max(running, key=lambda x: x["start"])
+    before = [d for d in samples if d.date <= line["start"] and d.date < on.date]
+    names = ", ".join(d[:40] for d in line["drugs"]) or "no drug named"
     return (before[-1] if before else None,
-            f"the last draw on or before the start of {start.name} "
-            f"({show_date(file, start.date)})", True)
+            f"the last draw on or before the start of {line['label']} ({names}, "
+            f"{show_date(file, line['start'])})", True)
 
 
 def _bands(before: float, after: float, clearance) -> dict:
@@ -369,19 +398,31 @@ def response(file: PatientFile) -> list[dict]:
             row["band"] = f"{NOT_COMPUTABLE}: nothing detected at the baseline draw"
         else:
             hi, lo = max(before), max(after)
-            row.update(before=hi, after=lo, change_pct=100 * (lo - hi) / hi)
+            # a variant left out of the arithmetic but detected at a draw: the maximum would
+            # hide it (a 0% that is not a 0%), so the change is not computable
+            seen_left = [p for p in pairs if p not in both and (p[2]["detected"] or
+                                                                 p[3]["detected"])]
+            named = [f"{g} {c}: detected, reported at {state(r)} on {show_date(file, r['date'])}"
+                     for g, c, b, a in seen_left for r in (b, a) if r["detected"]]
+            if not seen_left:
+                row.update(before=hi, after=lo, change_pct=100 * (lo - hi) / hi)
             other = [f"{g} {c}" for (g, c, _, _), b, a in zip(both, before, after, strict=True)
                      if (a > b if lo < hi else a < b if lo > hi else False)]
             if other:
                 row["notes"].append("variants moving the other way: " + ", ".join(other))
             at_base = [a for b, a in zip(before, after, strict=True) if b > 0]
+            of = len(at_base) + sum(1 for p in seen_left if p[2]["detected"])
             row["notes"].append(f"clearance of {sum(a == 0 for a in at_base)} of "
-                                f"{count(len(at_base), 'covered variant', 'covered variants')} "
+                                f"{count(of, 'covered variant', 'covered variants')} "
                                 "detected at baseline")
             if left_out:
                 row["notes"].append(f"{count(left_out, 'variant', 'variants')} left out: not "
                                     "informative at one of the draws")
-            if treated:
+            if seen_left:
+                row["band"] = (f"{NOT_COMPUTABLE}: a variant left out of the arithmetic was "
+                               f"detected ({'; '.join(named)}), so the change of the maximum "
+                               "is not computable and no band is met")
+            elif treated:
                 clear = (lo == 0) if not left_out else f"{NOT_COMPUTABLE} (a variant left out)"
                 row["met"] = _bands(hi, lo, clear)
                 row["band"] = band_text(row["met"])
@@ -448,17 +489,18 @@ def triggers(file: PatientFile) -> list[dict]:
             if r["gene"] != t["gene"] or r["call"] not in t["calls"]:
                 continue
             given = drugs.on(file, r["date"])
-            names = [g.name for g in given]
+            names = _given(file, r["date"])
             classes = _classes(file, given)
-            intents = sorted({" ".join(g.details["intent"].split())[:40] for g in given
-                              if isinstance(g.details.get("intent"), str)
-                              and g.details["intent"].strip()})
+            full = sorted({" ".join(g.details["intent"].split()) for g in given
+                           if isinstance(g.details.get("intent"), str)
+                           and g.details["intent"].strip()})
+            intents = [i[:40] for i in full]  # the copy shown; the match reads the full text
             class_match = t["under_class"] in classes
             checks = [(t["with_class"] in classes,
                        f"a {t['with_class']} given with it",
                        f"no {t['with_class']} recorded with it")]
             # intent is free text: "Adjuvant", "neoadjuvant", "adjuvant endocrine" all exclude
-            bad = [i for i in intents if any(w in i.lower() for w in t["not_intent"])]
+            bad = [i[:40] for i in full if any(w in i.lower() for w in t["not_intent"])]
             checks.append((not bad, "stated intent " + ", ".join(intents) if intents else
                            "intent not stated (not excluded)", f"stated intent {', '.join(bad)}"))
             applies = class_match and all(ok for ok, _, _ in checks)
@@ -529,8 +571,9 @@ def _shedding(file: PatientFile) -> list[dict]:
                     "what": (f"{show_date(file, e.date)}: no tumor-matched variant detected "
                              f"({names}): a \"not detected\" here may be low shedding, not "
                              "absence") if here else
-                            (f"{show_date(file, e.date)}: {names} looked for and not found, but "
-                             + "; ".join(sorted({r['call'] for r in looked})))})
+                            (f"{show_date(file, e.date)}: {names} "
+                             + "; ".join(sorted({r['call'] for r in looked}))
+                             + ": \"not detected\" cannot be said there")})
     return out
 
 
@@ -616,14 +659,18 @@ def findings(file: PatientFile) -> list[Finding]:
         mine = [x for x in rows if x["gene"] == gene and x["change"] == change]
         informative = [x for x in mine if x["informative"]]
         hit = sum(x["detected"] for x in informative)
-        detail = {"value": r["vaf"]} if r["detected"] and r["vaf"] is not None else {}
+        low = sum(x["call"] == BELOW_LIMIT for x in mine)
+        detail = ({"value": r["vaf"]} if r["detected"] and r["informative"]
+                  and r["vaf"] is not None else {})
         if detail and r["interval"]:
             detail["uncertainty"] = list(r["interval"])
         out.append(Finding(
             f"ctdna:{gene}:{change}",
             f"{gene} {change} in plasma: {r['call']} on {show_date(file, r['date'])} "
             f"({state(r)}); detected in {hit} of "
-            f"{count(len(informative), 'informative draw', 'informative draws')}.",
+            f"{count(len(informative), 'informative draw', 'informative draws')}"
+            + (f"; reported below the stated limit in {count(low, 'draw', 'draws')}" if low
+               else "") + ".",
             OBSERVED, "ctdna", tuple(x["entry_id"] for x in mine), detail))
     for o in origins(file):
         mine = [r for r in rows if (r["gene"], r["change"]) == (o["gene"], o["change"])]
@@ -675,25 +722,42 @@ def _unique(out: list[Alert]) -> list[Alert]:
 
 
 def alerts(file: PatientFile) -> list[Alert]:
+    """On the latest date only: one alert per variant for a new or rising call (two samples on
+    that date give one alert that names the other sample's reading when it differs), and one per
+    variant for a trial trigger whose situation applies."""
     last = {e.id for e in latest(file)}
-    out = []
-    for r in series(file):
-        if r["entry_id"] not in last or r["call"] not in (NEW, RISING) or not r["in_picture"]:
+    today = [r for r in series(file) if r["entry_id"] in last]
+    out, done = [], set()
+    for r in today:
+        pair = (r["gene"], r["change"])
+        if r["call"] not in (NEW, RISING) or not r["in_picture"] or pair in done:
             continue
+        done.add(pair)
+        others = [x for x in today if (x["gene"], x["change"]) == pair and x is not r]
+        differ = [f"{x['call']} ({state(x)})" for x in others
+                  if (x["call"], state(x)) != (r["call"], state(r))]
         rising = r["call"] == RISING
         out.append(Alert(
             f"{r['gene']} {r['change']} {r['call']} in plasma on "
-            f"{show_date(file, r['date'])} ({state(r)})", OBSERVED, r["rule"],
+            f"{show_date(file, r['date'])} ({state(r)})"
+            + (f"; in the other sample of that date: {', '.join(differ)}" if differ else
+               f"; the same in the {count(len(others), 'other sample', 'other samples')} of "
+               "that date" if others else ""), OBSERVED, r["rule"],
             rules.RISE_SOURCE if rising else None, r["date"], "weak",
             "the rising threshold is a placeholder, and near the detection limit a doubling can "
             "be sampling noise" if rising else
             "a first detection near the detection limit can be sampling noise; one draw",
             2, ("ctdna", r["entry_id"]), f"ctdna:{r['gene']}:{r['change']}:{r['call']}"))
-    for t in triggers(file):
-        if t["entry_id"] not in last or not t["applies"]:
+    hits = [t for t in triggers(file) if t["entry_id"] in last and t["applies"]]
+    fired = set()
+    for t in hits:
+        if (t["gene"], t["change"]) in fired:
             continue
+        fired.add((t["gene"], t["change"]))
+        n = sum((x["gene"], x["change"]) == (t["gene"], t["change"]) for x in hits)
         out.append(Alert(
-            t["what"] + "; for clinician review", HYPOTHESIS,
+            t["what"] + (f" (in {n} samples of that date)" if n > 1 else "")
+            + "; for clinician review", HYPOTHESIS,
             "a call that matches what a published trial studied: the drug class, the class "
             "given with it and the stated intent (ctDNA trigger rows for this cancer)",
             Source(LITERATURE, "; ".join(t["sources"])), t["date"], "moderate",
@@ -714,7 +778,7 @@ def summary(file: PatientFile) -> dict:
     two = f" ({count(len(last), 'sample', 'samples')})" if len(last) > 1 else ""
     return {"headline": f"{count(len(samples), 'plasma draw', 'plasma draws')}, latest "
                         f"{show_date(file, last[0].date)}{two}: {hit} of {len(here)} covered "
-                        "variants detected",
+                        + ("variant results detected" if two else "variants detected"),
             "lines": [f"{r['gene']} {r['change']}: {r['call']} ({state(r)})" for r in here],
             "count": len(samples)}
 
@@ -732,6 +796,11 @@ def methods() -> list[dict]:
         {"rule": "a variant the assay reported with no stated limit is detected; a value below "
                  "0.1% is qualified against the kit's placeholder limit, never turned into "
                  "\"not detected\"", "source": rules.LIMIT_SOURCE, "status": IMPLEMENTED,
+         "applies_to": "every cancer"},
+        {"rule": "a variant the assay reported below the sample's stated limit stays detected "
+                 "(\"detected, below the stated limit\"): no clearance, no MR100, no low "
+                 "shedding; its value enters no trend, band or alert, and the next informative "
+                 "detection keeps its own call", "source": None, "status": IMPLEMENTED,
          "applies_to": "every cancer"},
         {"rule": f"rising: at least {rules.RISE_FACTOR:g}x the previous detected value",
          "source": rules.RISE_SOURCE, "status": IMPLEMENTED, "applies_to": "every cancer"},

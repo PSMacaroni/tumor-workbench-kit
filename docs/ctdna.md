@@ -43,7 +43,9 @@ says so in a note.
 
 Plasma samples that share a date are never ordered against each other: each is read against the
 draws before that date, the latest date's samples are all "the latest" (alerts read every one),
-and a draw after two values on one date says "2 samples on <date>" instead of a trend.
+and a draw after two values on one date says "2 samples on <date>" instead of a trend. One
+variant gives one alert per date, naming the other sample's reading when it differs; the summary
+counts "variant results" across the samples.
 
 ## Calls (rules on observed values; thresholds are placeholders)
 
@@ -52,8 +54,14 @@ appearance after informative draws below the limit), re-detected (detected again
 draws below the limit; never alerted as new), rising (at least 2x the previous detected value),
 falling (at most 0.5x), stable, not detected, cleared (below the limit at 2 consecutive covered
 draws after detection). A value at the limit, also by rounding (0.7% against 0.007), counts as
-detected. A variant reported below the sample's stated limit is "not detected", with the reported
-value in the rule. The rising, falling, cleared and flat ratios have no published source: they are
+detected. A variant reported below the sample's stated limit is "detected, below the stated limit"
+(above): it ends a run toward clearance but leaves every other state as it was, so the next
+informative detection keeps its own call (new, or rising or falling against the last informative
+value), and its rule names the report below the limit in between. The finding counts such draws
+apart ("detected in 0 of 0 informative draws; reported below the stated limit in 1 draw"). When a
+variant left out of the molecular-response arithmetic was detected at either draw, the change of
+the maximum is not computable and no band is met; the row names the variant and what was
+reported. The rising, falling, cleared and flat ratios have no published source: they are
 placeholders, and the page and the Methods page say so.
 
 ## Molecular response (ctDNA), not RECIST
