@@ -1,5 +1,4 @@
-"""The omics page draws (streamlit.testing AppTest). ``omics`` is not in ``WORKBENCHES`` until
-the lead adds it, so the script appends it before calling the view's ``render``."""
+"""The omics page draws (streamlit.testing AppTest): the script calls the view's ``render``."""
 
 import pytest
 
@@ -15,8 +14,6 @@ from tumorkit.synthetic import EXAMPLES  # noqa: E402
 
 SCRIPT = """
 import os
-import tumorkit.workbench as w
-w.WORKBENCHES = (*w.WORKBENCHES, "omics")
 from app.views import omics
 from tumorkit.store import Store
 store = Store(os.environ["TUMORKIT_HOME"])
