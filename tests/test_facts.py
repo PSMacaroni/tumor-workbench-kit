@@ -67,7 +67,7 @@ def named(text, cancer="breast") -> dict:
     ("HER2 IHC: zero or 1+.", "HER2 IHC", "0 or 1+"),
     ("HER2 by FISH: not amplified, HER2/CEP17 ratio 1.3.", "HER2 ISH", "not amplified"),
     ("HER2 by FISH: amplified, ratio 4.1.", "HER2/CEP17 ratio", "4.1"),
-    ("HER2: equivocal (IHC 2+).", "HER2", "equivocal"),
+    ("HER2: equivocal.", "HER2", "equivocal"),
     ("HER2: equivocal (IHC 2+).", "HER2 IHC", "2+"),
     ("Ki-67: 15%.", "Ki-67", "15%"),
     ("Ki-67 (MIB-1): 20%.", "Ki-67", "20%"),
@@ -204,7 +204,7 @@ def aside(text, cancer="breast") -> set:
     return {(f["name"], f["value"], f["why"]) for f in facts.set_aside(text, cancer)}
 
 
-@pytest.mark.parametrize("text, want", [
+ROUND1 = [
     # 1. a dash used as a separator is not a sign
     ("Estrogen receptor - positive.", {("ER", "positive")}),
     ("HER2 - positive.", {("HER2", "positive")}),
@@ -245,7 +245,10 @@ def aside(text, cancer="breast") -> set:
     ("ER positive, PR positive, HER2 negative, no LVI, Ki-67 20%.",
      {("ER", "positive"), ("PR", "positive"), ("HER2", "negative"),
       ("Lymphovascular invasion", "absent"), ("Ki-67", "20%")}),
-])
+]
+
+
+@pytest.mark.parametrize("text, want", ROUND1)
 def test_the_review_cases_read_the_value_the_report_states(text, want):
     assert pairs(text) == want
 
@@ -322,7 +325,7 @@ def test_canonical_names_and_the_data_tables():
 
 # ------------------------------------------------------------------ fix round 2 (the re-review)
 
-@pytest.mark.parametrize("text, want", [
+ROUND2 = [
     # C1. a control is not the result
     ("ER (positive control stained appropriately): negative.", {("ER", "negative")}),
     ("PR (positive internal control present): negative.", {("PR", "negative")}),
@@ -367,9 +370,11 @@ def test_canonical_names_and_the_data_tables():
     ("HER2 (ERBB2) by immunohistochemistry: Positive (Score 1+).", {("HER2 IHC", "1+")}),
     # 5. bilateral beside breast, carcinoma or mastectomy
     ("Bilateral breast carcinoma.", {("Laterality", "bilateral")}),
-    ("Specimen: bilateral mastectomy.", {("Laterality", "bilateral"),
-                                         ("Specimen", "mastectomy")}),
-])
+    ("Specimen: bilateral mastectomy.", {("Specimen", "mastectomy")}),  # a procedure (round 3)
+]
+
+
+@pytest.mark.parametrize("text, want", ROUND2)
 def test_the_re_review_cases_read_the_value_the_report_states(text, want):
     assert pairs(text) == want
 
@@ -388,3 +393,99 @@ def test_runs_of_names_are_read_in_under_2_seconds(text):
     start = time.perf_counter()   # about 0.4 to 0.7 s on an idle machine
     facts.read(text[:200_000], "breast")
     assert time.perf_counter() - start < 2.0
+
+
+# ------------------------------------------------------------------ fix round 3, and every round
+
+NEG, POS = "negative", "positive"
+ROUND3 = [
+    # 1. HER2's own IHC score, from its own value in a joined list
+    ("ER/PR/HER2: positive/positive/positive (1+).", {("HER2 IHC", "1+")}),
+    ("ER/PR/HER2: negative/negative/negative (3+).", {("HER2 IHC", "3+")}),
+    ("ER/PR/HER2: positive/positive/positive (score 0).", {("HER2 IHC", "0")}),
+    ("ER, PR and HER2: positive, positive and positive (1+).", {("HER2 IHC", "1+")}),
+    # 2. an amended report: both values read (the workbench picks neither); context still holds
+    ("Amended report: ER is positive. ER negative was reported in error.",
+     {("ER", POS), ("ER", NEG)}),
+    ("Addendum: ER is positive; the previous result of ER negative was in error.",
+     {("ER", POS), ("ER", NEG)}),
+    ("Revised: ER negative (originally reported as ER positive).", {("ER", POS), ("ER", NEG)}),
+    ("ER positive. Addendum: ER negative. Addendum 2: ER positive on third testing.",
+     {("ER", POS), ("ER", NEG)}),
+    ("HER2 negative. Treatment plan revised: will undergo neoadjuvant therapy if HER2 positive.",
+     {("HER2", NEG)}),
+    ("Clinical history (revised): left breast carcinoma, ER positive, diagnosed in 2015.", set()),
+    ("Corrected history of contralateral breast carcinoma, HER2 positive.", set()),
+    # 3. a dash at a line's end is a sign unless a lower-case status word starts the next line
+    ("ER-\nPositive lymph nodes: 2/10.", {("ER", NEG), ("Lymph nodes positive", "2"),
+                                           ("Lymph nodes examined", "10")}),
+    ("HER2-\nPositive nodes: 3 of 12.", {("HER2", NEG)}),
+    ("Receptors: PR-\nPositive margin: anterior.", {("PR", NEG)}),
+    ("History of contralateral breast cancer -\nER positive.", {("ER", POS)}),
+    ("No residual invasive carcinoma -\nER positive.", {("ER", POS)}),
+    # 4. a status word of another fact after a joined list does not refuse it
+    ("ER and PR positive, margins negative.", {("ER", POS), ("PR", POS), ("Margins", NEG)}),
+    ("ER/PR positive, lymph nodes negative (0/3).",
+     {("ER", POS), ("PR", POS), ("Lymph nodes positive", "0"), ("Lymph nodes examined", "3")}),
+    # 5. signs
+    ("ER+ (95%), PR+ (80%), HER2 negative.",
+     {("ER", POS), ("ER %", "95%"), ("PR", POS), ("PR %", "80%"), ("HER2", NEG)}),
+    ("ER+ (Allred 8).", {("ER", POS), ("ER Allred score", "8")}),
+    ("ER- (0%).", {("ER", NEG), ("ER %", "0%")}),
+    ("PR: -", {("PR", NEG)}),
+    ("HER2: -", {("HER2", NEG)}),
+    ("ER -, PR -, HER2 -", {("ER", NEG), ("PR", NEG), ("HER2", NEG)}),
+    ("ER +/PR +/HER2 -", {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    ("ER +/- (weak).", set()),
+    # 6. bilateral disease only
+    ("Clinical: bilateral breast MRI.", set()),
+    ("Bilateral breast reduction specimens.", set()),
+    ("Prophylactic bilateral mastectomy for left breast carcinoma.",
+     {("Laterality", "left"), ("Specimen", "mastectomy")}),
+    ("Bilateral invasive ductal carcinoma.",
+     {("Laterality", "bilateral"), ("Histologic type", "invasive ductal carcinoma")}),
+    # 7. a relative anywhere in the clause
+    ("ER-positive breast cancer in her mother.", set()),
+    ("ER positive breast carcinoma in her sister at age 45.", set()),
+    # 8. bounds in symbols and words
+    ("Ki-67: > 20%.", set()), ("ER < 1%.", set()), ("ER positive (≥ 90%).", {("ER", POS)}),
+    ("Ki-67 > 14%.", set()), ("Ki-67 less than or equal to 10%.", set()),
+    ("Ki-67 less than about 10%.", set()),
+    # 9. nothing inside a control's brackets
+    ("HER2 (positive control 3+): negative (1+).", {("HER2", NEG), ("HER2 IHC", "1+")}),
+    ("ER (positive control 100%): negative (0%).", {("ER", NEG), ("ER %", "0%")}),
+    # 10. a condition after a fact is a hedge; an earlier specimen right after it is context
+    ("HER2 positive, if confirmed by FISH.", set()),
+    ("ER positive in the previous specimen.", set()),
+    # 11. HER2 equivocal with its score: the score is read, the status left unread
+    ("HER2 (ERBB2) by immunohistochemistry: Equivocal (Score 2+).", {("HER2 IHC", "2+")}),
+    ("ER/PR/HER2: positive/positive/equivocal (2+).",
+     {("ER", POS), ("PR", POS), ("HER2 IHC", "2+")}),
+]
+# the sentences of round 1 that must read nothing (context, hedges, adverse events, ranges)
+NOTHING = [
+    "If HER2 positive, discuss anti-HER2 therapy.",
+    "Recommend HER2 FISH, if amplified, trastuzumab.", "If ER positive, endocrine therapy.",
+    "Mother had ER positive breast cancer.",
+    "Family history: sister with breast cancer, ER negative.",
+    "History of ER positive breast cancer.",
+    "Clinical history: right breast cancer 2010, ER positive, HER2 negative.",
+    "Prior left breast DCIS.", "Previous invasive lobular carcinoma of the contralateral breast.",
+    "Differential diagnosis includes invasive lobular carcinoma.",
+    "Plan: lumpectomy and sentinel lymph node biopsy.", "Plan: re-excision of margins.",
+    "Recommend Nottingham grade 3 confirmation.",
+    "Overall grade 3 adverse events in 20% of patients.", "Combined grade 3/4 toxicity.",
+    "Histologic grade 3 neutropenia.", "Ki-67 10 - 20%.", "Ki-67: 10 to 20%.",
+    "Tumor is 2-3 mm from the closest margin.", "ECOG 1/2.", "ECOG 1 to 2.",
+    "Lymph nodes examined: 1,2.", "Nottingham grade 1-2.", "HER2 - (see addendum).",
+    "ER - (see comment).",
+]
+REVIEW = ROUND1 + ROUND2 + ROUND3 + [(s, set()) for s in NOTHING] + [
+    ("ER positive in 1 to 10% of cells.", {("ER", POS)}),
+    ("ER - PR positive.", {("PR", POS)}),
+]
+
+
+@pytest.mark.parametrize("text, want", REVIEW)
+def test_every_sentence_of_the_three_reviews_reads_as_expected(text, want):
+    assert pairs(text) == want

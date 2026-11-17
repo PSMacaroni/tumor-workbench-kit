@@ -60,10 +60,11 @@ CANNOT_SEE = [
     "A condition, a plan or a history worded without the words the rules look for (\"if\", "
     "\"plan\", \"history of\", \"prior\" ...), and a history section's later sentences: only "
     "the clause that names it is set aside.",
-    "An addendum not worded as one: a clause that says addendum, amended, corrected, revised "
-    "or in error gives the report's value (\"revised within the report\"), but a correction in "
-    "a separate section under an \"ADDENDUM\" heading is read as a second value, and neither "
-    "is picked.",
+    "Which value an amended report means: when one report states two values of a fact, both "
+    "are shown and neither is picked; a clause that says addendum, amended, corrected, "
+    "revised or in error adds \"the report says it was amended: read it\".",
+    "A percent given as a bound (\"less than 1%\", \"> 20%\", \"at least 10%\"): it is not "
+    "read as a value.",
     "A range (\"10-20%\", \"ECOG 1-2\"): no value is read from it.",
     "A rule match is not a pathologist's read: check the source sentence before relying on it.",
 ]
@@ -115,22 +116,16 @@ def facts(file: PatientFile) -> list[dict]:
                          "start": s if ok else None, "end": t if ok else None,
                          "entry_id": e.id, "date": e.date,
                          "correction": f.get("correction") is True})
-        out += sorted(rows, key=lambda r: r["correction"])  # a correction is the report's last word
+        out += rows
     return out
 
 
-def _effective(rows: list[dict]) -> list[dict]:
-    """``rows`` without the values a report itself corrected: in an entry that holds a
-    correction of the fact, only the correction counts."""
-    corrected = {r["entry_id"] for r in rows if r["correction"]}
-    return [r for r in rows if r["correction"] or r["entry_id"] not in corrected]
-
-
 def within(file: PatientFile) -> list[dict]:
-    """A fact one report states with different values: ``{name, key, entry_id, date, revised,
-    values: [{value, sentence, correction}]}``. ``revised`` when a correction clause (addendum,
-    amended, corrected, revised, in error) states one of them: that value is the report's;
-    otherwise neither is picked."""
+    """A fact one report states with different values: ``{name, key, entry_id, date, amended,
+    values: [{value, sentence, correction}]}``. Neither value is the report's, whatever its
+    clauses say: the reader never picks. ``amended`` when a clause of one of them says addendum,
+    amended, corrected, revised or in error: the report says it was amended, for a person to
+    read."""
     out = []
     for rows in _groups(file).values():
         by_entry: dict[str, list[dict]] = {}
@@ -140,7 +135,7 @@ def within(file: PatientFile) -> list[dict]:
             if len({_same(r["value"]) for r in own}) < 2:
                 continue
             out.append({"name": own[-1]["name"], "key": _key(rows), "entry_id": entry_id,
-                        "date": own[0]["date"], "revised": any(r["correction"] for r in own),
+                        "date": own[0]["date"], "amended": any(r["correction"] for r in own),
                         "values": [{"value": r["value"], "sentence": r["sentence"],
                                     "correction": r["correction"]} for r in own]})
     return out
@@ -184,8 +179,7 @@ def conflicts(file: PatientFile) -> list[dict]:
     by side (no vote): ``{name, key, values: [{value, entry_id, date, sentence}]}``. A fact in
     ``MANY`` is left out, and several values in one document alone are no conflict."""
     out = []
-    for low, every in _groups(file).items():
-        rows = _effective(every)
+    for low, rows in _groups(file).items():
         if (low in MANY or len({_same(f["value"]) for f in rows}) < 2
                 or len({f["entry_id"] for f in rows}) < 2
                 or low == "laterality" and any(_same(f["value"]) == BOTH_SIDES for f in rows)):
@@ -197,16 +191,20 @@ def conflicts(file: PatientFile) -> list[dict]:
 
 
 def history(file: PatientFile) -> list[dict]:
-    """The dated documents in date order with the first statement of each fact in each:
-    ``{entry_id, date, title, facts: {name in lower case: fact}}``. An undated document is not
-    on the axis."""
+    """The dated documents in date order with each fact each states: ``{entry_id, date, title,
+    facts: {name in lower case: fact}}``. A fact a report states with two values (``within``)
+    is left out of that report's row: the reader never picks. An undated document is not on the
+    axis."""
     by_entry: dict[str, dict] = {}
+    twice: set = set()
     for f in facts(file):
-        own = by_entry.setdefault(f["entry_id"], {})
-        if f["name"].lower() not in own or f["correction"]:  # a correction is the report's value
-            own[f["name"].lower()] = f
+        own, low = by_entry.setdefault(f["entry_id"], {}), f["name"].lower()
+        if low in own and _same(own[low]["value"]) != _same(f["value"]):
+            twice.add((f["entry_id"], low))
+        own.setdefault(low, f)
     return [{"entry_id": e.id, "date": e.date, "title": _title(file, e.id),
-             "facts": by_entry.get(e.id, {})} for e in _documents(file) if e.date]
+             "facts": {k: f for k, f in by_entry.get(e.id, {}).items() if (e.id, k) not in twice}}
+            for e in _documents(file) if e.date]
 
 
 def changes(file: PatientFile) -> list[dict]:
@@ -361,9 +359,9 @@ def findings(file: PatientFile) -> list[Finding]:
     out = []
     twice = {(w["entry_id"], w["name"].lower()): w for w in within(file)}
     for rows in _groups(file).values():
-        f = _newest(_effective(rows))
+        f = _newest(rows)
         w = twice.get((f["entry_id"], f["name"].lower()))
-        if w and not w["revised"]:  # one report, two values, no correction: neither is picked
+        if w:  # one report, two values: neither is picked
             values = list(dict.fromkeys(v["value"] for v in w["values"]))
             text = (f"{f['name']}: stated as {' and as '.join(values)} in the "
                     f"{_title(file, f['entry_id'])} of {show_date(file, f['date'])}; neither is "
@@ -377,17 +375,11 @@ def findings(file: PatientFile) -> list[Finding]:
         out.append(Finding(f"doc:{_key(rows)}", text, OBSERVED, "documents", (f["entry_id"],),
                            {"value": value}))
     for w in within(file):
-        sides = "; ".join(f"{v['value']} (\"{v['sentence']}\")" for v in w["values"])
-        where = f"the {_title(file, w['entry_id'])} of {show_date(file, w['date'])}"
-        if w["revised"]:
-            now = next(v for v in reversed(w["values"]) if v["correction"])
-            before = [v for v in w["values"] if not v["correction"]]
-            text = (f"{w['name']}: revised within {where}: now {now['value']} "
-                    f"(\"{now['sentence']}\"), earlier "
-                    + "; ".join(f"{v['value']} (\"{v['sentence']}\")" for v in before) + ".")
-        else:
-            text = (f"{w['name']}: stated twice with different values in {where}: {sides}; "
-                    "neither is picked.")
+        sides = ", ".join(f"{v['value']} (\"{v['sentence']}\")" for v in w["values"])
+        text = (f"{w['name']}: stated twice with different values in this report (the "
+                f"{_title(file, w['entry_id'])} of {show_date(file, w['date'])}): {sides}; "
+                "neither is picked."
+                + (" The report says it was amended: read it." if w["amended"] else ""))
         out.append(Finding(f"doc:{w['key']}:within:{w['entry_id']}", text, OBSERVED,
                            "documents", (w["entry_id"],)))
     for c in conflicts(file):

@@ -99,19 +99,36 @@ def report(day, text, title="report"):
                  details={"doc_type": title, "text": text, "facts": found, "set_aside": aside})
 
 
-def test_a_correction_within_a_report_is_its_value_and_says_so():
-    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
-        "2026-01-12", "ER positive, PR positive. Amended: PR negative on repeat (previous result "
-                      "in error).")], "v", now=NOW)
+@pytest.mark.parametrize("text", [
+    "Amended report: ER is positive. ER negative was reported in error.",
+    "Addendum: ER is positive; the previous result of ER negative was in error.",
+    "Revised: ER negative (originally reported as ER positive).",
+    "ER positive. Addendum: ER negative. Addendum 2: ER positive on third testing.",
+])
+def test_an_amended_report_shows_both_values_and_picks_neither(text):
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report("2026-01-12", text)],
+                    "v", now=NOW)
     found = {x.key: x for x in documents.WORKBENCH.findings(f)}
-    assert found["doc:PR"].detail["value"] == "negative"
-    assert found["doc:PR:within:e0001"].text.startswith(
-        "PR: revised within the report of 2026-01-12: now negative (\"Amended:")
+    assert found["doc:ER"].detail["value"] in ("positive or negative", "negative or positive")
+    assert "neither is picked" in found["doc:ER"].text
+    within = found["doc:ER:within:e0001"].text
+    assert within.startswith("ER: stated twice with different values in this report (the "
+                             "report of 2026-01-12): ")
+    assert within.endswith("neither is picked. The report says it was amended: read it.")
     [w] = documents.within(f)
-    assert w["revised"] and [v["value"] for v in w["values"]] == ["positive", "negative"]
-    # a later report saying positive conflicts with the corrected value, not the old one
-    g = add_version(f, [report("2026-03-01", "PR negative.")], "v", now=NOW)
-    assert documents.conflicts(g) == []
+    assert w["amended"] and {v["value"] for v in w["values"]} == {"positive", "negative"}
+    # neither value is carried into the changes from report to report
+    g = add_version(f, [report("2026-03-01", "ER negative.")], "v", now=NOW)
+    assert documents.changes(g) == [] and documents.history(g)[0]["facts"] == {}
+
+
+def test_a_plan_revised_and_a_corrected_history_are_still_context():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
+        "2026-01-12", "HER2 negative. Treatment plan revised: will undergo neoadjuvant therapy if "
+                      "HER2 positive. Clinical history (revised): left breast carcinoma, ER "
+                      "positive, diagnosed in 2015.")], "v", now=NOW)
+    assert [(x["name"], x["value"]) for x in documents.facts(f)] == [("HER2", "negative")]
+    assert documents.within(f) == []
 
 
 def test_two_values_in_one_report_without_a_correction_are_both_shown_and_neither_picked():
@@ -121,15 +138,21 @@ def test_two_values_in_one_report_without_a_correction_are_both_shown_and_neithe
     assert found["doc:Grade"].text == ("Grade: stated as 2 and as 3 in the report of "
                                        "2026-01-12; neither is picked.")
     assert "stated twice with different values" in found["doc:Grade:within:e0001"].text
-    assert not documents.within(f)[0]["revised"]
+    assert not documents.within(f)[0]["amended"]
+    assert "amended" not in found["doc:Grade:within:e0001"].text
 
 
-def test_a_bilateral_report_stops_the_laterality_conflict():
-    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
-        report("2026-01-12", "Left breast, core biopsy."),
-        report("2026-01-13", "Right breast, core biopsy."),
-        report("2026-02-12", "Bilateral breast carcinoma.")], "v", now=NOW)
-    assert documents.conflicts(f) == []
+def test_a_bilateral_report_stops_the_laterality_conflict_and_a_procedure_does_not():
+    def two(third):
+        return add_version(new_file("P-0001", "x", "breast", now=NOW), [
+            report("2026-01-12", "Left breast, core biopsy."),
+            report("2026-01-13", "Right breast, core biopsy."),
+            report("2026-02-12", third)], "v", now=NOW)
+
+    assert documents.conflicts(two("Bilateral breast carcinoma.")) == []
+    for third in ("Clinical: bilateral breast MRI.", "Bilateral breast reduction specimens.",
+                  "Prophylactic bilateral mastectomy for left breast carcinoma."):
+        assert [c["name"] for c in documents.conflicts(two(third))] == ["Laterality"], third
 
 
 def test_a_component_score_conflict_is_a_finding_without_an_alert_of_its_own():

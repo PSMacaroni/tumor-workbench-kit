@@ -38,8 +38,12 @@ argues against (positive with 0 or 1+, or 2+ unless amplified; negative with 3+)
 number that can be read two ways ("6,500", "2.3.4") and a range ("ECOG 0-1", "1-10%") are
 refused.
 
-Receptors: a sign counts only right after the name and never before a letter or a digit, so a
-dash used as a separator ("Estrogen receptor - positive") is not "negative". Names joined and
+Receptors: a "+" attached to the name is a sign whatever follows; a dash attached ("ER-") is a
+sign before a separator, the end, a bracket or the next name; a sign standing apart ("ER -",
+"PR: -") only before a separator, the end or a bracket holding a percent or a score. A dash used
+as a separator ("Estrogen receptor - positive", "HER2 - (see addendum)") is not "negative", and
+"+/-" is neither. A line that ends in a dash runs on into the next only when the next starts
+with a status word in lower case ("ER-\npositive"). Names joined and
 then their values ("ER/PR/HER2: +/+/-", "ER, PR, HER2: positive, positive, negative") are paired
 in order; one value goes to every name ("ER/PR positive"); when the counts differ nothing is
 read. "Positive for ER and PR" stops at a name followed by its own status ("negative for HER2,
@@ -57,13 +61,19 @@ equivocal"). A match after a word that names a condition ("if", "unless"), a pla
 "recommend"), a differential, the history ("history of", "clinical history", "s/p"), a relative
 or an earlier disease ("prior", "previous"), or right before it ("re-excision recommended"), is
 set aside as `context`; a fact stated before the word stands ("ER positive, plan endocrine
-therapy"). "Contralateral" and a year as when it was cover the whole clause (`facts.CONTEXT`,
-each row with its reason and scope). A clause that says addendum, amended, corrected, revised or
-in error is never context: its facts carry `correction: true` and are the report's value; the
-workbench says "revised within the report: now X, earlier Y" (`within`), and two values of one
-fact in one report without a correction are both shown, neither picked. A control is not a
-result ("ER (positive control stained appropriately): negative" is ER negative), nor is a bound
-("less than 1%"), and "favor" is a hedge. A grade followed by an adverse-event word
+therapy"). A relative, "contralateral" and a year as when it was cover the whole clause
+(`facts.CONTEXT`, each row with its reason and scope). In a clause that says addendum, amended,
+corrected, revised or in error, the earlier-result row (prior, previous, earlier, original) does
+not set the fact aside, so a corrected value is read; every other row applies there too, and
+the fact carries `correction: true` as a plain mark. The reader never picks: when one report
+states two values of a fact, the workbench shows both ("stated twice with different values in
+this report ...; neither is picked", `within`), adds "the report says it was amended: read it"
+after a correction word, and leaves the fact out of `changes` for that report. Nothing inside
+brackets that name a control is read ("ER (positive control 100%): negative (0%)" is ER negative,
+0%), a bound is not a value ("less than 1%", "> 20%", "less than or equal to 10%"), and "favor"
+and "if confirmed" are hedges. Bilateral disease is read only from "Laterality: bilateral" or
+"bilateral" directly qualifying carcinoma, cancer, tumor, malignancy or disease; a bilateral
+procedure or scan says nothing about the disease. A grade followed by an adverse-event word
 ("grade 3 neutropenia", "grade 3/4 toxicity") is not the tumour's, and a number that is one end
 of a range ("10 - 20%", "1 to 10%", "2-3 mm", "ECOG 1/2", "nodes examined: 1,2") gives no fact.
 

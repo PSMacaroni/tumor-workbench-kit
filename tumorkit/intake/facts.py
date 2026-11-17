@@ -32,9 +32,10 @@ NEGATED_AFTER = re.compile(r"\b(?:not (?:seen|identified|present|demonstrated|ev
 HEDGE = re.compile(r"\b(?:possible|possibly|probable|probably|may(?!\s*\d)|might|could|"
                    r"cannot be excluded|cannot exclude|suspicious|suspected|concerning for|"
                    r"equivocal|indeterminate|questionable|likely|suggest\w*|versus|vs)\b|\?", re.I)
-# a line that ends in a dash runs on into the next ("ER-\npositive" is "ER- positive")
-CLAUSE = re.compile(r"(?<=[.!;])\s+|(?<![-–])\n+|\bbut\b|\bhowever\b|\balthough\b|\bexcept\b",
-                    re.I)
+# a line that ends in a dash runs on into the next only when the next starts with a status word
+# in lower case ("ER-\npositive and PR-\nnegative"); "ER-\nPositive lymph nodes: 2/10" ends there
+CLAUSE = re.compile(r"(?<=[.!;])\s+|(?:(?<![-–])|(?!\n+(?-i:(?:positive|negative|pos|neg)\b)))"
+                    r"\n+|\bbut\b|\bhowever\b|\balthough\b|\bexcept\b", re.I)
 _WORD = re.compile(r"\S+")
 
 
@@ -103,7 +104,8 @@ _NOT_RANGE_START = r"(?! ?(?:-|–|/|to|or) ?\d)"
 # a bound is not a value: "less than 1%", "greater than 10%", "at least 2 mm"
 _NOT_BOUND = (r"(?<!less than )(?<!greater than )(?<!more than )(?<!fewer than )"
               r"(?<!at least )(?<!at most )(?<!up to )(?<!over )(?<!under )(?<!below )"
-              r"(?<!above )")
+              r"(?<!above )(?<![<>≤≥] )(?<![<>≤≥]= )(?<!or equal to )(?<!than about )"
+              r"(?<!than approximately )(?<!to about )(?<!to approximately )")
 # a number not read two ways: "6,500" and "2.3.4" are refused, never read as 6 or 500
 _N = (rf"(?<![\d.,]){_NOT_RANGE_END}{_NOT_BOUND}(\d+(?:\.\d+)?)(?![\d,.]?\d)"
       rf"{_NOT_RANGE_START}")
@@ -265,8 +267,16 @@ _NEXT_NAME = rf"(?: (?:{_ER}|{_PR}|{_HER2}))"
 # attached to the name with nothing after it but a separator ("ER-.", "ER-/PR+", "ER- PR+"),
 # never a dash used as a separator ("Estrogen receptor - positive", "HER2 - (see addendum)",
 # "ER -" at a line's end followed by "positive"): MuFFLe++ _POL, made stricter
-_SIGN = (rf"(?: ?:? ?(?P<v>\+)(?= ?(?:[^ A-Za-z0-9(]|$)|{_NEXT_NAME})|"
-         rf"(?P<m>-)(?= ?(?:[/,;.)]|$)|{_NEXT_NAME}))")
+# The ruling in full: "+" attached to the name is a sign whatever follows; a dash attached
+# ("ER-") is a sign before a separator, the end, a bracket or the next name; a sign standing
+# apart ("ER -", "PR: -", "ER +") only before a separator, the end, the next name (a "+" only)
+# or a bracket that holds a percent or a score. "+/-" is neither ("ER +/- (weak)").
+_SEP_AFTER = r"(?= ?(?:[/,;.)]|$))"
+_SCORE_BRACKET = r"(?= ?\( ?(?:\d|score|allred))"
+_SIGN = (rf"(?:(?P<v>\+)(?! ?/ ?-)"
+         rf"|(?P<m>-)(?:{_SEP_AFTER}|(?= ?\()|(?={_NEXT_NAME}))"
+         rf"| ?:? ?(?P<p>\+)(?! ?/ ?-)(?:{_SEP_AFTER}|{_SCORE_BRACKET}|(?={_NEXT_NAME}))"
+         rf"| ?:? ?(?P<n>-)(?:{_SEP_AFTER}|{_SCORE_BRACKET}))")
 # a sign in a list of signs ("+/+/-")
 _SIGN_ONLY = r"[+-](?= ?(?:[^ A-Za-z0-9(]|$))"
 _POLARITY = {"pos": "positive", "neg": "negative", "+": "positive", "-": "negative"}
@@ -292,10 +302,12 @@ _JOINED = _rx(rf"(?<![/,&] )(?<![/,&])(?<!\band )(?P<names>(?:{_NAME})(?: ?(?:/|
 _FOR = _rx(rf"\b(?P<v>positive|negative) (?:for|of) (?P<names>(?:{_NAME})(?: receptors?)?"
            rf"(?: ?(?:,|and|&|/|or) ?(?:{_NAME})(?: receptors?)?)*){_OWN_STATUS}")
 # rule fields whose match claims its span from single statements of these fields
-# (a percent or a score in a joined list is claimed too: which name it belongs to is not read)
+# (a percent or an Allred score in a joined list is claimed too: which name it belongs to is
+# not read; an IHC score is HER2's alone and stays)
 CLAIMS = {"receptors_joined": ("er", "pr", "her2", "er_percent", "pr_percent", "er_allred",
-                               "pr_allred", "her2_ihc"),
+                               "pr_allred"),
           "receptors_for": ("er", "pr", "her2")}
+CHECK_AFTER = ("receptors_joined",)  # lists refused when a stray status word follows them
 
 # a HER2 scoring legend is not a result (MuFFLe++ _LEGEND): "Negative 0-1+, Equivocal 2+",
 # "2=INDETERMINATE", "score of 2 are considered borderline", "... that is interpreted as"
@@ -340,13 +352,20 @@ def _ihc_value(m) -> str:
     return "0" if m["z"] or m["s"] == "0" else f"{m['s']}+"
 
 
+def _sign_at(m) -> int:
+    """Where the status word or sign of ``m`` starts."""
+    g = next(k for k in ("v", "m", "p", "n") if m.groupdict().get(k))
+    return m.start(g)
+
+
 def _status(m):
     g = m.groupdict()
-    v = (g.get("v") or g.get("m") or "").lower()
+    v = (g.get("v") or g.get("m") or g.get("p") or g.get("n") or "").lower()
     return _POLARITY.get(v, v) or None
 
 
-def _two_answers(value: str, s: str, b: int, after: int | None = None) -> bool:
+def _two_answers(value: str, s: str, b: int, after: int | None = None,
+                 stop: int | None = None) -> bool:
     """A HER2 status word its own IHC score argues against (MuFFLe++ ``_two_answers``):
     positive with 0 or 1+ (or 2+ unless the stretch says amplified), negative with 3+: an OCR'd
     form whose answers slid a row, a comment that runs on, "weakly positive (2+)". The stretch
@@ -354,7 +373,8 @@ def _two_answers(value: str, s: str, b: int, after: int | None = None) -> bool:
     (at ``after``), at most 120 characters on; it runs into the next clause ("HER2/NEU:
     positive. zero or 1+"), and an alias in brackets ("HER2 (ERBB2)") does not end it."""
     after = b if after is None else after
-    stop = min(next((a for a in _names_at(s) if a >= after), len(s)), max(b, after) + 120)
+    stop = min(next((a for a in _names_at(s) if a >= after), len(s)), max(b, after) + 120,
+               len(s) if stop is None else stop)
     legends = _legends(s)
     ihc = next((x for x in _IHC_RX.finditer(s, b, stop)
                 if not any(a <= x.start() < e for a, e in legends)), None)
@@ -366,11 +386,16 @@ def _two_answers(value: str, s: str, b: int, after: int | None = None) -> bool:
                 or value == "negative" and score == "3+")
 
 
+_SCORE_NEXT = _rx(r" ?\( ?(?:IHC ?|score ?)?[0-3] ?\+")
+
+
 def _her2_status(m):
-    at = m.start("v") if m["v"] else m.start("m")
+    at = _sign_at(m)
     if _in_legend(m.string, at):
         return None
     v = _status(m)
+    if v == "equivocal" and _SCORE_NEXT.match(m.string, m.end()):
+        return None  # "Equivocal (Score 2+)": the score is read, the status left unread
     return None if _two_answers(v, m.string, _HER2_RX.match(m.string, m.start()).end(),
                                 m.end()) else v
 
@@ -386,35 +411,46 @@ def _values(s: str, a: int, b: int) -> list[tuple[int, str]]:
     return out
 
 
-def _pairs(names: str, values: list, s: str, end: int):
+def _pairs(names: str, values: list, s: str, end: int, own: bool):
     """(field, name, value) for each receptor named, paired in order with its value; one value
     for every name when only one is written; ``[]`` (nothing read, the text still claimed) when
     the counts differ, a value cannot be the receptor's (equivocal is HER2's only), HER2's value
-    sits in a scoring legend, or its own IHC score argues against it."""
+    sits in a scoring legend, or its own IHC score argues against it: looked for from HER2's
+    own value, its bracketed note included, when the values follow the names (``own``), else
+    after the match. HER2 "equivocal" is left unread (its IHC score is its own fact)."""
     keys = [next(k for k, v in t.groupdict().items() if v) for t in _TERM.finditer(names)]
     if len(values) == 1:
         values = values * len(keys)
     if len(values) != len(keys):
         return []
     label = {f: n for f, n, _ in _NAMES}
-    for k, (at, w) in zip(keys, values, strict=True):
-        if w == "equivocal" and k != "her2" or k == "her2" and (
-                _in_legend(s, at) or _two_answers(w, s, end)):
+    for i, (k, (at, w)) in enumerate(zip(keys, values, strict=True)):
+        if w == "equivocal" and k != "her2":
             return []
-    return [(k, label[k], w) for k, (_, w) in zip(keys, values, strict=True)]
+        if k == "her2":
+            b = at if own else end
+            stop = next((p for p, _ in values[i + 1:] if p > at), None) if own else None
+            if _in_legend(s, at) or _two_answers(w, s, b, b, stop):
+                return []
+    return [(k, label[k], w) for k, (_, w) in zip(keys, values, strict=True)
+            if not (k == "her2" and w == "equivocal")]
 
 
 def _joined(m):
     s = m.string
-    # another status word after the values, before the next name: the pairing is not sure
-    nxt = min(next((a for a in _names_at(s) if a >= m.end()), m.endpos), m.endpos)
-    if _STATUS_WORD.search(s, m.end(), nxt):
-        return []
-    return _pairs(m["names"], _values(s, m.start("vals"), m.end("vals")), s, m.end())
+    return _pairs(m["names"], _values(s, m.start("vals"), m.end("vals")), s, m.end(), True)
+
+
+def _status_follows(ext: str, n: int, c: tuple, cands: list) -> bool:
+    """Whether a status word follows list ``c`` before the next receptor named or the clause's
+    end, outside every other rule's match ("ER and PR positive, margins negative" is fine)."""
+    stop = min(next((a for a in _names_at(ext) if a >= c[1]), n), n)
+    return any(not any(o is not c and o[0] <= w.start() < o[1] for o in cands)
+               for w in _STATUS_WORD.finditer(ext, c[1], stop))
 
 
 def _for(m):
-    return _pairs(m["names"], [(m.start("v"), m["v"].lower())], m.string, m.end())
+    return _pairs(m["names"], [(m.start("v"), m["v"].lower())], m.string, m.end(), False)
 
 
 def _her2_ihc(m):
@@ -487,9 +523,11 @@ BREAST = [
     ("ki67", "Ki-67", _rx(_KI67 + r"(?: (?:proliferation )?index)? ?[:=]? ?(low|high|"
                           r"intermediate)\b"), _group),
     ("laterality", "Laterality", _rx(
+        # bilateral disease only: "bilateral" directly qualifying the disease, the word breast or
+        # a histology word between ("bilateral breast carcinoma"), never a procedure or a scan
         r"\b(left|right) (?:axillary )?breast\b|\bbreast ?, ?(left|right)\b|"
-        r"\b(bilateral) (?:breasts?|mastectom(?:y|ies)|(?:invasive )?(?:ductal |lobular )?"
-        r"carcinomas?)\b|\bbreasts?, (bilateral)\b"), _first),
+        r"\b(bilateral) (?:breast )?(?:(?:invasive|infiltrating) )?(?:(?:ductal|lobular|"
+        r"mammary) )?(?:carcinomas?|cancers?|tumou?rs?|malignanc(?:y|ies)|disease)\b"), _first),
     ("specimen", "Specimen", _rx(
         r"\b(modified radical mastectomy|radical mastectomy|simple mastectomy|total mastectomy|"
         r"skin[- ]sparing mastectomy|nipple[- ]sparing mastectomy|partial mastectomy|"
@@ -505,7 +543,8 @@ RULES: dict[str, list] = {"general": GENERAL, "breast": BREAST}
 # the ASCO/CAP HER2 result categories (Wolff et al., J Clin Oncol 2018;36:2105-2122), with an
 # IHC score between the name and the word ("HER2 2+ equivocal", "HER2 (IHC): 2+, equivocal")
 NOT_HEDGE = {"breast": _rx(_HER2 + r"(?: \(IHC\))?(?: status)?(?: is)? ?[:\-]? ?"
-                                   r"(?:(?:IHC|score) ?)?(?:[0-3] ?\+ ?,? ?)?\(? ?equivocal\b")}
+                                   r"(?:(?:IHC|score) ?)?(?:[0-3] ?\+ ?,? ?)?\(? ?equivocal\b|"
+                                   r"\bequivocal(?= ?\( ?(?:IHC ?|score ?)?[0-3] ?\+)")}
 # the facts a pathology report of that cancer is expected to state; from MuFFLe++
 # ``documents.missing_fields``. No list is shipped for a cancer without a cited source.
 CORE = {"breast": ("Histologic type", "Grade", "Tumor size", "Margins",
@@ -520,6 +559,7 @@ RESECTION = _rx(r"\b(?:lumpectomy|mastectomy|(?:re-?)?excision|resection|segment
 # components follow the grade, and the grade's alert carries the discordance
 NO_ALERT = {"breast": ("Tubule formation score", "Nuclear pleomorphism score",
                        "Mitotic count score")}
+EARLIER = "an earlier result, disease or procedure"  # the one row a correction word turns off
 # a clause said of another time, another person or what is not (yet) a result: its matches are
 # set aside with why "context". (pattern, reason, scope): scope "after" covers the matches that
 # come after the word in the clause, so a fact stated before it stands ("ER positive, plan
@@ -532,21 +572,25 @@ CONTEXT = (
     (r"\b(?:(?:clinical|past|medical|family|personal) history|history(?: of| ?:)|h/o|hx of|"
      r"s/p|status post)", "the history: an earlier disease or another person", "after"),
     (r"\b(?:mother|father|sister|brother|daughter|son|aunt|uncle|grandmother|grandfather|niece|"
-     r"nephew|cousin|relative)s?\b", "another person", "after"),
-    (r"\b(?:prior(?! to\b)|previous(?:ly)?|remote)\b", "an earlier disease or procedure",
-     "after"),
+     r"nephew|cousin|relative)s?\b", "another person", "clause"),
+    (r"\b(?:prior(?! to\b)|previous(?:ly)?|remote|earlier|original(?:ly)?)\b", EARLIER, "after"),
     (r"\bcontralateral\b", "the other side", "clause"),
     (r"\b(?:in|since) (?:19|20)\d\d\b|\b(?:cancer|carcinoma|dcis|diagnosed|treated) (?:in )?"
      r"(?:19|20)\d\d\b", "a year stated as when it was", "clause"),
 )
 _CONTEXT_RX = tuple((_rx(p), why, scope) for p, why, scope in CONTEXT)
+# the words that may stand between a fact and a context word after it, so the word still covers
+# the fact ("re-excision is recommended", "ER positive in the previous specimen")
+_BEFORE_CONTEXT = ("", "is", "was", "are", "were", "in the", "on the", "in a", "on a")
+# brackets that name a control: nothing inside them is the patient's result
+_CONTROL = re.compile(r"\([^()]*\bcontrols?\b[^()]*\)", re.I)
 # a correction is never context: its value is read, and is the report's value
 # ("Addendum: ER is negative on repeat testing, as previously discussed")
 CORRECTION = _rx(r"\b(?:addend(?:um|a)|amended|amendment|corrected|correction|revised|revision|"
                  r"in error)\b")
 # hedges of a report not yet final or a leaning, besides ``HEDGE``
 MORE_HEDGE = _rx(r"\b(?:pending|awaiting|to follow|to be (?:reported|determined|performed|done|"
-                 r"sent|issued|confirmed|followed)|favou?r(?:s|ed|ing)?)\b")
+                 r"sent|issued|confirmed|followed)|favou?r(?:s|ed|ing)?|if confirmed)\b")
 LOOK_AHEAD = 120  # characters of the next clause a HER2 status's own IHC score is looked for in
 # search synonyms (MuFFLe++ ``documents.SYNONYMS``), split into general and breast
 SYNONYMS = {
@@ -604,6 +648,8 @@ def _candidates(rules, ext: str, n: int) -> list[tuple]:
             many = isinstance(v, list)
             out.append((m.start(), m.end(), rule_id, field, v if many else [(field, name, v)],
                         many))
+    if not any(c[5] for c in out):
+        return out
     # two lists that share a name: the one that starts first is the report's ("negative for
     # HER2, ER positive" is not also "HER2, ER positive")
     lists: list[tuple] = []
@@ -611,6 +657,12 @@ def _candidates(rules, ext: str, n: int) -> list[tuple]:
         if not any(x[0] < c[1] and c[0] < x[1] for x in lists):
             lists.append(c)
     out = [c for c in out if not c[5] or c in lists]
+    # a joined list with another status word after it reads nothing (its claim stays)
+    for c in [c for c in lists if c[3] in CHECK_AFTER and c[4]]:
+        if _status_follows(ext, n, c, out):
+            i = out.index(c)
+            out[i] = (*c[:4], [], True)
+            lists[lists.index(c)] = out[i]
     claims = [(a, b, CLAIMS.get(f, ())) for a, b, _, f, _, _ in lists]
     return [c for c in out if c[5] or not any(a < c[1] and c[0] < b and c[3] in fields
                                               for a, b, fields in claims)]
@@ -629,29 +681,33 @@ def _read(text, cancer) -> tuple[list[dict], list[dict]]:
     found, aside, seen, seen_aside = [], [], set(), set()
     for i, ((start, end), clause) in enumerate(zip(sp, cl, strict=True)):
         ext = clause + (" " + cl[i + 1][:LOOK_AHEAD] if i + 1 < len(cl) else "")
+        # nothing inside brackets that name a control is read: blanked, offsets kept
+        if "ontrol" in ext:
+            ext = _CONTROL.sub(lambda m: "(" + " " * (len(m.group()) - 2) + ")", ext)
         cands = _candidates(rules, ext, len(clause))
         if not cands:
             continue
-        correction = CORRECTION.search(clause) is not None
+        rc = ext[:len(clause)]  # the clause as the rules read it (controls blanked)
+        correction = CORRECTION.search(rc) is not None
         # where the clause's context starts: 0 for a whole-clause word, else the first word's
-        # position (a fact before it stands); None when the clause has none or is a correction
-        hits = [] if correction else [
-            0 if scope == "clause" else h.start()
-            for rx, _, scope in _CONTEXT_RX if (h := rx.search(clause))]
+        # position (a fact before it stands); None when it has none. In a correction clause the
+        # earlier-result row is off, so the corrected value is read at all
+        hits = [0 if scope == "clause" else h.start() for rx, why, scope in _CONTEXT_RX
+                if not (correction and why == EARLIER) and (h := rx.search(rc))]
         context_at = min(hits) if hits else None
-        probe = mask.sub(lambda m: " " * len(m.group()), clause) if mask else clause
+        probe = mask.sub(lambda m: " " * len(m.group()), rc) if mask else rc
         ends = sorted(c[1] for c in cands)
         starts = sorted(c[0] for c in cands)
         for a, b, rule_id, _, items, _ in cands:
             # after the word, or right before it ("re-excision recommended", "... is planned")
             if context_at is not None and (a >= context_at or any(
-                    0 <= h - b <= 5 and clause[b:h].strip() in ("", "is", "was", "are", "were")
+                    0 <= h - b <= 8 and rc[b:h].strip().lower() in _BEFORE_CONTEXT
                     for h in hits)):
                 why = "context"
             else:
                 k = bisect_right(ends, a)
                 j = bisect_left(starts, b)
-                why = _why(clause, probe, a, b, ends[k - 1] if k else 0,
+                why = _why(rc, probe, a, b, ends[k - 1] if k else 0,
                            starts[j] if j < len(starts) else len(clause))
             for field, name, v in items:
                 if why is None and (name, v) not in seen:
