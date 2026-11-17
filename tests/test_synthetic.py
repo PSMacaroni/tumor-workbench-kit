@@ -82,9 +82,8 @@ def test_every_example_file_says_it_is_synthetic():
         if p.suffix == ".json":
             first = next(iter(json.loads(text).items()))
             assert "synthetic" in json.dumps(first).lower(), p
-        else:  # a VCF must open with ##fileformat, so it says so on its second line
-            line = text.splitlines()[1 if p.suffix == ".vcf" else 0]
-            assert "synthetic" in line.lower(), p
+        else:  # a VCF or a GDC table opens with its format line, so the second line may say it
+            assert "synthetic" in " ".join(text.splitlines()[:2]).lower(), p
 
 
 def test_every_route_and_workbench_is_registered():

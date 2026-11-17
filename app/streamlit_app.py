@@ -84,6 +84,7 @@ else:
     ui.sidebar(opened, view or "file")
     ui.flash()
     if opened is not None:
+        patients.note_opened(opened, store)  # the worklist's "changed since you opened it"
         render = SCREENS.get(view or "file")
         if render is None and view in workbench.load_all():
             render = _page(view)
