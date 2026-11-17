@@ -52,7 +52,9 @@ ANN_FIELDS = {"gene": 3, "consequence": 1, "hgvsp": 10}  # SnpEff's fixed ANN la
 CSQ_NEEDS = ("SYMBOL", "Consequence", "HGVSp")
 VCF_COLUMNS = ["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"]
 STRELKA = ("TIR", "TAR", "AU", "CU", "GU", "TU")  # tier counts, not read
-BUILDS = (("GRCh38", r"grch38|hg38|\b38\b"), ("GRCh37", r"grch37|hg19|hs37|\bb37\b|\b37\b"))
+# the explicit names of both builds are checked before a bare number ("v1.38/hg19.fa" is 37)
+NAMED_BUILDS = (("GRCh38", r"grch38|hg38"), ("GRCh37", r"grch37|hg19|hs37|\bb37\b"))
+BARE_BUILDS = (("GRCh38", r"\b38\b"), ("GRCh37", r"\b37\b"))
 EXAMPLE = (b"#Synthetic example, written by hand; not a real patient's calls.\n"
            b"Hugo_Symbol\tVariant_Classification\tHGVSp_Short\tTumor_Sample_Barcode\tt_alt_count"
            b"\tt_depth\n"
@@ -70,13 +72,18 @@ def short_change(hgvsp: str) -> str | None:
 
 
 def build_name(text) -> str:
-    """"GRCh38" or "GRCh37" from a reference path or build name (hg38, hg19, b37, 37), else
-    ""."""
-    t = str(text or "").lower()[:300]
-    return next((name for name, pattern in BUILDS if re.search(pattern, t)), "")
+    """"GRCh38" or "GRCh37" from a reference path or build name (hg38, hg19, b37, 37); another
+    assembly keeps its own name (a path's file name, at most 40 characters); "" for none."""
+    raw = str(text or "").strip()[:300]
+    t = raw.lower()
+    for rows in (NAMED_BUILDS, BARE_BUILDS):
+        found = next((name for name, pattern in rows if re.search(pattern, t)), "")
+        if found:
+            return found
+    return raw.rstrip("/").rsplit("/", 1)[-1][:40]
 
 
-def _unzip(data: bytes) -> str:
+def unzip(data: bytes) -> str:
     """The text, gunzipped when it is gzip (read no further than the size limit)."""
     check_size(data)
     if data[:2] == b"\x1f\x8b":
@@ -121,7 +128,7 @@ def read(data, *, filename="", file=None, panel=None, date=None, day=None, month
     try:
         when = resolve_when(file, date=date, day=day, month=month)
         extra = _options(sample_type, site, territory_mb, tumor_sample)
-        lines = _unzip(data).splitlines()
+        lines = unzip(data).splitlines()
         vcf = bool(lines) and lines[0].startswith("##fileformat=VCF")
         keep = set(panel) if panel else None  # an empty panel is not stated: every gene
         got = (_vcf(lines, keep, (tumor_sample or "").strip()) if vcf else _maf(lines, keep))
@@ -133,7 +140,8 @@ def read(data, *, filename="", file=None, panel=None, date=None, day=None, month
     out, seen, kept = Result(notes=list(got["notes"])), {}, []
     for r in rows:
         if "reason" not in r and r["variant"] in seen:
-            r = {"row": r["row"], "reason": f"{r['variant']} repeats row {seen[r['variant']]}"}
+            r = {"row": r["row"],
+                 "reason": f"{r['variant'][:40]} repeats row {seen[r['variant']]}"}
         if "reason" in r:
             out.rejected.append(Rejected(f"row {r['row']}", r["reason"]))
             continue
@@ -144,9 +152,12 @@ def read(data, *, filename="", file=None, panel=None, date=None, day=None, month
                "panel": None if keep is None else sorted(keep), "variants": kept,
                "rejected": len(out.rejected),
                "counts": {"records": got["records"], "passed": got["passed"],
-                          "protein_altering": len(kept)}, **extra}
+                          "protein_altering": got["altering"]}, **extra}
     if got["build"]:
         details["genome_build"] = got["build"]
+    if named and not sample:
+        out.notes.append(f"the sample name {named[:40]!r} came from the file: check that it is "
+                         "not a patient identifier")
     out.entries.append(Entry(
         kind="sequencing", name=sample or named or "sample not named in the file",
         result=", ".join(f"{v['gene']} {v['change']}" for v in kept)
@@ -159,7 +170,8 @@ def read(data, *, filename="", file=None, panel=None, date=None, day=None, month
 def _int(text):
     """A read count from a VCF or MAF cell: a whole number from 0 to MAX_READS, else None."""
     t = str(text).strip()
-    return int(t) if t.isdigit() and len(t) <= 10 and int(t) <= MAX_READS else None
+    ok = t.isascii() and t.isdecimal() and len(t) <= 10  # isdigit passes a superscript two
+    return int(t) if ok and int(t) <= MAX_READS else None
 
 
 def _tumor_column(lines: list[str], samples: list[str], named: str) -> int | None:
@@ -167,7 +179,7 @@ def _tumor_column(lines: list[str], samples: list[str], named: str) -> int | Non
     if named:
         if named not in samples:
             raise ValueError(f"the tumor sample {named[:40]!r} is not a column of the VCF "
-                             f"({', '.join(s[:40] for s in samples[:4]) or 'none'})")
+                             f"({', '.join(samples)[:40] or 'none'})")
         return samples.index(named)
     if len(samples) <= 1:
         return 0 if samples else None
@@ -175,7 +187,7 @@ def _tumor_column(lines: list[str], samples: list[str], named: str) -> int | Non
                    if ln.startswith("##tumor_sample=")), "")
     if stated in samples:
         return samples.index(stated)
-    raise ValueError(f"the VCF holds {len(samples)} samples ({', '.join(samples[:3])[:80]}): name "
+    raise ValueError(f"the VCF holds {len(samples)} samples ({', '.join(samples)[:40]}): name "
                      "the tumor sample (option tumor_sample)")
 
 
@@ -237,7 +249,7 @@ def _vcf(lines: list[str], panel: set[str] | None, tumor_sample: str) -> dict:
     col = _tumor_column(lines[:head], samples, tumor_sample)
     reference = next((ln.split("=", 1)[1] for ln in lines[:head]
                       if ln.startswith("##reference=")), "")
-    out, notes, records, passed = [], set(), 0, 0
+    out, notes, records, passed, altering = [], set(), 0, 0, 0
     for n, line in enumerate(lines[head + 1:], start=head + 2):
         if not line.strip():
             continue
@@ -261,6 +273,8 @@ def _vcf(lines: list[str], panel: set[str] | None, tumor_sample: str) -> dict:
                  "canonical": canonical is not None and p[canonical:canonical + 1] == ["YES"]}
                 for p in (a.split("|") for a in info[key].split(","))
                 if len(p) > max(idx.values())]
+        # the burden counts passed protein-altering calls of any gene: before the panel filter
+        altering += any(set(a["consequence"].split("&")) & PROTEIN_ALTERING for a in anns)
         alt = depth = vaf = reason = None
         if col is not None and len(f) > 9 + col:
             alt, depth, vaf, reason = _reads(f[8], f[9 + col], f[4], notes)
@@ -270,7 +284,7 @@ def _vcf(lines: list[str], panel: set[str] | None, tumor_sample: str) -> dict:
         out.append(_pick(n, anns, panel, alt, depth, vaf))
     named = samples[col] if col is not None else ""
     return {"named": named, "rows": out, "records": records, "passed": passed,
-            "build": build_name(reference), "notes": sorted(notes)}
+            "altering": altering, "build": build_name(reference), "notes": sorted(notes)}
 
 
 def _pick(n: int, anns: list[dict], panel: set[str] | None, alt, depth, vaf=None) -> dict:
@@ -281,16 +295,17 @@ def _pick(n: int, anns: list[dict], panel: set[str] | None, alt, depth, vaf=None
     if not genes:
         return {"row": n, "reason": "no gene in the annotation"}
     if not on:
-        return {"row": n, "reason": f"{', '.join(genes)[:80]}: not on the panel "
-                                    f"({', '.join(sorted(panel))[:120]})"}
+        return {"row": n, "reason": f"{', '.join(genes)[:40]}: not on the panel "
+                                    f"({', '.join(sorted(panel))[:40]})"}
     altering = [a for a in on if set(a["consequence"].split("&")) & PROTEIN_ALTERING]
     if not altering:
-        return {"row": n, "reason": f"{on[0]['gene']} {on[0]['consequence'] or 'no consequence'}"
+        return {"row": n, "reason": f"{on[0]['gene'][:20]} "
+                                    f"{on[0]['consequence'][:20] or 'no consequence'}"
                                     ": not protein-altering"}
     named = sorted((a for a in altering if short_change(a["hgvsp"])),
                    key=lambda a: not a["canonical"])
     if not named:
-        return {"row": n, "reason": f"{altering[0]['gene']}: no protein change (HGVSp) in the "
+        return {"row": n, "reason": f"{altering[0]['gene'][:40]}: no protein change (HGVSp) in the "
                                     "annotation"}
     a, change = named[0], short_change(named[0]["hgvsp"])
     vaf = round(alt / depth, 4) if alt is not None and depth else vaf
@@ -328,8 +343,8 @@ def _maf(lines: list[str], panel: set[str] | None) -> dict:
     records = [(n, dict(zip(head, ln.split("\t"), strict=False))) for n, ln in body[1:]]
     samples = sorted({r.get("Tumor_Sample_Barcode", "") for _, r in records} - {""})
     if len(samples) > 1:
-        raise ValueError(f"the MAF holds {len(samples)} tumor samples ({', '.join(samples[:3])}"
-                         f"{'…' if len(samples) > 3 else ''}): import one sample's calls at a time")
+        raise ValueError(f"the MAF holds {len(samples)} tumor samples ({', '.join(samples)[:40]}"
+                         "): import one sample's calls at a time")
     out = []
     for n, r in records:
         cls, gene = r.get("Variant_Classification", ""), r.get("Hugo_Symbol", "")
@@ -346,13 +361,16 @@ def _maf(lines: list[str], panel: set[str] | None) -> dict:
         out.append(row | {"consequence": cls} if "variant" in row else row)
     build = next((b for _, r in records if (b := build_name(r.get("NCBI_Build", "")))), "")
     return {"named": samples[0] if samples else "", "rows": out, "records": len(records),
-            "passed": len(records), "build": build, "notes": []}
+            "passed": len(records), "build": build, "notes": [],
+            "altering": sum(r.get("Variant_Classification", "") in MAF_ALTERING
+                            for _, r in records)}
 
 
 def _accepts(filename: str, head: bytes) -> bool:
     name = filename.lower()
     return (name.endswith((".vcf", ".vcf.gz", ".maf", ".maf.gz", ".maf.txt"))
-            or head.startswith(b"##fileformat=VCF") or b"Hugo_Symbol" in head)
+            or head.startswith(b"##fileformat=VCF")
+            or (b"Hugo_Symbol" in head and b"Variant_Classification" in head))
 
 
 ADAPTER = register(Adapter(

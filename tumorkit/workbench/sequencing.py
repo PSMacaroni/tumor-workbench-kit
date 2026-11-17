@@ -94,40 +94,48 @@ def _cancer(file) -> str:
 def _civic_line(i: dict) -> str:
     def t(key):
         x = i.get(key)
-        return x[:80] if isinstance(x, str) and x else "?"
+        return x[:40] if isinstance(x, str) and x else "?"
     drug = i["about"].get("drug") or "no therapy named"
     return (f"level {t('level')} · {t('significance')} · {t('direction')} · {t('profile')} · "
-            f"{drug[:80]} · {t('citation')} ({t('ref')})")
+            f"{drug[:40]} · {t('citation')} ({t('ref')})")
+
+
+def _drugs_of(i: dict) -> set:
+    return {d.strip().lower() for d in str(i["about"].get("drug", "")).split(",") if d.strip()}
+
+
+def _resists(i: dict) -> bool:
+    return "resistance" in str(i.get("significance", "")).lower()
 
 
 def ladder(file: PatientFile, gene: str, change: str) -> list[dict]:
-    """Five rungs for one variant, each with its evidence type and what would strengthen it:
-    detected (observed), interpreted (CIViC, hypothesis), predicted effect (Ensembl VEP, model
-    inference), therapy evidence and resistance (CIViC and the cancer's watch rows, hypothesis,
-    for clinician review). Evidence comes from the file's evidence entries; none: the rung says
-    so."""
+    """Five rungs for one variant, each with its evidence type and what the record does not
+    hold: detected (observed), interpreted (CIViC, hypothesis), predicted effect (Ensembl VEP,
+    model inference), therapy evidence and resistance (CIViC, and the cancer's watch rows when a
+    drug of their class is recorded; hypothesis, for clinician review). Evidence comes from the
+    file's evidence entries; a rung whose source has no entry for the gene says "not looked
+    up"."""
     row = next((v for v in variants(file) if (v["gene"], v["change"]) == (gene, change)), None)
+    of_gene = genome.civic_items(file, gene)
     items = genome.civic_items(file, gene, change)
     specific = [i for i in items if i["about"].get("change") == change]
     therapy = [i for i in items if "sensitivity" in str(i.get("significance", "")).lower()]
-    drugs_named = {d.strip().lower() for i in items
-                   for d in str(i["about"].get("drug", "")).split(",") if d.strip()}
-    resist = [i for i in genome.civic_items(file, gene)
-              if "resistance" in str(i.get("significance", "")).lower()]
-    resist += [i for i in genome.civic_entries(file) if i not in resist and drugs_named
-               and "resistance" in str(i.get("significance", "")).lower()
-               and drugs_named & {d.strip().lower()
-                                  for d in str(i["about"].get("drug", "")).split(",")}]
-    lit = [r for r in WATCH.get(file.cancer, ()) if r["gene"] == gene]
+    named = {d for i in items for d in _drugs_of(i)}
+    resist = [i for i in of_gene if _resists(i)]
+    resist += [i for i in genome.civic_entries(file) if i not in resist and named
+               and _resists(i) and named & _drugs_of(i)]
+    rx = treatments(file)
+    lit = [r | {"under": under} for r, under in _watch_rows(file, rx) if r["gene"] == gene]
     vep = genome.vep_item(file, gene, change)
     where = _cancer(file)
+    looked = bool(of_gene)
     levels = sorted({str(i.get("level") or "?") for i in items})
     if not levels or levels[0] not in "AB":
-        strengthen2 = f"a level A or B item in {where}"
+        strengthen2 = f"the saved items hold no level A or B item for this variant in {where}"
     elif not specific:
-        strengthen2 = "an item for the variant itself rather than the gene"
+        strengthen2 = "the saved level A or B items are about the gene, not this change"
     else:
-        strengthen2 = "nothing more from CIViC; what remains open is this patient's own course"
+        strengthen2 = "the saved items hold a level A or B item for this change"
     if row:
         seen = [f"{s} ({show_date(file, file.entry(i).date)})"
                 for s, i in zip(row["samples"], row["entry_ids"], strict=True)]
@@ -137,37 +145,58 @@ def ladder(file: PatientFile, gene: str, change: str) -> list[dict]:
                  for x, iv, a, d in zip(row["vafs"], row["intervals"], row["alts"], row["depths"],
                                         strict=True)]
         detected = [f"{s}: {r}" for s, r in zip(seen, reads, strict=True)]
+        no_reads = sum(iv is None for iv in row["intervals"])
+        strengthen1 = (f"the record holds no read counts for {no_reads} of {len(seen)} samples"
+                       if no_reads else "the record holds read counts for every sample")
+        if len(seen) == 1:
+            strengthen1 += "; it holds one sample with this variant"
     else:
         detected = ["not found in this file's sequencing"]
+        strengthen1 = "the record holds no sample with this variant"
+    starts = sorted(t["date"] for t in rx if t["date"])
+    later = [e for e in _samples(file) if starts and e.date and e.date > starts[0]]
+    strengthen5 = (f"the record holds {count(len(later), 'sample', 'samples')} taken after a "
+                   "recorded treatment began" if later else
+                   "the record holds no sample taken after a recorded treatment began")
+    not_looked = f"not looked up: no CIViC item for {gene} is saved in this file"
+
+    def status(found, source_looked=True):
+        return "present" if found else "none among the saved items" if source_looked \
+            else "not looked up"
+
     return [
         {"rung": 1, "label": "detected", "evidence": OBSERVED,
          "status": "observed" if row else "none", "lines": detected, "items": [],
-         "strengthen": "read counts from the full calls; the same variant in a second sample"},
+         "strengthen": strengthen1},
         {"rung": 2, "label": "interpreted", "evidence": HYPOTHESIS,
-         "status": "present" if items else "none",
-         "lines": [_civic_line(i) for i in items]
-         or [f"no CIViC item saved in this file for {gene} {change} in {where}"],
+         "status": status(items, looked),
+         "lines": [_civic_line(i) for i in items] or (
+             [f"the CIViC items saved for {gene} are about other changes"] if looked
+             else [not_looked]),
          "items": items, "strengthen": strengthen2},
         {"rung": 3, "label": "predicted effect", "evidence": INFERENCE,
-         "status": "present" if vep else "none",
+         "status": "present" if vep else "not looked up",
          "lines": genome.vep_lines(vep) if vep else
-         ["no Ensembl VEP prediction saved in this file for this variant"],
+         ["not looked up: no Ensembl VEP prediction for this variant is saved in this file"],
          "items": [vep] if vep else [],
-         "strengthen": "a functional assay for this exact change; a predictor scores "
-                       "pathogenicity, not somatic oncogenicity"},
+         "strengthen": "the record holds no functional assay of this change; a predictor "
+                       "scores pathogenicity, not somatic oncogenicity"},
         {"rung": 4, "label": "therapy evidence (for clinician review)", "evidence": HYPOTHESIS,
-         "status": "present" if therapy else "none",
-         "lines": [_civic_line(i) for i in therapy]
-         or [f"no therapy item saved in this file for this variant in {where}"],
-         "items": therapy, "strengthen": "level A or B evidence in this disease and treatment "
-                                         "line; never a recommendation here"},
+         "status": status(therapy, looked),
+         "lines": [_civic_line(i) for i in therapy] or (
+             [f"no therapy item among the CIViC items saved for {gene} in {where}"] if looked
+             else [not_looked]),
+         "items": therapy,
+         "strengthen": "what the saved items hold, for clinician review; never a "
+                       "recommendation here"},
         {"rung": 5, "label": "resistance mechanisms", "evidence": HYPOTHESIS,
-         "status": "present" if resist or lit else "none",
+         "status": status(resist or lit, looked or bool(lit)),
          "lines": [_civic_line(i) for i in resist]
-         + [f"{r['alteration']} under {r['under_text']} · {r['source']}" for r in lit]
-         or [f"no resistance item for this gene or its therapies in {where}"],
-         "items": resist, "literature": lit,
-         "strengthen": "what a later sample shows while on treatment"},
+         + [f"{r['alteration']}, under {r['under']} · {r['source']} · in the trial: "
+            f"{r['population']}" for r in lit]
+         or ([f"no resistance item among the CIViC items saved for {gene}"] if looked
+             else [not_looked]),
+         "items": resist, "literature": lit, "strengthen": strengthen5},
     ]
 
 
@@ -187,31 +216,37 @@ def treatments(file: PatientFile) -> list[dict]:
     return out
 
 
+def _watch_rows(file: PatientFile, rx: list[dict]) -> list[tuple]:
+    """(row, what was given) for each of the cancer's watch rows whose drug class is recorded."""
+    classes = {c for t in rx for c in t["classes"]}
+    out = []
+    for r in WATCH.get(file.cancer, ()):
+        if r["under_class"] in classes:
+            given = sorted({a for t in rx for a in t["agents"]
+                            if r["under_class"] in drugs.classes(a, file.cancer)})
+            out.append((r, f"{', '.join(given)} ({r['under_class']})"))
+    return out
+
+
 def watchlist(file: PatientFile) -> dict:
     """What a source reports emerging under the recorded treatments: the cancer's watch rows
     whose drug class was given, and CIViC resistance items saved in the file that name a
     recorded drug. A hypothesis for clinician review, never advice."""
     rx = treatments(file)
-    classes = {c for t in rx for c in t["classes"]}
     agents = {a for t in rx for a in t["agents"]}
-    rows = []
-    for r in WATCH.get(file.cancer, ()):
-        if r["under_class"] in classes:
-            given = sorted({a for t in rx for a in t["agents"]
-                            if r["under_class"] in drugs.classes(a, file.cancer)})
-            rows.append({"under": f"{', '.join(given)} ({r['under_class']})",
-                         "alteration": r["alteration"], "finding": r["finding"],
-                         "source": r["source"], "url": r["url"], "level": r["level"],
-                         "detect": r["detect"]})
+    rows = [{"under": under, "alteration": r["alteration"], "finding": r["finding"],
+             "population": r["population"], "source": r["source"], "url": r["url"],
+             "level": r["level"], "detect": r["detect"]} for r, under in _watch_rows(file, rx)]
     for i in genome.civic_entries(file):
-        named = {d.strip().lower() for d in str(i["about"].get("drug", "")).split(",")}
-        if "resistance" in str(i.get("significance", "")).lower() and named & agents:
+        named = _drugs_of(i)
+        if _resists(i) and named & agents:
             rows.append({"under": ", ".join(sorted(named & agents)),
-                         "alteration": str(i.get("profile") or i["about"].get("gene"))[:80],
-                         "finding": str(i.get("statement", ""))[:300],
-                         "source": f"CIViC {i.get('ref', '')}: {str(i.get('citation', ''))[:120]}",
+                         "alteration": str(i.get("profile") or i["about"].get("gene"))[:40],
+                         "finding": str(i.get("statement", ""))[:300], "population": "",
+                         "source": f"CIViC {str(i.get('ref', ''))[:20]}: "
+                                   f"{str(i.get('citation', ''))[:40]}",
                          "url": i.get("url", "") if isinstance(i.get("url"), str) else "",
-                         "level": str(i.get("level", "")), "detect": ""})
+                         "level": str(i.get("level", ""))[:5], "detect": ""})
     note = ("no treatment recorded in this file" if not rx else
             None if rows else "no sourced alteration for the recorded drugs in this kit's rows "
                               f"for {_cancer(file)} or the CIViC items saved in the file")
@@ -250,10 +285,11 @@ def longitudinal(file: PatientFile) -> dict:
                 cells.append({"state": "not detected" if _looked(e, v["gene"], v["change"])
                               else "blank", "vaf": None, "lo": None, "hi": None})
         rows.append({"gene": v["gene"], "change": v["change"], "cells": cells})
-    tissue = [e for e in samples if dna.sample_type(e) != "plasma"]
+    tissue = [e for e in samples if dna.sample_type(e) == "tissue"]
     notes = []
     if len(tissue) <= 1:
-        notes.append("one tissue sample or none: a blank cell is not re-sequenced, never absent")
+        notes.append("one tissue sample or none (a sample of unstated type is not counted): a "
+                     "blank cell is not re-sequenced, never absent")
     if any(dna.sample_type(e) == "plasma" for e in samples) and tissue:
         notes.append("plasma and tissue allele fractions are not directly comparable")
     if any(not dna.sample_type(e) for e in samples):
@@ -280,7 +316,37 @@ def _interest(file: PatientFile) -> set:
 
 
 def _cn_entries(file: PatientFile) -> list:
-    return [e for e in dna.samples(file) if genome.landscape(e)]
+    """The active entries holding copy number: copy-number tests, and variant tests that also
+    carry gene-level copy number or segments."""
+    return [e for e in dna.samples(file)
+            if dna.is_copy_number(e) or genome.landscape(e) or genome.segments(e)]
+
+
+OTHERS_SHOWN = 5
+
+
+def _others(file: PatientFile, interest: set) -> list[Finding]:
+    """One finding per copy-number entry for its amplified or deeply deleted genes outside the
+    genes of interest: how many, the first few names, and where the calls come from."""
+    out = []
+    for e in _cn_entries(file):
+        rows = [r for r in genome.landscape(e)
+                if r["call"] in (2, -2) and r["gene"] not in interest]
+        if not rows:
+            continue
+        names = ", ".join(r["gene"][:20] for r in rows[:OTHERS_SHOWN])
+        more = f" and {len(rows) - OTHERS_SHOWN:,} more" if len(rows) > OTHERS_SHOWN else ""
+        sources = {r["call_from"] for r in rows}
+        said = ("the file's calls" if sources == {"file"} else
+                "the rule's calls (placeholder cutoffs)" if sources == {"rule"} else
+                "the file's and the rule's calls")
+        evidence = OBSERVED if all(r["evidence"] == OBSERVED for r in rows) else INFERENCE
+        out.append(Finding(
+            f"seq:cn:others:{e.id}",
+            f"Sample {genome.sample_name(e)[:40]}: {len(rows):,} other genes amplified or deeply "
+            f"deleted ({names}{more}), by {said}; not among the genes of interest.", evidence,
+            "sequencing", (e.id,), {"value": len(rows)}))
+    return out
 
 
 def findings(file: PatientFile) -> list[Finding]:
@@ -304,20 +370,21 @@ def findings(file: PatientFile) -> list[Finding]:
     interest = _interest(file)
     for gene, r in genome.latest_cn(file).items():
         if r["call"] in genome.ALTERED and gene in interest:
-            how = ("as the file calls it" if r["call_from"] == "file" else
-                   f"by the rule at ploidy {r['ploidy']:g} ({r['ploidy_from']}), placeholder "
-                   "cutoffs")
-            copies = "" if r["copies"] is None else f"{r['copies']:g} copies, "
-            out.append(Finding(f"seq:cn:{gene}", f"{gene} {r['call_text']} ({copies}{how}) in "
-                               f"sample {r['sample']}.", OBSERVED, "sequencing", (r["entry_id"],),
-                               {"value": r["copies"], "call": r["call"]}))
+            out.append(Finding(f"seq:cn:{gene}", f"{gene} {r['call_text']} ({genome.how(r)}) in "
+                               f"sample {r['sample'][:40]}.", r["evidence"], "sequencing",
+                               (r["entry_id"],), {"value": r["copies"], "call": r["call"]}))
+    out += _others(file, interest)
     for e in _samples(file):
         b = genome.burden(e)
         if b["measured"]:
-            detail = {"value": b["rate"], "unit": "per Mb", "uncertainty": b["uncertainty"]}
-            out.append(Finding(f"seq:burden:{b['sample']}", f"Sample {b['sample']}: {b['text']}.",
-                               INFERENCE if b["rate"] is not None else OBSERVED, "sequencing",
-                               (e.id,), detail if b["rate"] is not None else {}))
+            rated = b["rate"] is not None
+            detail = ({"value": b["rate"], "unit": "protein-altering calls per Mb",
+                       "uncertainty": {"low": b["low"], "high": b["high"],
+                                       "method": "exact Poisson 95% interval (Garwood 1936)",
+                                       "note": b["uncertainty"]}} if rated
+                      else {"value": b["protein_altering"], "unit": "calls"})
+            out.append(Finding(f"seq:burden:{e.id}", f"Sample {b['sample'][:40]}: {b['text']}.",
+                               INFERENCE if rated else OBSERVED, "sequencing", (e.id,), detail))
     for p in genome.pathway_map(file):
         if p["altered"]:
             out.append(Finding(f"seq:pathway:{p['pathway']}",
@@ -358,22 +425,24 @@ def alerts(file: PatientFile) -> list[Alert]:
         pc = genome.ploidy_check(e)
         doubt[e.id] = bool(pc and pc["disagree"])
         if doubt[e.id]:
-            name = genome.sample_name(e)
+            name = genome.sample_name(e)[:40]
             out.append(Alert(f"Sample {name}: {pc['text']}", INFERENCE,
                              "two ploidy estimates side by side", genome.PLOIDY_SOURCE, e.date,
                              "moderate", "Both are estimates; the copy-number calls by the rule "
                              "depend on which one holds.", 1, ("sequencing", e.id),
-                             f"seq:ploidy:{name}"))
+                             f"seq:ploidy:{e.id}"))
     for gene, r in genome.latest_cn(file).items():
         if r["call"] not in (2, -2) or gene not in interest:
             continue
-        ruled = r["call_from"] == "rule"
+        ruled = r["call_from"] == "rule" and r["copies"] != 0
         why = ("The rule's cutoffs are placeholders and the ploidy is an estimate."
-               if ruled else "The file's own call; the caller's thresholds are not stated here.")
+               if ruled else "0 copies: no copy of the gene left." if r["call_from"] == "rule"
+               else "The file's own call; the caller's thresholds are not stated here.")
         if doubt.get(r["entry_id"]):
             why += " The two ploidy estimates of this sample disagree."
         e = file.entry(r["entry_id"])
-        out.append(Alert(f"{gene} {r['call_text']} in sample {r['sample']}", OBSERVED,
+        out.append(Alert(f"{gene} {r['call_text']} ({genome.how(r)}) in sample "
+                         f"{r['sample'][:40]}", r["evidence"],
                          "copy-number call: the file's, else copies against ploidy",
                          genome.threshold(r), e.date if e else None,
                          "weak" if ruled or doubt.get(r["entry_id"]) else "moderate", why, 2,
@@ -382,7 +451,8 @@ def alerts(file: PatientFile) -> list[Alert]:
 
 
 def summary(file: PatientFile) -> dict:
-    n, cn = len(_samples(file)), len(_cn_entries(file))
+    n = len(_samples(file))
+    cn = len([e for e in dna.samples(file) if dna.is_copy_number(e)])
     if not n and not cn:
         return {"headline": "No sequencing", "lines": [], "count": 0}
     found = findings(file)
@@ -407,7 +477,9 @@ def methods() -> list[dict]:
         ("loss and gain against the ploidy", genome.LOSS_GAIN, every),
         ("amplification: at least twice the ploidy", genome.AMPLIFICATION, every),
         ("five copy-number levels", genome.LEVELS, every),
+        ("ploidy by the median rule, when no ploidy is stated", genome.MEDIAN_SOURCE, every),
         ("two ploidy estimates disagree", genome.PLOIDY_SOURCE, every),
+        ("burden interval", genome.POISSON, every),
         ("burden rate over the exome", genome.EXOME_SOURCE, "exome assays"),
         ("reference rate beside the burden (shown, never applied)", genome.KEYNOTE_SOURCE,
          "shown for every cancer; measured in non-breast cohorts"),

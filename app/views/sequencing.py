@@ -33,6 +33,18 @@ def _type(t: str) -> str:
     return t or "not stated"
 
 
+# a column header is shown as text, never escaped: characters Markdown would read are swapped for
+# look-alikes that it does not (a non-breaking hyphen, a one-dot leader, a ratio sign)
+_PLAIN = str.maketrans({"-": "‑", ".": "․", ":": "∶", "_": " "})
+
+
+def plain(text: str) -> str:
+    """Outside text for a column header: Markdown's characters swapped or dropped, so no escape
+    character can show."""
+    swapped = str(text).translate(_PLAIN)
+    return "".join(ch for ch in swapped if ch not in "\\`*[]{}()<>#+!|$~")
+
+
 def _chart(file, rows: list[dict]):
     df = pd.DataFrame(rows)
     df["points"] = df.groupby("variant")["vaf"].transform("size")
@@ -104,8 +116,10 @@ def _grid(file) -> None:
     if not lon["rows"]:
         return
     st.markdown("#### Across samples")
-    heads = [f"{s['sample'][:24]} · {show_date(file, s['date'])} · {_type(s['sample_type'])}"
-             for s in lon["samples"]]
+    heads = [plain(f"{s['sample'][:24]} · {show_date(file, s['date'])} · "
+                   f"{_type(s['sample_type'])}") for s in lon["samples"]]
+    heads = [h if heads.count(h) == 1 else f"{h} {s['entry_id']}"
+             for h, s in zip(heads, lon["samples"], strict=True)]
 
     def text(c):
         if c["state"] == "detected":
@@ -113,7 +127,7 @@ def _grid(file) -> None:
         return c["state"] if c["state"] != "blank" else ""
 
     ui.table([{"Variant": ui.code(f"{r['gene']} {r['change']}"),
-               **{ui.esc(h): ui.esc(text(c)) for h, c in zip(heads, r["cells"], strict=True)}}
+               **{h: ui.esc(text(c)) for h, c in zip(heads, r["cells"], strict=True)}}
               for r in lon["rows"]])
     st.caption(f"{ui.evidence('observed')} Rule: {ui.esc(lon['rule'])}."
                + "".join(f"  \n{ui.esc(n[0].upper() + n[1:])}." for n in lon["notes"]))
@@ -140,6 +154,7 @@ def _watch(file) -> None:
     st.markdown("#### What to watch under the recorded treatments")
     ui.table([{"Under": ui.esc(r["under"]), "Alteration": ui.esc(r["alteration"]),
                "What the source reports": ui.esc(r["finding"]),
+               "In whom": ui.esc(r["population"]),
                "Source": ui.esc(r["source"]) + (f" ({ui.esc(r['url'])})" if r["url"] else ""),
                "Level": ui.esc(r["level"]), "How the source looked": ui.esc(r["detect"])}
               for r in w["rows"]], empty=ui.esc(w["note"] or "Nothing to watch."))
@@ -156,13 +171,21 @@ def _fractions(file, samples) -> None:
         "Reads": "" if a["depth"] is None else f"{a['alt']} of {a['depth']}",
         "Allele fraction": ui.esc(_pct(a["vaf"])),
         "95% interval": ui.esc(_interval((a["lo"], a["hi"]) if a["lo"] is not None else None)),
-        "Purity": "" if a["purity"] is None else f"{a['purity']:.0%}",
+        "Purity": "" if a["purity"] is None else ui.esc(
+            f"{a['purity']:.0%} ({a['purity_from']})"),
         "Copies": "" if a["copies"] is None else f"{a['copies']:g}",
         "Clonal range": ui.esc(_interval(a["clonal_range"])), "Fit": ui.esc(a["fit"]),
-        "Cell fraction": "" if a["ccf"] is None else f"{a['ccf']:.2f}"} for e, a in rows])
+        "Cell fraction": ui.esc(f"{a['ccf']:.2f} ({a['ccf_low']:.2f} to {a['ccf_high']:.2f})"
+                                if a["ccf"] is not None and a["ccf_low"] is not None
+                                and a["ccf_high"] is not None
+                                else f"not given: {a['ccf_why']}")} for e, a in rows])
+    notes = sorted({a["note"] for _, a in rows if a["note"]})
     st.caption(f"{ui.evidence('observed')} reads; {ui.evidence('model inference')} interval, "
-               f"fit and cell fraction. {ui.esc(rows[0][1]['assumptions'])}. A cell fraction "
-               "above 1 says the purity or the copy number is likely off.")
+               f"fit and cell fraction (with its range at the interval's bounds). "
+               f"{ui.esc(rows[0][1]['assumptions'])}. A cell fraction above 1 says the purity or "
+               "the copy number is likely off. Copy number and purity come from the variant "
+               "test, else from the one copy-number test of the same sample on the same date."
+               + "".join(f"  \n{ui.esc(n[0].upper() + n[1:])}." for n in notes))
 
 
 def _burden(samples) -> None:
@@ -170,14 +193,19 @@ def _burden(samples) -> None:
     if not rows:
         return
     st.markdown("#### Mutation burden")
-    ui.table([{"Sample": ui.code(b["sample"]), "Calls": f"{b['passed']} of {b['records']}",
-               "Protein-altering kept": b["protein_altering"],
+    ui.table([{"Sample": ui.code(b["sample"]), "Passed of records": f"{b['passed']} of "
+                                                                    f"{b['records']}",
+               "Protein-altering passed": b["protein_altering"],
                "Rate per Mb": "" if b["rate"] is None else f"{b['rate']:.2f}",
+               "95% interval": "" if b["low"] is None else f"{b['low']:.2f} to {b['high']:.2f}",
                "Territory": "" if b["territory_mb"] is None else f"{b['territory_mb']:g} Mb",
                "Territory from": ui.source(b["territory_source"]) if b["territory_source"]
                else ("the import" if b["territory_mb"] else "")} for b in rows])
     ref = rows[0]["reference"]
-    st.caption(f"{ui.evidence('observed')} counts; {ui.evidence('model inference')} rate. "
+    st.caption(f"{ui.evidence('observed')} counts; {ui.evidence('model inference')} rate: "
+               "protein-altering calls that passed the file's filter, counted before any panel "
+               "filter, per megabase of the stated territory; "
+               f"{ui.source(rows[0]['interval_source'])}. "
                f"{ui.esc(rows[0]['uncertainty'])}. For reference, not applied: "
                f"{ref['rate']:g} per Mb, {ui.source(ref['source'])}.")
 
@@ -209,29 +237,41 @@ def _copy_number(file) -> None:
         ui.table([{"Gene": ui.code(r["gene"]), "Chrom": ui.esc(r["chrom"]),
                    "Start": "" if r["start"] is None else f"{r['start']:,}",
                    "Copies": "" if r["copies"] is None else f"{r['copies']:g}",
-                   "Call": ui.esc(r["call_text"]),
-                   "Call from": ui.esc("the file" if r["call_from"] == "file" else
-                                       f"the rule, ploidy {r['ploidy']:g} ({r['ploidy_from']})"
-                                       if r["call_from"] == "rule" else ""),
-                   "Threshold": ui.source(genome.threshold(r))} for r in shown[:MAX_ROWS]])
-        if len(shown) < len(rows):
-            st.caption(f"{len(rows):,} genes in this sample: the {len(shown[:MAX_ROWS]):,} with "
-                       "a gain, loss, amplification or deep deletion are listed.")
+                   "Call": ui.esc(r["call_text"]), "Evidence": ui.evidence(r["evidence"]),
+                   "How": ui.esc(genome.how(r)),
+                   "Threshold": ui.source(genome.threshold(r)) if r["call_from"] == "rule"
+                   else ("the file's call" if r["call_from"] == "file" else "")}
+                  for r in shown[:MAX_ROWS]])
+        listed = len(shown[:MAX_ROWS])
+        if listed < len(rows):
+            st.caption(f"{len(rows):,} genes in this sample, {len(shown):,} with a gain, loss, "
+                       f"amplification or deep deletion; the first {listed:,} of those are "
+                       "listed.")
     segs = genome.segments(e)
     if segs:
         st.altair_chart(_segment_chart(segs), width="stretch")
         st.caption(f"{ui.evidence('observed')} {len(segs):,} segments as the file gives them. "
-                   "No gene call is made from segments here: a log2 ratio needs purity and "
-                   "ploidy to become copies.")
+                   f"No gene call is made from segments: {ui.esc(genome.NO_GENE_COPIES)}.")
 
 
 def _pathways(file) -> None:
     paths = genome.pathway_map(file)
-    if not paths:
-        return
     st.markdown("#### Pathways")
-    ui.table([{"Pathway": ui.esc(p["pathway"]),
-               "Altered": ui.esc(", ".join(p["altered"]) or "none found"),
+    if not paths:
+        st.caption(ui.esc(f"The kit holds no pathway grouping with a source for "
+                          f"{file.cancer or 'this cancer'}, so no pathway is drawn."))
+        return
+
+    def altered(p):
+        if p["altered"]:
+            return ", ".join(p["altered"])
+        return ("no gene measured" if len(p["unknown"]) == len(p["genes"])
+                else "none among the genes measured")
+
+    ui.table([{"Pathway": ui.esc(p["pathway"]), "Altered": ui.esc(altered(p)),
+               "Measured, not altered": ui.esc(", ".join(
+                   f"{n['gene']} ({n['status']})" for n in p["genes"]
+                   if not n["statuses"] and n["status"] != "not measured")),
                "Not measured": ui.esc(", ".join(p["unknown"])),
                "Sources": "  \n".join(f"{ui.esc(s['cite'])}: {ui.esc(s['says'])}"
                                       for s in p["sources"])} for p in paths])

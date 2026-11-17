@@ -10,6 +10,7 @@ pytest.importorskip("streamlit")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+from app.views import sequencing as view  # noqa: E402
 from tumorkit import intake, synthetic  # noqa: E402
 from tumorkit.intake import copy_number, variants  # noqa: E402
 from tumorkit.model import Entry  # noqa: E402
@@ -59,7 +60,7 @@ def deeper(tmp_path) -> None:
     seg = copy_number.read((EXAMPLES / "copy_number_1.seg").read_bytes(), file=f,
                            filename="copy_number_1.seg", date="2026-05-02", purity=0.6,
                            ploidy=2.0, sample_type="tissue")
-    genes = copy_number.read(GENES, file=f, date="2026-05-02", sample_type="tissue")
+    genes = copy_number.read(GENES, file=f, date="2026-05-03", sample_type="tissue")
     civic = Entry(kind="evidence", name="CIViC EID1", workbench="evidence", details={
         "source": "civic", "ref": "EID1", "statement": "synthetic item", "level": "B",
         "significance": "resistance", "citation": "Synthetic 2020",
@@ -79,6 +80,9 @@ def test_the_synthetic_breast_page_draws(tmp_path, monkeypatch):
                     "Samples"):
         assert heading in shown, heading
     assert "PADA-1" in shown  # letrozole is recorded
+    heads = [str(c) for t in at.table for c in t.value.columns]
+    assert view.plain("SYN-BREAST-001-T1 · 2024-03-20 · not stated") in heads
+    assert not any("\\" in h for h in heads)  # read without stripping: no escape can show
 
 
 def test_a_deeper_file_shows_copy_number_the_grid_and_the_ladder(tmp_path, monkeypatch):
@@ -89,6 +93,7 @@ def test_a_deeper_file_shows_copy_number_the_grid_and_the_ladder(tmp_path, monke
     assert "Copy number" in shown and "deep deletion" in shown and "GRCh38" in shown
     assert "not detected" in shown or "detected" in shown
     assert "ESR1 p.D538G" in shown and "liver" in shown
+    assert "60% (copy-number entry" in shown and "Segments give no copies" in shown
     at.selectbox(key="seq-ladder").select("ESR1 p.D538G").run()
     assert not at.exception and "EID1" in text(at)
     at.selectbox(key="seq-cn").select_index(0).run()
@@ -100,5 +105,6 @@ def test_a_deeper_file_shows_copy_number_the_grid_and_the_ladder(tmp_path, monke
 def test_the_colorectal_page_and_an_empty_search(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch, "SYN-CRC-001")
     assert not at.exception and not at.error
+    assert "no pathway grouping with a source for colorectal" in text(at)
     at.text_input(key="seq-search").input("lymphocytes").run()
     assert not at.exception

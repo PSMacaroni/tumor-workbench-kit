@@ -145,11 +145,20 @@ def test_the_ladder_has_five_rungs_from_the_files_evidence_entries():
     assert rungs[2]["status"] == "present" and "missense variant" in rungs[2]["lines"][0]
     assert [i["ref"] for i in rungs[3]["items"]] == ["EID2"]
     assert [i["ref"] for i in rungs[4]["items"]] == ["EID1"]
-    assert any("PADA-1" in line for line in rungs[4]["lines"])  # breast watch row for ESR1
-    assert all(r["strengthen"] for r in rungs)
+    assert rungs[4]["literature"] == []  # no aromatase inhibitor recorded: no trial row
+    assert rungs[0]["strengthen"].startswith("the record holds read counts for every sample")
+    assert "holds no sample taken after a recorded treatment" in rungs[4]["strengthen"]
+    letrozole = Entry(kind="treatment", name="Letrozole", date="2025-12-01",
+                      workbench="treatment")
+    given = add_version(f, [letrozole], "treatment", now=NOW)
+    lines = sequencing.ladder(given, "ESR1", "p.Y537S")[4]["lines"]
+    trial = next(x for x in lines if "PADA-1" in x)
+    assert "the trial looked at mutations in the ligand-binding domain" in trial
+    assert "letrozole (aromatase inhibitor)" in trial and "first-line" in trial
     other = build(typed("T1", None, [variant("ESR1", "p.Y537S", 0.1)]), cancer="colorectal")
     empty = sequencing.ladder(other, "ESR1", "p.Y537S")
-    assert all(r["status"] == "none" for r in empty[1:]) and empty[4]["literature"] == []
+    assert all(r["status"] == "not looked up" for r in empty[1:])
+    assert empty[4]["literature"] == [] and "not looked up" in empty[1]["lines"][0]
     assert sequencing.ladder(build(), "ESR1", "p.Y537S")[0]["status"] == "none"
 
 
@@ -187,35 +196,65 @@ def test_the_longitudinal_grid_says_not_detected_only_where_the_sample_looked():
     assert sequencing.longitudinal(build())["rows"] == []
 
 
+def copy_number(name="CN1", day="2026-02-01", ploidy=4.0):
+    """A gene-level test large enough for the median rule (500 genes at 1 copy on 10
+    chromosomes: median 1), with a stated ploidy of 4 beside it."""
+    rows = [{"gene": f"G{i}", "copies": 1, "chrom": str(i % 10 + 1)} for i in range(500)]
+    rows += [{"gene": "ERBB2", "copies": 8}, {"gene": "CDKN2A", "call": -2},
+             {"gene": "GENE_Z", "copies": 20}, {"gene": "PTEN", "copies": 1},
+             {"gene": "AKT1", "copies": 1}]
+    return Entry(kind="sequencing", name=name, date=day, workbench="sequencing",
+                 details={"sample": name, "assay": "gene level", "variants": [],
+                          "ploidy": ploidy, "copy_number": rows})
+
+
 def test_copy_number_burden_and_pathways_become_findings_and_alerts():
-    cn = Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
-               details={"sample": "CN1", "assay": "SEG file", "variants": [], "ploidy": 4.0,
-                        "copy_number": [{"gene": "ERBB2", "copies": 8},
-                                        {"gene": "CDKN2A", "call": -2},
-                                        {"gene": "GENE_Z", "copies": 20},
-                                        {"gene": "GENE_Y", "copies": 1},
-                                        {"gene": "PTEN", "copies": 1},
-                                        {"gene": "AKT1", "copies": 1}]})
     t = typed("T1", "2026-01-10", [reads("PIK3CA", "p.H1047R", 30, 100)], "tissue",
               assay="whole exome", counts={"records": 90, "passed": 76, "protein_altering": 1})
-    f = build(t, cn)
-    keys = {x.key for x in sequencing.WORKBENCH.findings(f)}
-    assert {"seq:cn:ERBB2", "seq:cn:CDKN2A", "seq:cn:PTEN", "seq:burden:T1",
-            "seq:pathway:PI3K / AKT / mTOR"} <= keys
-    assert "seq:cn:GENE_Z" not in keys  # not a gene of interest: counted in the view only
+    f = build(t, copy_number())
+    found = {x.key: x for x in sequencing.WORKBENCH.findings(f)}
+    assert {"seq:cn:ERBB2", "seq:cn:CDKN2A", "seq:cn:PTEN", "seq:burden:e0001",
+            "seq:pathway:PI3K / AKT / mTOR", "seq:cn:others:e0002"} <= set(found)
+    assert "seq:cn:GENE_Z" not in found  # not a gene of interest: in the entry's count
+    others = found["seq:cn:others:e0002"]
+    assert "1 other genes" in others.text and "GENE_Z" in others.text
+    assert others.evidence == INFERENCE and "the rule" in others.text
+    assert found["seq:cn:ERBB2"].evidence == INFERENCE  # copies against an estimated ploidy
+    assert found["seq:cn:CDKN2A"].evidence == OBSERVED  # the file's own call
     alerts = {a.key: a for a in sequencing.WORKBENCH.alerts(f)}
-    assert set(alerts) == {"seq:cn:ERBB2:2", "seq:cn:CDKN2A:-2", "seq:ploidy:CN1"}
+    assert set(alerts) == {"seq:cn:ERBB2:2", "seq:cn:CDKN2A:-2", "seq:ploidy:e0002"}
     assert alerts["seq:cn:ERBB2:2"].threshold.kind == "placeholder"
+    assert "placeholder cutoffs" in alerts["seq:cn:ERBB2:2"].what
+    assert alerts["seq:cn:ERBB2:2"].evidence == INFERENCE
     assert alerts["seq:cn:CDKN2A:-2"].threshold is None  # the file's own call
     assert alerts["seq:cn:ERBB2:2"].trust == "weak"  # median rule 1 against a stated 4
-    assert alerts["seq:ploidy:CN1"].evidence == INFERENCE
-    burden = next(x for x in sequencing.WORKBENCH.findings(f) if x.key == "seq:burden:T1")
-    assert burden.evidence == INFERENCE and abs(burden.detail["value"] - 2.0) < 1e-9
+    assert alerts["seq:ploidy:e0002"].evidence == INFERENCE
+    burden = found["seq:burden:e0001"]
+    assert burden.evidence == INFERENCE and abs(burden.detail["value"] - 1 / 38) < 1e-9
+    assert burden.detail["uncertainty"]["low"] < 1 / 38 < burden.detail["uncertainty"]["high"]
     assert sequencing.WORKBENCH.summary(f)["headline"].startswith("1 variant in 1 sample")
-    assert sequencing.WORKBENCH.summary(build(cn))["headline"] == "Copy number in 1 sample"
-    crc = build(cn, cancer="colorectal")  # no pathway rows; genes of interest only from variants
-    assert [a.key for a in sequencing.WORKBENCH.alerts(crc)] == ["seq:ploidy:CN1"]
-    assert not any(x.key.startswith("seq:pathway") for x in sequencing.WORKBENCH.findings(crc))
+    assert sequencing.WORKBENCH.summary(build(copy_number()))["headline"] == \
+        "Copy number in 1 sample"
+    crc = build(copy_number(), cancer="colorectal")  # genes of interest only from variants
+    assert [a.key for a in sequencing.WORKBENCH.alerts(crc)] == ["seq:ploidy:e0001"]
+    crc_found = {x.key for x in sequencing.WORKBENCH.findings(crc)}
+    assert "seq:cn:others:e0001" in crc_found  # ERBB2, CDKN2A, GENE_Z: never silent
+    assert not any(k.startswith("seq:pathway") for k in crc_found)
+
+
+def test_a_seg_only_file_is_summarised_as_copy_number():
+    seg = Entry(kind="sequencing", name="S1", date="2026-02-01", workbench="sequencing",
+                details={"sample": "S1", "assay": "segments (log2 ratio)", "variants": [],
+                         "segments": [{"chrom": "1", "start": 1, "end": 9, "log2": 0.3}]})
+    assert sequencing.WORKBENCH.summary(build(seg))["headline"] == "Copy number in 1 sample"
+
+
+def test_two_samples_sharing_a_name_keep_their_own_keys():
+    counts = {"records": 9, "passed": 8, "protein_altering": 3}
+    f = build(typed("TUMOR", "2026-01-10", [variant("PIK3CA", "p.H1047R", 0.3)], counts=counts),
+              typed("TUMOR", "2026-06-10", [variant("PIK3CA", "p.H1047R", 0.2)], counts=counts))
+    keys = [x.key for x in sequencing.WORKBENCH.findings(f) if x.key.startswith("seq:burden")]
+    assert keys == ["seq:burden:e0001", "seq:burden:e0002"]
 
 
 def test_withdrawn_entries_older_versions_and_hand_edited_details():

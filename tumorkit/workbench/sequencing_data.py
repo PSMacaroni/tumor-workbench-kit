@@ -10,16 +10,20 @@ reports. Both from MuFFLe++ ``workbench/genomics.LITERATURE`` and ``workbench/ge
 
 from __future__ import annotations
 
+# the codon is not checked against the domain: the row says what the trial looked at
+LBD = "an ESR1 mutation; the trial looked at mutations in the ligand-binding domain"
 WATCH = {"breast": (
-    {"gene": "ESR1", "alteration": "ESR1 mutation (ligand-binding domain)",
+    {"gene": "ESR1", "alteration": LBD,
      "under_class": "aromatase inhibitor", "under_text": "an aromatase inhibitor with palbociclib",
      "source": "Bidard et al. 2022, PADA-1, Lancet Oncol 2022;23:1367-1377",
      "url": "https://doi.org/10.1016/S1470-2045(22)00555-1",
      "level": "randomized phase 3 trial (literature, not a CIViC level)",
      "finding": "a rising ESR1 mutation in blood was found under an aromatase inhibitor with "
                 "palbociclib before progression on imaging",
-     "detect": "in the trial: ESR1 mutation in plasma ctDNA, tested every 2 months"},
-    {"gene": "ESR1", "alteration": "ESR1 mutation (ligand-binding domain)",
+     "detect": "in the trial: ESR1 mutation in plasma ctDNA, tested every 2 months",
+     "population": "patients with ER-positive, HER2-negative advanced breast cancer on a "
+                   "first-line aromatase inhibitor with palbociclib"},
+    {"gene": "ESR1", "alteration": LBD,
      "under_class": "aromatase inhibitor",
      "under_text": "an aromatase inhibitor with a CDK4/6 inhibitor",
      "source": "Bidard et al. 2025, SERENA-6, N Engl J Med",
@@ -27,7 +31,9 @@ WATCH = {"breast": (
      "level": "randomized phase 3 trial (literature, not a CIViC level)",
      "finding": "an emerging ESR1 mutation was found in blood under an aromatase inhibitor with "
                 "a CDK4/6 inhibitor before progression on imaging",
-     "detect": "in the trial: ESR1 mutation in plasma ctDNA, tested every 2 to 3 months"},
+     "detect": "in the trial: ESR1 mutation in plasma ctDNA, tested every 2 to 3 months",
+     "population": "patients with HR-positive, HER2-negative advanced breast cancer on a "
+                   "first-line aromatase inhibitor with a CDK4/6 inhibitor"},
 )}
 
 # cancer -> pathway -> ((reference key in tumorkit.genesets.REFERENCES, what it reports), ...)

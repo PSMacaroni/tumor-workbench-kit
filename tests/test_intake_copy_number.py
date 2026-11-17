@@ -36,7 +36,7 @@ def test_gdc_segments_ascat_copies_and_bad_rows():
     data = tsv("GDC_Aliquot\tChromosome\tStart\tEnd\tCopy_Number\tMajor_Copy_Number",
                "A1\tchr1\t1\t1000\t2\t1", "A1\tchrX\t5\t5\t0\t0", "A1\tchr2\t10\t5\t3\t2",
                "A1\tchr3\t1\tx\t3\t2", "A1\tchr4\t1\t9\t-1\t0", "A1\tchr5\t1\t9\tNA\t0",
-               "A1\tchrM\t1\t9\t6,5\t0")
+               "A1\tchrM\t1\t9\t6,500\t0")
     r = copy_number.read(data)
     segs = r.entries[0].details["segments"]
     assert segs == [{"chrom": "1", "start": 1, "end": 1000, "copies": 2.0},
@@ -117,3 +117,40 @@ def test_the_row_caps_and_a_long_line_stay_fast():
     r = copy_number.read(tsv(head, "S\t1\t1\t9\t1\t" + "9" * 200_000))
     assert time.monotonic() - start < 2 and r.entries == []
     assert len(r.rejected[0].reason) < 200
+
+
+def test_r_quoted_headers_and_cells_are_read():
+    data = tsv('"ID"\t"chrom"\t"loc.start"\t"loc.end"\t"num.mark"\t"seg.mean"',
+               '"S1"\t"chr1"\t1\t100\t5\t0.25')
+    e = copy_number.read(data).entries[0]
+    assert e.details["segments"] == [{"chrom": "1", "start": 1, "end": 100, "log2": 0.25}]
+    assert copy_number.ADAPTER.accepts("x.txt", b'"Hugo_Symbol"\t"S1"\n')
+
+
+def test_the_genes_option_keeps_genes_before_the_cap_and_records_the_panel():
+    head = "gene_id\tgene_name\tchromosome\tstart\tend\tcopy_number"
+    rows = [f"ENSG{i}\tG{i}\tchr1\t{i + 1}\t{i + 2}\t2" for i in range(copy_number.MAX_GENES + 1)]
+    data = tsv(head, *rows, "ENSGx\tERBB2\tchr17\t5\t9\t8")
+    over = copy_number.read(data)
+    assert over.entries == [] and "genes option" in over.rejected[0].reason
+    e = copy_number.read(data, genes=["ERBB2", "G3", "NOT_THERE"]).entries[0]
+    assert [g["gene"] for g in e.details["copy_number"]] == ["G3", "ERBB2"]
+    assert e.details["panel"] == ["ERBB2", "G3"]
+    seg = copy_number.read((EXAMPLES / "copy_number_1.seg").read_bytes(), genes=["ERBB2"])
+    assert "panel" not in seg.entries[0].details and any("gene-level" in n for n in seg.notes)
+
+
+def test_a_name_from_the_file_is_noted_and_a_gzip_past_the_limit_is_refused():
+    seg = (EXAMPLES / "copy_number_1.seg").read_bytes()
+    assert any("came from the file" in n for n in copy_number.read(seg).notes)
+    assert not copy_number.read(seg, sample="biopsy 3").notes
+    bomb = gzip.compress(b"ID\tchrom\tloc.start\tloc.end\tseg.mean\n" + b" " * (MAX_BYTES + 1))
+    r = copy_number.read(bomb, filename="b.seg.gz")
+    assert r.entries == [] and "once unzipped" in r.rejected[0].reason
+
+
+def test_a_one_base_segment_goes_through_add_version():
+    r = copy_number.read(tsv("ID\tchrom\tloc.start\tloc.end\tnum.mark\tseg.mean",
+                             "S1\t7\t55019017\t55019017\t1\t1.2"))
+    f = add_version(new_file("P-1", "x", "breast"), r.entries, "v")
+    assert f.active[0].details["segments"][0]["start"] == f.active[0].details["segments"][0]["end"]

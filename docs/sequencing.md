@@ -35,22 +35,23 @@ Evidence entries are saved in the file by the Evidence page; this workbench neve
 | Across samples | observed | detected; not detected only where the panel covered the gene or the assay tracked the variant; blank = not covered or not stated, never absent |
 | Evidence ladder | observed, hypothesis, model inference | five rungs: detected, interpreted (CIViC), predicted effect (VEP; AlphaMissense only as VEP returns it, "not approved for clinical use"), therapy evidence, resistance |
 | What to watch | hypothesis | the cancer's rows in `sequencing_data.WATCH` whose drug class was given (breast: PADA-1, SERENA-6), and CIViC resistance items naming a recorded drug |
-| Clonal range, cell fraction | model inference | the ABSOLUTE relation (Carter et al. 2012); needs purity, the gene's copies and read counts; never for plasma |
-| Copy-number call | observed (copies); the file's own call wins | deep deletion 0 copies (Van Loo 2010); loss, gain and amplification at twice the ploidy: placeholders; five levels as in GISTIC (Mermel 2011) |
-| Ploidy check | model inference | the median gene copy number against the stated ploidy; 1.5-fold apart: placeholder |
-| Burden | observed counts, model-inference rate | passed calls per Mb of the stated territory, else 38 Mb for an exome (Chalmers 2017); KEYNOTE-158's 10 per Mb (Marabelle 2020, non-breast cohorts) shown, never applied |
-| Pathways | hypothesis | `tumorkit.genesets.PATHWAYS[cancer]` with what each paper reports; a cancer with no row gets none |
+| Clonal range, cell fraction | model inference | the ABSOLUTE relation (Carter et al. 2012); needs purity, the gene's copies (at least 1) and read counts; the cell fraction with its range at the Wilson bounds; never for plasma. Copies and purity come from the variant test, else from the one copy-number test of the same sample and date; segments give no copies at a gene (copies are never derived from a log2 ratio) |
+| Copy-number call | observed: the file's own call, and 0 copies; model inference: the rule's other calls | deep deletion 0 copies (Van Loo 2010); loss, gain and amplification at twice the ploidy: placeholders; five levels as in GISTIC (Mermel 2011); the unrounded copies are shown beside the call |
+| Ploidy | model inference | the stated ploidy, else the median rule (the median gene copy number, only from a table of at least 500 genes on 10 chromosomes: placeholder), else not stated and no call by the rule; two estimates 1.5-fold apart: placeholder |
+| Burden | observed counts, model-inference rate | protein-altering calls that passed the file's filter (counted before any panel filter) per Mb of the stated territory, else 38 Mb for an exome (Chalmers 2017), with an exact Poisson 95% interval (Garwood 1936); KEYNOTE-158's 10 per Mb (Marabelle 2020, non-breast cohorts, an assay that also counts synonymous calls) shown, never applied |
+| Pathways | hypothesis | `tumorkit.genesets.PATHWAYS[cancer]` with what each paper reports; mutation status (measured only where a panel lists the gene or a variant in it was reported) and copy-number status (measured only where a copy-number row exists) kept apart, else not measured; a cancer with no row gets none, and the page says so |
 
 ## Findings and alerts
 
-Finding keys: `seq:<gene>:<change>`, `seq:cn:<gene>`, `seq:burden:<sample>`,
-`seq:pathway:<name>`. Alert keys: `seq:<gene>:<change>:new` (first seen after the first tissue or
+Finding keys: `seq:<gene>:<change>`, `seq:cn:<gene>`, `seq:cn:others:<entry id>`,
+`seq:burden:<entry id>`, `seq:pathway:<name>`. Alert keys: `seq:<gene>:<change>:new` (first seen after the first tissue or
 not-stated sample; a plasma sample is left to the ctDNA workbench), `seq:cn:<gene>:<call>`
-(amplification or deep deletion), `seq:ploidy:<sample>`.
+(amplification or deep deletion), `seq:ploidy:<entry id>`.
 
 Copy-number findings and alerts are raised only for genes of interest: the cancer's pathway
 genes, genes with a sequenced variant, and genes of saved evidence entries. A gene-level table
-holds thousands of genes; the page lists the altered ones and counts the rest.
+holds thousands of genes: one finding per copy-number test counts the amplified and deeply deleted
+genes outside that set and names the first few, so nothing is silent.
 
 ## The routes
 
@@ -67,7 +68,9 @@ written as null.
 `copy_number`: IGV/DNAcopy SEG and GDC segment files (log2 ratios), GDC ASCAT segments (copies),
 GDC gene-level copy number (copies), cBioPortal discrete calls (wide or long, -2 to 2). One sample
 per import; positions as the file gives them, a `chr` prefix dropped; at most 50,000 segments and
-25,000 genes. Options: date, sample, sample type, purity, ploidy, the method behind them.
+50,000 genes (`model.LIST_CAPS`). Options: date, sample, sample type, purity, ploidy, the method behind them,
+and `genes` (keep only these, before the cap is counted; recorded as the test's `panel`). Quoted R
+headers are read. A sample name taken from the file gets a note: check it is not an identifier.
 
 ## Left out
 

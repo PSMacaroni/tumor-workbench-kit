@@ -168,7 +168,10 @@ def test_a_vcf_reads_ad_and_dp_of_the_named_tumor_column():
     assert "outside 0 to 1" in why["row 9"] and "percent" in why["row 9"]
     assert "not two read counts" in why["row 10"] and "FILTER" in why["row 11"]
     assert e.name == "TUMOR" and e.details["genome_build"] == "GRCh38"
-    assert e.details["counts"] == {"records": 7, "passed": 6, "protein_altering": 3}
+    # every passed record with a protein-altering consequence, refused rows included: the
+    # burden counts calls, not the variants this route keeps
+    assert e.details["counts"] == {"records": 7, "passed": 6, "protein_altering": 6}
+    assert any("came from the file" in n for n in r.notes)
     named = variants.read(two_col(fmt(PIK, "GT:AD", "0/0:9,0", "0/1:9,1"),
                                   extra=("##tumor_sample=TUMOR",)))
     assert named.entries[0].details["variants"][0]["alt"] == 1
@@ -218,6 +221,25 @@ def test_an_empty_panel_is_not_stated_and_keeps_every_gene():
     e = variants.read(variants.ADAPTER.example, panel=set()).entries[0]
     assert e.details["panel"] is None and len(e.details["variants"]) == 2
     add_version(new_file("T-1", "x", "breast"), [e], "v")  # the model accepts it
+
+
+def test_builds_read_names_before_numbers_and_keep_another_assemblys_name():
+    assert variants.build_name("/refs/v1.38/hg19.fa") == "GRCh37"
+    assert variants.build_name("file:///x/GRCh38.fa") == "GRCh38"
+    assert variants.build_name("37") == "GRCh37" and variants.build_name("") == ""
+    assert variants.build_name("file:///refs/T2T-CHM13v2.fa") == "T2T-CHM13v2.fa"
+
+
+def test_a_cna_table_is_not_offered_to_the_variants_route_and_counts_are_ascii():
+    assert not variants.ADAPTER.accepts("data_CNA.txt", b"Hugo_Symbol\tEntrez_Gene_Id\tS1\n")
+    assert variants.ADAPTER.accepts("x.txt", b"Hugo_Symbol\tVariant_Classification\n")
+    two = "²"  # a superscript two: isdigit says yes, int() refuses it
+    r = variants.read(maf(f"PIK3CA\tMissense_Mutation\tp.H1047R\tSYNTHETIC-T1\t{two}\t100"))
+    assert "read counts -1 of 100" in r.rejected[0].reason
+    long = "G" * 300
+    r = variants.read(vcf(rec("PASS", f"G|missense_variant|MODERATE|{long}|ENSP:p.H1R|YES")),
+                      panel={"TP53"})
+    assert len(r.rejected[0].reason) < 120  # outside text quoted at most 40 characters
 
 
 def test_the_size_limit_and_a_large_file_stay_fast():

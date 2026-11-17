@@ -41,57 +41,92 @@ def evidence(source, ref, **details):
                           **details})
 
 
+def big_table(**extra):
+    """A gene-level table large enough for the median rule: 500 genes on 10 chromosomes, all at
+    2 copies, plus ``extra`` genes as name: copies."""
+    rows = [cn(f"G{i}", 2, chrom=str(i % 10 + 1), start=i + 1) for i in range(500)]
+    return rows + [cn(g, c, chrom="17", start=9) for g, c in extra.items()]
+
+
 def test_copy_number_calls_at_their_cutoffs():  # MuFFLe++'s own cases
     assert [genome.cn_call(c, 2) for c in (0, 1, 2, 3, 4, 5)] == [-2, -1, 0, 1, 2, 2]
     assert [genome.cn_call(c, 3) for c in (2, 3, 5, 6)] == [-1, 0, 1, 2]
     assert genome.cn_call(None, 2) is None and genome.cn_call(float("nan"), 2) is None
     assert genome.cn_call(2, None) is None and genome.cn_call(-1, 2) is None
+    assert genome.cn_call(0, None) == -2  # 0 copies needs no ploidy
     assert genome.cn_call(True, 2) is None and genome.cn_call(2.4, 2.3) == 0  # both rounded
+    assert genome.cn_call(0.4, 2) == -2  # rounds to 0
     assert genome.AMPLIFICATION.kind == genome.LOSS_GAIN.kind == PLACEHOLDER
 
 
-def test_landscape_in_genome_order_the_files_call_wins_and_the_median_rule():
-    e = seq("CN1", "2026-02-01", copy_number=[
+def test_landscape_in_genome_order_the_files_call_wins_and_its_labels():
+    e = seq("CN1", "2026-02-01", ploidy=2.0, copy_number=[
         cn("ERBB2", 8, chrom="17", start=39_687_914), cn("MYC", 3, chrom="8", start=127_735_434),
-        cn("CDKN2A", 0, chrom="9", start=21_967_752), cn("TP53", 2, -1, chrom="17", start=7_661),
-        cn("GENE_X", 2), cn("PTEN", 2, chrom="10", start=87_863_113)])
-    f = build(e)
-    rows = genome.landscape(f.active[0])
+        cn("CDKN2A", 0, chrom="9", start=21_967_752), cn("TP53", 2, -1, chrom="chr17", start=7),
+        cn("GENE_X", 2), cn("PTEN", 0.4, chrom="10", start=87_863_113)])
+    rows = genome.landscape(build(e).active[0])
     assert [r["gene"] for r in rows] == ["MYC", "CDKN2A", "PTEN", "TP53", "ERBB2", "GENE_X"]
     by = {r["gene"]: r for r in rows}
-    assert by["ERBB2"]["ploidy"] == 2 and by["ERBB2"]["ploidy_from"] == "median rule"
-    assert by["ERBB2"]["call_text"] == "amplification" and by["ERBB2"]["call_from"] == "rule"
-    assert by["TP53"]["call"] == -1 and by["TP53"]["call_from"] == "file"  # observed: it wins
-    assert by["TP53"]["rule_call"] == 0 and genome.threshold(by["TP53"]) is None
-    assert by["CDKN2A"]["call"] == -2 and genome.threshold(by["CDKN2A"]) is genome.DEEP_DELETION
+    assert by["ERBB2"]["ploidy_from"] == "stated" and by["ERBB2"]["call_text"] == "amplification"
+    assert by["ERBB2"]["evidence"] == INFERENCE and "placeholder" in genome.how(by["ERBB2"])
+    assert by["TP53"]["call"] == -1 and by["TP53"]["evidence"] == OBSERVED  # the file's call
+    assert by["TP53"]["chrom"] == "17" and genome.threshold(by["TP53"]) is None
+    assert by["CDKN2A"]["evidence"] == OBSERVED and genome.how(by["CDKN2A"]).startswith("0 cop")
+    assert by["PTEN"]["call"] == -2 and by["PTEN"]["evidence"] == INFERENCE
+    assert "0.4 copies" in genome.how(by["PTEN"])  # the unrounded value in the text
     assert genome.threshold(by["ERBB2"]) is genome.AMPLIFICATION
-    stated = genome.landscape(seq("CN2", None, copy_number=[cn("ERBB2", 8)], ploidy=4.0))
-    assert stated[0]["call_text"] == "amplification" and stated[0]["ploidy_from"] == "stated"
+    assert genome.threshold(by["MYC"]) is genome.LOSS_GAIN
+
+
+def test_the_median_rule_needs_a_large_table_on_many_chromosomes():
+    few = seq("CN", None, copy_number=[cn("ERBB2", 8, chrom="17"), cn("A", 2, chrom="1"),
+                                       cn("B", 2, chrom="2")])
+    assert genome.median_ploidy(few) is None and genome.ploidy_of(few) == (None, "not stated")
+    assert genome.landscape(few)[0]["call"] is None
+    assert "not stated" in genome.how(genome.landscape(few)[0])
+    big = seq("CN", None, copy_number=big_table(ERBB2=8))
+    assert genome.median_ploidy(big) == 2
+    assert next(r for r in genome.landscape(big) if r["gene"] == "ERBB2")["call"] == 2
+    one_chrom = seq("CN", None, copy_number=[cn(f"G{i}", 2, chrom="1") for i in range(600)])
+    assert genome.median_ploidy(one_chrom) is None
 
 
 def test_two_ploidy_estimates_that_disagree_are_flagged():
-    same = seq("S", None, copy_number=[cn("A", 2), cn("B", 2)], ploidy=2.3)
+    same = seq("S", None, copy_number=big_table(), ploidy=2.3)
     assert genome.ploidy_check(same)["disagree"] is False
-    off = genome.ploidy_check(seq("S", None, copy_number=[cn("A", 1), cn("B", 1)], ploidy=2.1))
+    off = genome.ploidy_check(seq("S", None, copy_number=big_table(), ploidy=4.1))
     assert off["disagree"] and "in doubt" in off["text"] and off["evidence"] == INFERENCE
-    assert genome.ploidy_check(seq("S", None, copy_number=[cn("A", 2)])) is None
+    assert genome.ploidy_check(seq("S", None, copy_number=[cn("A", 2)], ploidy=2.0)) is None
     assert genome.ploidy_check(seq("S", None, ploidy=2.0)) is None
 
 
-def test_burden_counts_and_the_rate_only_with_a_territory():
+def test_burden_counts_protein_altering_calls_with_an_exact_interval():
     counts = {"records": 120, "passed": 76, "protein_altering": 30}
     exome = genome.burden(seq("T", None, assay="whole exome", counts=counts))
     assert exome["measured"] and exome["territory_mb"] == genome.EXOME_MB == 38.0
-    assert abs(exome["rate"] - 76 / 38) < 1e-9 and exome["territory_source"] is genome.EXOME_SOURCE
+    assert abs(exome["rate"] - 30 / 38) < 1e-9 and exome["territory_source"] is genome.EXOME_SOURCE
+    assert exome["low"] < 30 / 38 < exome["high"]
     assert exome["evidence"] == {"count": OBSERVED, "rate": INFERENCE}
-    assert exome["reference"]["rate"] == 10.0 and "never applied" in exome["reference"][
-        "source"].cite
+    assert "protein-altering calls passed the file's filter" in exome["text"]
+    assert "per megabase of the stated territory" in exome["text"]
+    assert "synonymous" in exome["reference"]["source"].cite
+    assert "never applied" in exome["reference"]["source"].cite
     panel = genome.burden(seq("T", None, counts=counts, territory_mb=1.5))
     assert panel["territory_mb"] == 1.5 and panel["territory_source"] is None
     none = genome.burden(seq("T", None, counts=counts))
     assert none["rate"] is None and "not stated" in none["text"]
     assert genome.burden(seq("T", None))["measured"] is False
     assert genome.burden(seq("T", None, counts={"records": "x"}))["measured"] is False
+
+
+def test_the_exact_poisson_interval():  # Garwood intervals for 0, 1 and 10 events
+    lo, hi = genome.poisson_interval(0)
+    assert lo == 0 and abs(hi - 3.689) < 1e-3
+    lo, hi = genome.poisson_interval(1)
+    assert abs(lo - 0.0253) < 1e-3 and abs(hi - 5.572) < 1e-3
+    lo, hi = genome.poisson_interval(10)
+    assert abs(lo - 4.795) < 1e-3 and abs(hi - 18.39) < 1e-2
+    assert genome.poisson_interval(-1) is None and genome.poisson_interval(1.5) is None
 
 
 def test_allele_fractions_with_their_interval_and_the_clonal_range():  # MuFFLe++'s cases
@@ -102,26 +137,55 @@ def test_allele_fractions_with_their_interval_and_the_clonal_range():  # MuFFLe+
     a, b, c = genome.allele_fractions(f, f.active[0])
     assert a["vaf"] == 0.4 and a["lo"] < 0.4 < a["hi"] and a["fit"] == "within the clonal range"
     assert a["clonal_range"] == (0.25, 0.5) and abs(a["ccf"] - 1.6) < 1e-9  # 2 x vaf / purity
+    assert a["ccf_low"] < a["ccf"] < a["ccf_high"] and a["purity_from"] == "this entry"
     assert b["fit"].startswith("below the clonal range")
-    assert c["vaf"] is None and c["fit"].startswith("not assessed")
+    assert c["vaf"] is None and c["fit"].startswith("not assessed") and c["ccf"] is None
+    assert c["ccf_why"] == "no read counts"
     assert a["evidence"]["reads"] == OBSERVED and a["evidence"]["fit"] == INFERENCE
-    # copies from a copy-number entry of the same sample; plasma is never fitted
-    split = build(seq("T1", "2026-01-01", [var("A", "p.X1Y", 40, 100)], purity=0.5),
-                  seq("T1", "2026-01-02", copy_number=[cn("A", 2)]))
-    assert genome.allele_fractions(split, split.active[0])[0]["copies"] == 2
     plasma = seq("P1", None, [var("A", "p.X1Y", 4, 100)], sample_type="plasma")
     got = genome.allele_fractions(build(plasma), plasma)[0]
     assert "plasma" in got["fit"] and got["ccf"] is None and got["clonal_range"] is None
 
 
-def test_pathway_map_marks_mutated_amplified_unknown_and_not_altered():
+def test_copies_below_one_are_not_assessed_and_never_crash():
+    for copies in (0, 0.5):
+        e = seq("T1", None, [var("A", "p.X1Y", 40, 100)], purity=0.5,
+                copy_number=[cn("A", copies)])
+        a = genome.allele_fractions(build(e), e)[0]
+        assert a["fit"] == "not assessed: fewer than 1 copy at the gene" and a["ccf"] is None
+
+
+def test_purity_and_copies_come_from_the_same_sample_on_the_same_date():
+    variants_entry = seq("T3", "2026-05-02", [var("A", "p.X1Y", 40, 100)])
+    genes = seq("T3", "2026-05-02", copy_number=[cn("A", 2)], purity=0.5,
+                estimates_source="ASCAT")
+    other_day = seq("T3", "2026-06-02", copy_number=[cn("A", 4)], purity=0.9)
+    f = build(variants_entry, genes, other_day)
+    a = genome.allele_fractions(f, f.active[0])[0]
+    assert a["copies"] == 2 and a["purity"] == 0.5 and a["fit"] == "within the clonal range"
+    assert a["purity_from"] == "copy-number entry e0002 (ASCAT)" and a["copies_from"] == "e0002"
+    seg = seq("T3", "2026-05-02", segments=[{"chrom": "1", "start": 1, "end": 9, "log2": 0.3}],
+              purity=0.6)
+    f2 = build(variants_entry, seg)
+    b = genome.allele_fractions(f2, f2.active[0])[0]
+    assert b["purity"] == 0.6 and b["copies"] is None and "segments give no copies" in b["note"]
+    twice = build(variants_entry, genes, genes)
+    c = genome.allele_fractions(twice, twice.active[0])[0]
+    assert c["copies"] is None and "2 copy-number tests" in c["note"]
+    alone = build(variants_entry)
+    assert "no copy-number test" in genome.allele_fractions(alone, alone.active[0])[0]["note"]
+
+
+def test_pathway_map_keeps_mutations_and_copy_number_apart():
     f = build(seq("T1", "2026-01-01", [var("PIK3CA", "p.H1047R", 30, 100)],
                   panel=["PIK3CA", "AKT1"]),
-              seq("CN1", "2026-01-02", copy_number=[cn("ERBB2", call=2), cn("PTEN", call=-1)]))
+              seq("CN1", "2026-01-02", copy_number=[cn("ERBB2", call=2), cn("PTEN", call=-1),
+                                                    cn("AKT1", call=0)]))
     paths = {p["pathway"]: p for p in genome.pathway_map(f)}
     pi3k = {n["gene"]: n for n in paths["PI3K / AKT / mTOR"]["genes"]}
     assert pi3k["PIK3CA"]["status"] == "mutated" and pi3k["PTEN"]["status"] == "loss"
-    assert pi3k["AKT1"]["status"] == "not altered"   # on the panel, not found
+    assert pi3k["AKT1"]["status"] == "not altered"   # on the panel and neutral copy number
+    assert pi3k["PTEN"]["mutation"] == "not measured" and pi3k["PTEN"]["copy_number"] == "loss"
     assert pi3k["PIK3R1"]["status"] == "not measured"  # unknown, never normal
     assert paths["PI3K / AKT / mTOR"]["altered"] == ["PIK3CA (mutated)", "PTEN (loss)"]
     assert paths["HER2 / RTK"]["genes"][0]["status"] == "amplification"
@@ -129,6 +193,17 @@ def test_pathway_map_marks_mutated_amplified_unknown_and_not_altered():
     assert all(s["pmid"] and s["says"] for p in paths.values() for s in p["sources"])
     assert genome.pathway_map(build(seq("T1", None, [var("PIK3CA", "p.H1047R")]),
                                     cancer="colorectal")) == []  # no row: silent
+
+
+def test_a_null_panel_measures_only_the_genes_it_reported():
+    f = build(seq("T1", None, [var("PIK3CA", "p.H1047R")], panel=None))
+    nodes = {n["gene"]: n for p in genome.pathway_map(f) for n in p["genes"]}
+    assert nodes["PIK3CA"]["status"] == "mutated"
+    assert nodes["ERBB2"]["status"] == "not measured"
+    assert nodes["AKT1"]["mutation"] == "not measured"
+    panel = build(seq("T1", None, [var("PIK3CA", "p.H1047R")], panel=["PIK3CA", "ERBB2"]))
+    nodes = {n["gene"]: n for p in genome.pathway_map(panel) for n in p["genes"]}
+    assert nodes["ERBB2"]["status"] == "not mutated; copy number not measured"
 
 
 def test_evidence_entries_are_read_by_gene_change_and_cancer():

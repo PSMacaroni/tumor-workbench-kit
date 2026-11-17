@@ -14,8 +14,10 @@ from __future__ import annotations
 import math
 import re
 import statistics
+from functools import lru_cache
 
 from tumorkit import dna, genesets
+from tumorkit.intake.copy_number import chrom as norm_chrom
 from tumorkit.model import (
     HYPOTHESIS,
     INFERENCE,
@@ -42,8 +44,11 @@ AMPLIFICATION = Source(PLACEHOLDER, "amplification = at least twice the ploidy, 
 LEVELS = Source(LITERATURE, "five levels in the format of GISTIC's thresholded calls: Mermel et "
                             "al. Genome Biol 2011;12:R41, doi 10.1186/gb-2011-12-4-r41; the "
                             "cutoffs are the kit's, not GISTIC's")
-MEDIAN_RULE = ("the median of the gene-level copy numbers, rounded, at least 1 (MuFFLe++'s "
-               "rule; a placeholder estimate of ploidy)")
+MEDIAN_GENES, MEDIAN_CHROMS = 500, 10
+MEDIAN_SOURCE = Source(PLACEHOLDER, "ploidy by the median rule: the median gene-level copy number, "
+                                    f"rounded, from a table of at least {MEDIAN_GENES} genes on at "
+                                    f"least {MEDIAN_CHROMS} chromosomes (MuFFLe++'s rule; the "
+                                    "sizes are the kit's, not calibrated)")
 PLOIDY_RATIO = 1.5
 PLOIDY_SOURCE = Source(PLACEHOLDER, f"two ploidy estimates disagree when one is {PLOIDY_RATIO:g} "
                                     "times the other or more; not calibrated")
@@ -53,12 +58,17 @@ EXOME_SOURCE = Source(LITERATURE, "38 Mb as the size of the exome: Chalmers et a
 KEYNOTE_RATE = 10.0
 KEYNOTE_SOURCE = Source(LITERATURE, "10 mutations per Mb on FoundationOne CDx in ten non-breast "
                                     "cohorts: Marabelle et al. Lancet Oncol 2020;21:1353-1365, "
-                                    "doi 10.1016/S1470-2045(20)30445-9; shown, never applied")
+                                    "doi 10.1016/S1470-2045(20)30445-9; that assay counts "
+                                    "synonymous calls too; shown, never applied")
+POISSON = Source(LITERATURE, "exact Poisson interval for a count, 95%: Garwood F, Biometrika "
+                             "1936;28:437-442")
 PATHWAY_NOTE = ("A grouping of genes by pathway from the sources listed; arrows of signaling are "
                 "not drawn. Hypothesis: a hit on a pathway is not proof the pathway is active in "
                 "this tumor.")
 AM_LIMITS = ("AlphaMissense has not been validated for, and is not approved for, any clinical "
              "use (its authors); it predicts pathogenicity, not somatic oncogenicity.")
+NO_GENE_COPIES = ("segments give no copies at a gene, so the clonal range cannot be assessed from "
+                  "them (copies are never derived from a log2 ratio here)")
 CN_WORDS = {"amplified": {2}, "amplification": {2}, "deleted": {-2}, "deep deletion": {-2},
             "deletion": {-2}, "loss": {-1, -2}, "lost": {-1, -2}, "gain": {1, 2},
             "gained": {1, 2}}
@@ -86,8 +96,8 @@ def good_variants(entry) -> list[dict]:
             if isinstance(v.get("gene"), str) and isinstance(v.get("change"), str)]
 
 
-def _fraction(x, top_open=False) -> float | None:
-    return x if finite(x) and 0 < x and (x < 1 if top_open else x <= 1) else None
+def _fraction(x) -> float | None:
+    return x if finite(x) and 0 < x <= 1 else None
 
 
 # --------------------------------------------------------------------------- copy number
@@ -98,10 +108,15 @@ def _half_up(x) -> int:
 
 
 def cn_call(copies, ploidy) -> int | None:
-    """The copy-number call of one gene against the tumor's ploidy, both rounded to whole
-    numbers (ploidy at least 1): -2 deep deletion (0 copies), -1 loss, 0 neutral, 1 gain, 2
-    amplification (at least twice the ploidy). None when either number is unusable."""
-    if not (finite(copies) and copies >= 0 and finite(ploidy) and ploidy > 0):
+    """The copy-number call of one gene: -2 deep deletion (0 copies; with a ploidy, copies that
+    round to 0), else against the ploidy, both rounded half up (ploidy at least 1): -1 loss, 0
+    neutral, 1 gain, 2 amplification (at least twice the ploidy). None when the copies are
+    unusable, or when they are above 0 and the ploidy is unusable."""
+    if not (finite(copies) and copies >= 0):
+        return None
+    if copies == 0:
+        return -2
+    if not (finite(ploidy) and ploidy > 0):
         return None
     c, p = _half_up(copies), max(1, _half_up(ploidy))
     if c == 0:
@@ -124,20 +139,25 @@ def _file_call(g: dict):
 
 
 def median_ploidy(entry) -> int | None:
-    """MuFFLe++'s median rule: the median gene-level copy number, rounded, at least 1."""
-    copies = [c for g in _list(_d(entry), "copy_number") if (c := _copies(g)) is not None]
-    return max(1, _half_up(statistics.median(copies))) if copies else None
+    """MuFFLe++'s median rule: the median gene-level copy number, rounded, at least 1; only from
+    a table of at least ``MEDIAN_GENES`` genes on ``MEDIAN_CHROMS`` chromosomes (a few focal
+    genes would drive it), else None."""
+    rows = [g for g in _list(_d(entry), "copy_number") if _copies(g) is not None]
+    chroms = {norm_chrom(g["chrom"]) for g in rows if isinstance(g.get("chrom"), str)} - {""}
+    if len(rows) < MEDIAN_GENES or len(chroms) < MEDIAN_CHROMS:
+        return None
+    return max(1, _half_up(statistics.median(_copies(g) for g in rows)))
 
 
 def ploidy_of(entry) -> tuple:
     """(ploidy, where it comes from): the entry's stated ploidy, else the median rule, else
-    (None, "")."""
+    (None, "not stated")."""
     stated = _d(entry).get("ploidy")
     if finite(stated) and 0 < stated <= 10:
         src = _d(entry).get("estimates_source")
-        return stated, "stated" + (f" ({src[:60]})" if isinstance(src, str) and src else "")
+        return stated, "stated" + (f" ({src[:40]})" if isinstance(src, str) and src else "")
     med = median_ploidy(entry)
-    return (med, "median rule") if med is not None else (None, "")
+    return (med, "median rule") if med is not None else (None, "not stated")
 
 
 def ploidy_check(entry) -> dict | None:
@@ -155,18 +175,19 @@ def ploidy_check(entry) -> dict | None:
                        if off else "")}
 
 
-def _chrom_rank(chrom) -> tuple:
-    c = chrom.strip() if isinstance(chrom, str) else ""
-    c = c[3:] if c.lower().startswith("chr") else c
-    if c.isdigit():
+def chrom_rank(c) -> tuple:
+    """The sort key of a chromosome: 1 to 22, X, Y, MT, then anything else."""
+    c = norm_chrom(c) if isinstance(c, str) else ""
+    if c.isascii() and c.isdecimal():
         return (int(c), "")
-    return ({"X": 23, "Y": 24, "M": 25, "MT": 25}.get(c.upper(), 26 if c else 99), c)
+    return ({"X": 23, "Y": 24, "MT": 25}.get(c, 26 if c else 99), c)
 
 
 def landscape(entry) -> list[dict]:
     """One row per gene of the entry's ``copy_number`` in genome order (genes with no position
-    last, in file order): copies (observed), the call the file states (observed, it wins) or the
-    rule's call from copies and ploidy (placeholder cutoffs), and log2 of copies over ploidy."""
+    last, in file order): copies, and the call the file states (observed: it wins) or the rule's
+    call from copies and ploidy. A rule's call is a model inference (copies against an
+    estimated ploidy under placeholder cutoffs), except 0 copies, which is observed."""
     ploidy, pfrom = ploidy_of(entry)
     rows = []
     for i, g in enumerate(_list(_d(entry), "copy_number")):
@@ -176,22 +197,37 @@ def landscape(entry) -> list[dict]:
         rule = cn_call(copies, ploidy)
         call = stated if stated is not None else rule
         start = g.get("start") if whole(g.get("start")) else None
-        chrom = g.get("chrom") if isinstance(g.get("chrom"), str) else ""
+        chrom = norm_chrom(g["chrom"]) if isinstance(g.get("chrom"), str) else ""
+        source = "file" if stated is not None else "rule" if rule is not None else ""
+        observed = source == "file" or copies == 0
         rows.append({
             "gene": g["gene"], "chrom": chrom, "start": start, "copies": copies,
             "ploidy": ploidy, "ploidy_from": pfrom, "call": call,
-            "call_text": CALLS.get(call, "not called"),
-            "call_from": "file" if stated is not None else "rule" if rule is not None else "",
-            "rule_call": rule,
+            "call_text": CALLS.get(call, "not called"), "call_from": source, "rule_call": rule,
             "log2": (round(math.log2(max(copies, 0.25) / ploidy), 3)
                      if copies is not None and ploidy else None),
-            "evidence": OBSERVED, "_order": (_chrom_rank(chrom), start is None, start or 0, i)})
+            "evidence": OBSERVED if observed or source == "" else INFERENCE,
+            "_order": (chrom_rank(chrom), start is None, start or 0, i)})
     rows.sort(key=lambda r: r.pop("_order"))
     return rows
 
 
+def how(row: dict) -> str:
+    """Where a landscape row's call comes from, in words, with the unrounded copies."""
+    copies = "" if row["copies"] is None else f"{row['copies']:g} copies, "
+    if row["call_from"] == "file":
+        return f"{copies}as the file calls it"
+    if row["call_from"] == "rule":
+        if row["copies"] == 0:
+            return "0 copies (definition)"
+        cut = "placeholder cutoffs" if row["call"] != -2 else "rounded to 0 copies"
+        return (f"{copies}by the rule against ploidy {row['ploidy']:g} ({row['ploidy_from']}), "
+                f"{cut}")
+    return f"{copies}no call: ploidy not stated" if copies else "no call"
+
+
 def threshold(row: dict) -> Source | None:
-    """The source of a landscape row's call: None for the file's own call (observed)."""
+    """The source of a landscape row's call: None for the file's own call or for no call."""
     if row.get("call_from") != "rule":
         return None
     return {-2: DEEP_DELETION, 2: AMPLIFICATION}.get(row.get("call"), LOSS_GAIN)
@@ -206,13 +242,41 @@ def segments(entry) -> list[dict]:
                 and whole(s.get("end")) and 1 <= s["start"] <= s["end"]):
             continue
         lg, cp = s.get("log2"), s.get("copies")
-        out.append({"chrom": s["chrom"], "start": s["start"], "end": s["end"],
+        out.append({"chrom": norm_chrom(s["chrom"]), "start": s["start"], "end": s["end"],
                     "log2": lg if finite(lg) else None,
                     "copies": cp if finite(cp) and cp >= 0 else None})
-    return sorted(out, key=lambda s: (_chrom_rank(s["chrom"]), s["start"]))
+    return sorted(out, key=lambda s: (chrom_rank(s["chrom"]), s["start"]))
 
 
 # --------------------------------------------------------------------------- burden
+
+def _poisson_cdf(k: int, mu: float) -> float:
+    """P(X <= k) for a Poisson count of mean ``mu``, summed in log space."""
+    if mu <= 0:
+        return 1.0
+    total, log_mu = 0.0, math.log(mu)
+    for i in range(k + 1):
+        total += math.exp(i * log_mu - mu - math.lgamma(i + 1))
+    return min(1.0, total)
+
+
+@lru_cache(maxsize=4096)  # a count is a small int; a page asks for the same ones often
+def poisson_interval(k: int, alpha: float = 0.05) -> tuple[float, float] | None:
+    """The exact (Garwood) 95% interval of a Poisson mean from a count ``k``, by bisection;
+    None for a count that is not a whole number."""
+    if not whole(k) or k > 1_000_000:
+        return None
+
+    def solve(target, below):  # the mean where P(X <= below) equals target
+        lo, hi = 0.0, k + 10 * math.sqrt(k + 1) + 20
+        for _ in range(80):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if _poisson_cdf(below, mid) > target else (lo, mid)
+        return (lo + hi) / 2
+
+    low = 0.0 if k == 0 else solve(1 - alpha / 2, k - 1)
+    return low, solve(alpha / 2, k)
+
 
 def _territory(d: dict) -> tuple:
     """(megabases, source): the territory the entry states (no source: the import's own
@@ -227,58 +291,88 @@ def _territory(d: dict) -> tuple:
 
 
 def burden(entry) -> dict:
-    """The mutation burden of one sequencing entry: the observed counts (records, calls that
-    passed the caller's filters, protein-altering ones kept) and, when the assay's territory is
-    known (the entry's ``territory_mb``, else 38 Mb for an exome), the rate per Mb (a model
-    inference: it depends on the caller's filters and the territory). KEYNOTE-158's 10 per Mb is
-    shown beside it, never applied."""
+    """The mutation burden of one sequencing entry: the protein-altering calls that passed the
+    file's filter, counted before any panel filter (observed), and, with a territory (the
+    entry's ``territory_mb``, else 38 Mb for an exome), the rate per Mb with its exact Poisson
+    interval (a model inference). A published cutoff uses its own assay's definition: shown,
+    never applied."""
     d = _d(entry)
     c = d.get("counts")
+    base = {"measured": False, "entry_id": getattr(entry, "id", ""), "sample": sample_name(entry)}
     if not (isinstance(c, dict) and all(whole(c.get(k)) for k in
                                         ("records", "passed", "protein_altering"))):
-        return {"measured": False, "sample": sample_name(entry),
-                "note": "the file does not state how many calls it held: no burden"}
+        return base | {"note": "the file does not state how many calls it held: no burden"}
     mb, src = _territory(d)
-    rate = c["passed"] / mb if mb else None
-    where = ("the territory the import states" if src is None and mb else
-             "the exome estimate" if mb else "")
-    text = (f"{c['passed']} of {c['records']} calls passed the caller's filters, "
-            f"{c['protein_altering']} protein-altering kept")
-    text += (f": {rate:.2f} per Mb over {mb:g} Mb ({where})" if rate is not None else
-             "; no rate: the assay's territory is not stated")
-    return {"measured": True, "sample": sample_name(entry), "records": c["records"],
-            "passed": c["passed"], "protein_altering": c["protein_altering"],
-            "territory_mb": mb, "territory_source": src, "rate": rate,
-            "reference": {"rate": KEYNOTE_RATE, "source": KEYNOTE_SOURCE},
-            "evidence": {"count": OBSERVED, "rate": INFERENCE}, "text": text,
-            "uncertainty": "the rate depends on the caller's filters and the territory; rates "
-                           "from different assays are not comparable"}
+    k = c["protein_altering"]
+    rate = k / mb if mb else None
+    iv = poisson_interval(k) if mb else None
+    text = (f"{k} protein-altering calls passed the file's filter (of {c['passed']} passed, "
+            f"{c['records']} records)")
+    if rate is not None:
+        text += (f": {rate:.2f} per megabase of the stated territory ({mb:g} Mb"
+                 + (", the exome estimate" if src is not None else "") + ")"
+                 + (f", 95% interval {iv[0] / mb:.2f} to {iv[1] / mb:.2f}" if iv else ""))
+    else:
+        text += "; no rate: the assay's territory is not stated"
+    return base | {
+        "measured": True, "records": c["records"], "passed": c["passed"],
+        "protein_altering": k, "territory_mb": mb, "territory_source": src, "rate": rate,
+        "low": iv[0] / mb if iv else None, "high": iv[1] / mb if iv else None,
+        "interval_source": POISSON,
+        "reference": {"rate": KEYNOTE_RATE, "source": KEYNOTE_SOURCE},
+        "evidence": {"count": OBSERVED, "rate": INFERENCE}, "text": text,
+        "uncertainty": "the rate depends on the caller's filters and the territory; a published "
+                       "cutoff uses its own assay's definition and is not applied here"}
 
 
 # --------------------------------------------------------------------------- allele fractions
 
-def _cn_for(file: PatientFile, entry) -> dict:
-    """gene -> copies: the entry's own copy number, else the latest copy-number entry of the same
-    sample."""
+def cn_match(file: PatientFile, entry) -> dict:
+    """The copy number and purity a variant entry is read with: its own, else those of the one
+    copy-number entry of the same sample name and date. ``{"copies", "purity", "from",
+    "note"}``; when no single entry matches, empty copies and a note that says why."""
     own = {r["gene"]: r["copies"] for r in landscape(entry) if r["copies"] is not None}
-    if own:
-        return own
-    name = sample_name(entry)
-    for e in reversed(dna.samples(file)):
-        if e is not entry and _list(_d(e), "copy_number") and sample_name(e) == name:
-            return {r["gene"]: r["copies"] for r in landscape(e) if r["copies"] is not None}
-    return {}
+    purity = _fraction(_d(entry).get("purity"))
+    out = {"copies": own, "purity": purity, "purity_from": "this entry" if purity else "",
+           "from": getattr(entry, "id", "") if own else "", "note": ""}
+    if own and purity:
+        return out
+    name, day = sample_name(entry), getattr(entry, "date", None)
+    same = [e for e in dna.samples(file) if e is not entry and e.id != getattr(entry, "id", None)
+            and dna.is_copy_number(e) and sample_name(e) == name and e.date == day]
+    if len(same) != 1:
+        out["note"] = ("no copy-number test of this sample on this date" if not same else
+                       f"{len(same)} copy-number tests of this sample on this date: none is "
+                       "picked")
+        return out
+    cn = same[0]
+    if not own:
+        out["copies"] = {r["gene"]: r["copies"] for r in landscape(cn) if r["copies"] is not None}
+        out["from"] = cn.id
+        if not out["copies"] and segments(cn):
+            out["note"] = NO_GENE_COPIES
+    if not purity and _fraction(_d(cn).get("purity")):
+        src = _d(cn).get("estimates_source")
+        out["purity"] = _d(cn)["purity"]
+        out["purity_from"] = f"copy-number entry {cn.id}" + (
+            f" ({src[:40]})" if isinstance(src, str) and src else "")
+    return out
+
+
+def _ccf(vaf, purity, copies):
+    return (dna.ccf(vaf, purity, copies) if vaf is not None and purity and copies is not None
+            and copies >= 1 else None)
 
 
 def allele_fractions(file: PatientFile, entry) -> list[dict]:
     """Each variant of one sequencing entry: read counts and allele fraction (observed), its 95%
     Wilson interval, the purity, the gene's copies, the clonal range and how the fraction sits in
-    it, and the cancer cell fraction (model inferences: they assume the gene's copy number holds
-    at the variant, one mutant copy and diploid normal cells)."""
-    d = _d(entry)
+    it, and the cancer cell fraction at the fraction and at the interval's bounds (model
+    inferences: they assume the gene's copy number holds at the variant, one mutant copy and
+    diploid normal cells)."""
     plasma = dna.sample_type(entry) == "plasma"
-    purity = _fraction(d.get("purity"))
-    cn = _cn_for(file, entry)
+    m = cn_match(file, entry)
+    purity, cn = m["purity"], m["copies"]
     out = []
     for v in good_variants(entry):
         alt, depth = v.get("alt"), v.get("depth")
@@ -288,26 +382,34 @@ def allele_fractions(file: PatientFile, entry) -> list[dict]:
         iv = dna.wilson(alt, depth) if reads else None
         copies = cn.get(v["gene"])
         rng = None if plasma else dna.clonal_range(purity, copies)
+        missing = [w for w, gone in (("purity not stated", purity is None),
+                                     ("copies at the gene not stated", copies is None),
+                                     ("read counts not stated", iv is None)) if gone]
         if plasma:
             fit = "not assessed: a plasma sample (cell-free DNA, not a share of tumor cells)"
-        elif purity is None or copies is None or iv is None:
-            fit = "not assessed: " + ", ".join(w for w, missing in (
-                ("purity not stated", purity is None), ("copies at the gene not stated",
-                                                        copies is None),
-                ("read counts not stated", iv is None)) if missing)
+        elif missing:
+            fit = "not assessed: " + ", ".join(missing)
+        elif rng is None:
+            fit = "not assessed: fewer than 1 copy at the gene"
         elif iv[1] < rng[0]:
             fit = "below the clonal range: possibly subclonal, or less tumor at this spot"
         elif iv[0] > rng[1]:
             fit = "above the clonal range: the purity or copy-number estimate may be off here"
         else:
             fit = "within the clonal range"
-        cell = (None if plasma or copies is None or vaf is None
-                else dna.ccf(vaf, purity, copies) if copies >= 1 else None)
+        cell = lo = hi = None
+        if not plasma and iv is not None:
+            cell, lo, hi = _ccf(vaf, purity, copies), _ccf(iv[0], purity, copies), \
+                _ccf(iv[1], purity, copies)
+        why = ("" if cell is not None else "a plasma sample" if plasma else
+               "no read counts" if iv is None else ", ".join(missing) or
+               "fewer than 1 copy at the gene")
         out.append({"gene": v["gene"], "change": v["change"], "alt": alt if reads else None,
                     "depth": depth if reads else None, "vaf": vaf,
                     "lo": iv[0] if iv else None, "hi": iv[1] if iv else None,
-                    "purity": purity, "copies": copies, "clonal_range": rng, "fit": fit,
-                    "ccf": cell,
+                    "purity": purity, "purity_from": m["purity_from"], "copies": copies,
+                    "copies_from": m["from"], "note": m["note"], "clonal_range": rng,
+                    "fit": fit, "ccf": cell, "ccf_low": lo, "ccf_high": hi, "ccf_why": why,
                     "evidence": {"reads": OBSERVED, "interval": INFERENCE, "fit": INFERENCE},
                     "assumptions": "Wilson 95% interval; ABSOLUTE relation (Carter et al. 2012):"
                                    " the gene's copy number at the variant, normal cells "
@@ -329,9 +431,11 @@ def latest_cn(file: PatientFile) -> dict:
 
 def pathway_map(file: PatientFile) -> list[dict]:
     """Per pathway of the file's cancer (``tumorkit.genesets.PATHWAYS``; none for a cancer with
-    no row): each gene "mutated" (a sequenced variant), its copy-number call when altered, "not
-    altered" when a test covered it with neither, else "not measured" (unknown, never normal),
-    with the sources and what each reports. A hypothesis: the grouping is the papers'."""
+    no row): each gene's mutation status ("mutated", "not found" where a panel listed it, else
+    "not measured") and copy-number status (its call where a copy-number row exists, else "not
+    measured"), kept apart, with the sources and what each reports. A null panel lists no gene:
+    any gene may have been tested, so a gene it did not report stays not measured. A hypothesis:
+    the grouping is the papers'."""
     sets = genesets.PATHWAYS.get(file.cancer, {})
     if not isinstance(sets, dict) or not sets:
         return []
@@ -342,7 +446,6 @@ def pathway_map(file: PatientFile) -> list[dict]:
             names = hits.setdefault(v["gene"], [])
             if f"{v['gene']} {v['change']}" not in names:
                 names.append(f"{v['gene']} {v['change']}")
-    any_gene = any(_d(e).get("panel") is None for e in tests)
     panels = {g for e in tests if isinstance(_d(e).get("panel"), (list, tuple))
               for g in _d(e)["panel"] if isinstance(g, str)}
     cn = latest_cn(file)
@@ -352,12 +455,19 @@ def pathway_map(file: PatientFile) -> list[dict]:
         nodes = []
         for g in pw.get("genes", ()):
             r = cn.get(g)
+            mutation = ("mutated" if g in hits else "not found" if g in panels
+                        else "not measured")
+            copy = (r["call_text"] if r and r["call"] is not None else
+                    "measured, not called" if r else "not measured")
             marks = (["mutated"] if g in hits else []) + (
                 [r["call_text"]] if r and r["call"] in ALTERED else [])
-            measured = g in hits or any_gene or g in panels or r is not None
-            nodes.append({"gene": g, "status": marks[0] if marks else
-                          "not altered" if measured else "not measured", "statuses": marks,
-                          "variants": hits.get(g, []), "copies": r["copies"] if r else None,
+            status = (marks[0] if marks else
+                      "not altered" if mutation != "not measured" and r else
+                      "not mutated; copy number not measured" if mutation == "not found" else
+                      "no copy-number change; mutations not measured" if r else "not measured")
+            nodes.append({"gene": g, "status": status, "statuses": marks, "mutation": mutation,
+                          "copy_number": copy, "variants": hits.get(g, []),
+                          "copies": r["copies"] if r else None,
                           "call": r["call_text"] if r else None})
         said = dict(says.get(name, ()))
         out.append({
@@ -404,10 +514,7 @@ def civic_items(file: PatientFile, gene: str, change: str | None = None) -> list
 def vep_item(file: PatientFile, gene: str, change: str) -> dict | None:
     """The latest active Ensembl VEP entry for this variant, matched by its HGVS name."""
     from tumorkit.evidence import hgvs  # another part's package: imported when needed
-    try:  # hgvs raises KeyError for a letter that is no amino acid (p.A1B): reported to the lead
-        name = hgvs(gene, change) if isinstance(gene, str) and isinstance(change, str) else None
-    except (KeyError, TypeError):
-        name = None
+    name = hgvs(gene, change) if isinstance(gene, str) and isinstance(change, str) else None
     found = None
     for e in file.active:
         d = _d(e)
@@ -421,8 +528,8 @@ def vep_lines(item: dict) -> list[str]:
     """One line for the consequence, one per score VEP returned (type-checked)."""
     cons = item.get("consequence") if isinstance(item.get("consequence"), str) else "?"
     impact = item.get("impact") if isinstance(item.get("impact"), str) else ""
-    lines = [f"consequence: {cons.replace('_', ' ')}" + (f", impact {impact}" if impact else "")
-             + ", Ensembl VEP"]
+    lines = [f"consequence: {cons[:40].replace('_', ' ')}"
+             + (f", impact {impact[:20]}" if impact else "") + ", Ensembl VEP"]
     scores = item.get("scores") if isinstance(item.get("scores"), dict) else {}
     for name, s in scores.items():
         if isinstance(s, dict) and finite(s.get("score")):
@@ -451,7 +558,8 @@ def search(file: PatientFile, query) -> dict:
     if q in CN_WORDS:
         out["genes"] = [r for r in cn.values() if r["call"] in CN_WORDS[q]]
         if not cn:
-            out["note"] = "no copy number in this file: the copy-number view cannot answer that"
+            out["note"] = "no gene-level copy number in this file: the copy-number view cannot " \
+                          "answer that"
         elif not out["genes"]:
             out["note"] = f"no measured gene is {q} here"
         return out
