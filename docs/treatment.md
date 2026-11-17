@@ -61,17 +61,23 @@ the line's reason says so.
 
 One limit that stating the drugs does not lift: a drug the kit counts as given alongside is
 never a line's drug, even where it is the treatment (a myeloma course recorded only as
-dexamethasone). Such a course is listed under its name with no drug and is placed by its dates.
-That is how the kit counts drugs so that one regimen written several ways reads the same; it
-says nothing about what the drug does.
+dexamethasone). Such a course is listed under its name with no drug and is placed by its dates:
+it joins the line running at its start, and it never starts a line (below). That is how the kit
+counts drugs so that one regimen written several ways reads the same; it says nothing about
+what the drug does.
+
+A course of local treatment recorded as a treatment entry ("Radiotherapy", "Surgery") is
+different: the reader cannot tell it from a course whose drugs are not named ("Chemotherapy"),
+so with no line to join it still starts one, with no drug named and its reason saying so. Record
+it as an event, or state `details.line`, to keep it out of the count.
 
 ## The functions
 
 | Function | Returns |
 |---|---|
-| `courses(file)` | each active treatment entry: name, drugs and `drugs_from` (above), start, end or "no stop date recorded", intent, the stated line, why it stopped, the entry id |
+| `courses(file)` | each active treatment entry: name, drugs and `drugs_from` (above), `alongside` (the drugs it names that are counted as given alongside), start, end or "no stop date recorded", intent, the stated line, why it stopped, the entry id |
 | `lines(file)` | the lines in order of their start: number, label, drugs, start, end or "no stop date recorded", the courses in it, how it was decided, its evidence label, the reasons for each placement, its `uncertainty_note`, and a note when only some courses state a line |
-| `durations(file)` | per line: days on treatment, days to the next line's start (or "open"), and why a course was left out of the arithmetic |
+| `durations(file)` | per line: days on treatment, days to the next line's start (or "open"), and why a course was left out of the arithmetic; after the lines, each course that is in no line, with its reason |
 | `swimmer(file)` | `bars` (the dated lines) and `marks` (typed events, response time points, raised marker alerts), each with date, day, label, entry ids and `on_line` (the bar running at its date) |
 | `rule_for(cancer)` | the `LineRule` applied to a file of that cancer |
 
@@ -92,6 +98,12 @@ says nothing about what the drug does.
 - A course with no start date and no stated line cannot be placed: `durations` lists it with the
   reason. A stated course with no start date stays in its line and is left out of the
   arithmetic.
+- A course that names only drugs given alongside (a bone agent, a corticosteroid, an antiemetic)
+  never starts a line. It joins the line running at its start when the rule would place it
+  there. With no line to join (it is the first course in the record, or the last line ended
+  longer ago than the rule's gap) it is in no line: `durations` lists it with the reason, the
+  summary counts it, and the swimmer draws no bar for it. So "Denosumab" recorded before
+  "Letrozole + palbociclib" leaves the endocrine course as line 1.
 
 ## The rules (`RULES`)
 

@@ -57,8 +57,8 @@ def test_a_course_from_each_entry():
     a, b = treatment.courses(f)
     assert a == {"id": "e0001", "name": "Carboplatin + Paclitaxel/ Pembrolizumab, ",
                  "drugs": ["carboplatin", "paclitaxel", "pembrolizumab"],
-                 "drugs_from": "recognised in the name", "start": day(0), "end": day(90),
-                 "intent": "palliative", "line": 1, "stopped_for": "progression"}
+                 "drugs_from": "recognised in the name", "alongside": [], "start": day(0),
+                 "end": day(90), "intent": "palliative", "line": 1, "stopped_for": "progression"}
     assert b["drugs"] == ["letrozole", "palbociclib"] and b["drugs_from"] == "stated"
     assert b["end"] == NO_STOP
     assert b["line"] is None and b["stopped_for"] is None and b["intent"] == ""
@@ -268,6 +268,38 @@ def test_a_premedication_is_not_a_lines_drug():
     # and a course that states only such a drug is read from its name, like an unstated one
     [c] = treatment.courses(make(tx("Docetaxel", 0, drugs=["Dexamethasone"])))
     assert (c["drugs"], c["drugs_from"]) == (["docetaxel"], "recognised in the name")
+    assert c["alongside"] == ["dexamethasone"]
+
+
+@pytest.mark.parametrize("bone", ["Denosumab", "Zoledronic acid 4 mg IV", "Xgeva"])
+def test_a_drug_given_alongside_never_starts_a_line(bone):
+    # the commonest course in metastatic breast cancer: a bone agent beside the endocrine line
+    after = make(tx("Letrozole + palbociclib", 0), tx(bone, 100))
+    [line] = treatment.lines(after)
+    assert line["drugs"] == ["letrozole", "palbociclib"] and len(line["courses"]) == 2
+    assert "is counted as given alongside), so it was placed by its dates alone" in \
+        " ".join(line["reasons"])
+    # recorded first, it has no line to join: it starts none and is listed outside the lines
+    before = make(tx(bone, 0), tx("Letrozole + palbociclib", 100))
+    [line] = treatment.lines(before)
+    assert (line["number"], line["drugs"]) == (1, ["letrozole", "palbociclib"])
+    assert [c["id"] for c in line["courses"]] == ["e0002"]
+    assert "e0002 starts it: no line began before it" in line["reasons"][0]
+    one, outside = treatment.durations(before)
+    assert (outside["line"], outside["course_ids"], outside["start"]) == (None, ["e0001"], day(0))
+    assert outside["days_on_treatment"] is None
+    assert "counted as given alongside, and no line was running at its start, so it starts no " \
+        "line" in outside["reasons"][0]
+    assert "1 course of drugs given alongside not placed in a line." in \
+        treatment.summary(before)["lines"]
+    assert [b["label"] for b in treatment.swimmer(before)["bars"]] == ["Line 1"]
+    assert [f.key for f in treatment.findings(before)] == ["treatment:line:1",
+                                                           "treatment:current"]
+    # long after a line ended it joins nothing either, and the next course is still line 2
+    late = make(tx("Docetaxel", 0, 60), tx(bone, 400), tx("Capecitabine", 420))
+    assert numbers(late) == [(1, ["docetaxel"]), (2, ["capecitabine"])]
+    # a course whose drugs the reader cannot tell (Chemotherapy) is still a line of its own
+    assert len(treatment.lines(make(tx("Docetaxel", 0, 60), tx("Chemotherapy", 250)))) == 2
 
 
 def test_a_course_with_no_drug_name_is_never_placed_silently():
@@ -519,7 +551,8 @@ def test_hand_edited_odd_details_do_not_crash():
            replace(f.entries[2], details={"type": ["progression"]})]
     g = replace(f, entries=tuple(odd))
     assert treatment.courses(g)[0] == {"id": "e0001", "name": "A", "drugs": ["a"],
-                                       "drugs_from": "split from the name", "start": day(0),
+                                       "drugs_from": "split from the name", "alongside": [],
+                                       "start": day(0),
                                        "end": day(30), "intent": "", "line": None,
                                        "stopped_for": None}
     assert treatment.courses(g)[1]["drugs"] == []

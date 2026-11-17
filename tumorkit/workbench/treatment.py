@@ -40,6 +40,8 @@ from tumorkit.workbench import Workbench, register
 
 STATED = "stated in the record"
 NO_STOP = "no stop date recorded"
+NO_DATE = ("no start date and no stated line: not placed in a line and left out of the "
+           "arithmetic")
 DRUGS_STATED, DRUGS_RECOGNISED, DRUGS_PARTLY, DRUGS_SPLIT, DRUGS_NONE = (
     "stated", "recognised in the name", "partly recognised in the name", "split from the name",
     "no drug name read")
@@ -96,8 +98,9 @@ def rule_for(cancer: str) -> LineRule:
     return next((r for r in RULES if name in {_plain(c) for c in r.cancers}), DEFAULT)
 
 
-def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
-    """(the drugs, how they were got). ``given`` (details.drugs) when it names a drug. Else the
+def _drugs(name, given, cancer: str) -> tuple[list[str], str, list[str]]:
+    """(the drugs, how they were got, the drugs given alongside that the course names).
+    ``given`` (details.drugs) when it names a drug. Else the
     course name is read by the kit's one reader of drug names (``tumorkit.drugs.read``): the
     anticancer agents it recognises (an alias as its generic name, a regimen as its drugs), and
     each part it could not read kept as one more drug name, so a drug the list does not hold is
@@ -108,21 +111,28 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
     not know is kept as stated."""
     from tumorkit.drugs import read  # doses, schedules, routes and joiners are its to drop
 
-    stated = []
+    stated, beside = [], []
     for n in given if isinstance(given, (list, tuple)) else ():
         if isinstance(n, str) and n.strip():
             got = read(n, cancer)
+            beside += got["alongside"]
             if got["agents"] or got["rest"] or not got["alongside"]:  # not only given alongside
                 stated += got["agents"] or [" ".join(n.lower().split())]
     if stated:
-        return list(dict.fromkeys(stated)), DRUGS_STATED
+        return list(dict.fromkeys(stated)), DRUGS_STATED, list(dict.fromkeys(beside))
     got = read(name, cancer)
     known = list(got["agents"])
     unknown = [" ".join(part.lower().split()) for part in got["rest"]]
     out = list(dict.fromkeys(known + [u for u in unknown if u]))
     how = (DRUGS_NONE if not out else DRUGS_PARTLY if known and unknown
            else DRUGS_RECOGNISED if known else DRUGS_SPLIT)
-    return out, how
+    return out, how, list(dict.fromkeys(beside + got["alongside"]))
+
+
+def _only_alongside(c: dict) -> str:
+    """"" unless course ``c`` names no drug of its own but names drugs given alongside; then
+    those names, each cut to 40 characters."""
+    return "" if c["drugs"] else ", ".join(d[:40] for d in c["alongside"])
 
 
 def _name_note(c: dict, line: dict | None = None) -> str:
@@ -130,8 +140,10 @@ def _name_note(c: dict, line: dict | None = None) -> str:
     compared ``line``, were read, or ""."""
     said = []
     if c["drugs_from"] == DRUGS_NONE:
-        said.append("no anticancer drug name could be read from the course name, so it was "
-                    "placed by its dates alone")
+        beside = _only_alongside(c)
+        said.append("no anticancer drug name could be read from the course name"
+                    + (f" ({beside} is counted as given alongside)" if beside else "")
+                    + ", so it was placed by its dates alone")
     unsure = [x["id"] for x in [c] + (line["courses"] if line else [])
               if x["drugs_from"] in (DRUGS_PARTLY, DRUGS_SPLIT)]
     if unsure:
@@ -143,14 +155,16 @@ def _name_note(c: dict, line: dict | None = None) -> str:
 def courses(file: PatientFile) -> list[dict]:
     """Each active treatment entry as a course, in date order (undated last). ``drugs_from``
     says how its drugs were got: stated, recognised in the name, partly recognised in the name,
-    split from the name, or no drug name read."""
+    split from the name, or no drug name read. ``alongside`` lists the drugs it names that the
+    kit counts as given alongside (never among ``drugs``)."""
     out = []
     for e in by_date(x for x in file.active if x.kind == "treatment"):
         d = e.details if isinstance(e.details, dict) else {}
         line, stop, intent = d.get("line"), d.get("stopped_for"), d.get("intent")
-        drugs, drugs_from = _drugs(e.name, d.get("drugs"), file.cancer)
+        drugs, drugs_from, alongside = _drugs(e.name, d.get("drugs"), file.cancer)
         out.append({
             "id": e.id, "name": e.name, "drugs": drugs, "drugs_from": drugs_from,
+            "alongside": alongside,
             "start": e.date if is_date(e.date) else None,
             "end": e.end_date if is_date(e.end_date) else NO_STOP,
             "intent": intent.strip() if isinstance(intent, str) else "",
@@ -196,7 +210,9 @@ def _line(number, how: str, first: dict) -> dict:
 def lines(file: PatientFile) -> list[dict]:
     """The lines of therapy in order of their start (undated last): number (None when the
     record's own numbers leave no room for it), drugs, start, end or NO_STOP, the courses in
-    it, how it was decided and its evidence label."""
+    it, how it was decided and its evidence label. A course that names only drugs given
+    alongside (a bone agent, a corticosteroid) joins the line running at its date and never
+    starts one: with no line to join it is left out of the lines (``durations`` lists it)."""
     cs = courses(file)
     rule = rule_for(file.cancer)
     stated: dict = {}
@@ -217,7 +233,9 @@ def lines(file: PatientFile) -> list[dict]:
     for c in unstated:  # in start order
         before = [x for x in out if x["start"] and x["start"] <= c["start"]]
         current = max(before, key=lambda x: x["start"]) if before else None
-        why = _new_line_because(current, c, rule) if current else "the first course in the record"
+        why = _new_line_because(current, c, rule) if current else "no line began before it"
+        if why and _only_alongside(c):
+            continue  # a drug given alongside starts no line of therapy
         if why:
             x = _line(None, f"reconstructed by {rule.name}", c)
             x["reasons"].append(f"{c['id']} starts it: {why}{_name_note(c, current)}")
@@ -271,9 +289,15 @@ def _label(x: dict) -> str:
     return f"Unnumbered line ({x['courses'][0]['id']})"
 
 
-def _unplaced(file: PatientFile) -> list[dict]:
-    """Courses with no start date and no stated line: no rule can place them."""
-    return [c for c in courses(file) if c["start"] is None and c["line"] is None]
+def _unplaced(file: PatientFile, ls: list[dict]) -> list[dict]:
+    """The courses in none of the lines ``ls``, each with ``why``: no start date and no stated
+    line (no rule can place it), or only drugs given alongside and no line to join."""
+    placed = {c["id"] for x in ls for c in x["courses"]}
+    return [{**c, "why": NO_DATE if c["start"] is None else
+             f"names only {_only_alongside(c)}, counted as given alongside, and no line was "
+             "running at its start, so it starts no line: not placed in a line and left out of "
+             "the arithmetic"}
+            for c in courses(file) if c["id"] not in placed]
 
 
 def _last_date(file: PatientFile):
@@ -314,19 +338,19 @@ def _durations(file: PatientFile, ls: list[dict]) -> list[dict]:
                                           f"{show_date(file, after['start'])}; this line's stop "
                                           "is not recorded")
         out.append(row)
-    for c in _unplaced(file):
-        out.append({"line": None, "label": f"Course {c['name'][:40]}", "start": None,
+    for c in _unplaced(file, ls):
+        out.append({"line": None, "label": f"Course {c['name'][:40]}", "start": c["start"],
                     "end": c["end"], "ongoing": False, "days_on_treatment": None,
                     "days_to_next": None, "next": "open", "course_ids": [c["id"]],
-                    "reasons": ["no start date and no stated line: not placed in a line and "
-                                "left out of the arithmetic"]})
+                    "reasons": [c["why"]]})
     return out
 
 
 def durations(file: PatientFile) -> list[dict]:
     """Per line: days on treatment, and days from its start to the next line's start ("open"
     when there is none). A line with no stop date recorded is measured to the file's last dated
-    entry and says so (``ongoing`` is true). A course with no start date is listed with the
+    entry and says so (``ongoing`` is true). A course in no line (no start date and no stated
+    line, or only drugs given alongside with no line to join) is listed after the lines with the
     reason it is left out of the arithmetic."""
     return _durations(file, lines(file))
 
@@ -451,11 +475,15 @@ def summary(file: PatientFile) -> dict:
     on = [x for x in ls if x["start"] and x["end"] == NO_STOP]
     now = (f", {max(on, key=lambda y: y['start'])['label']} with no stop date recorded" if on
            else ", every line with a stop date")
-    unplaced = _unplaced(file)
+    unplaced = _unplaced(file, ls)
+    undated = sum(1 for c in unplaced if c["start"] is None)
     notes = [ls[0]["note"]] if ls and ls[0]["note"] else []
-    if unplaced:
-        notes.append(f"{count(len(unplaced), 'course', 'courses')} without a start date not "
-                     "placed in a line.")
+    if undated:
+        notes.append(f"{count(undated, 'course', 'courses')} without a start date not placed in "
+                     "a line.")
+    if len(unplaced) > undated:
+        notes.append(f"{count(len(unplaced) - undated, 'course', 'courses')} of drugs given "
+                     "alongside not placed in a line.")
     return {"headline": count(len(ls), "line of therapy", "lines of therapy") + now,
             "lines": [f.text for f in findings(file)] + notes, "count": len(cs)}
 
