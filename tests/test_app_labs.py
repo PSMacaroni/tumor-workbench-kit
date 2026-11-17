@@ -102,7 +102,8 @@ def test_the_marker_rules_block_on_the_synthetic_patients(tmp_path, monkeypatch)
     shown = text(run(tmp_path, monkeypatch, "SYN-BREAST-001"))
     block = shown.split("Marker rules")[1].split("Treatment windows")[0]
     assert "EGTM breast" in block and "met, not confirmed" in block
-    assert "drugs given alongside included" in shown and "count from the lines of" in block
+    assert "drugs given alongside included" in shown and "count from the lines of" not in block
+    assert "compares the latest two dated values and counts from no line" in block
     assert "second specimen within a month" in block and "not a radiological finding" in block
     crc = text(run(tmp_path, monkeypatch, "SYN-CRC-001"))
     assert "No marker rule is shipped for colorectal cancer" in crc and "PCWG3" in crc
@@ -130,6 +131,7 @@ def test_the_marker_rules_block_on_a_prostate_file(tmp_path, monkeypatch):
     block = shown.split("Marker rules")[1].split("Treatment windows")[0]
     assert "PCWG3 PSA after decline" in block and "met and confirmed" in block
     assert "does not apply" in block and "PSA doubling time inputs (PCWG3)" in block
+    assert "count from the lines of therapy" in block
     assert "5 consecutive values of at least 0.2 ng/mL over 140 days meet PCWG3's inputs" in block
     first = shown.split("Look here first")[1].split("Values over time")[0]
     assert "castration-resistant prostate cancer) met and confirmed by the marker rule" in first

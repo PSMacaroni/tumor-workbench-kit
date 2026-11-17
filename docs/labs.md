@@ -45,7 +45,9 @@ a percent, a multiple or an absolute amount with its unit, a time after the star
 before which a value does not count, a confirmation (a later value at least so many days
 later, at most so many, that still meets the rule, every value on the way meeting it too), and
 the course it applies to (after a fall below the baseline, with none, a baseline raised or not).
-A rule applies only to files whose cancer is one its source covers (`rules_for(cancer)`); a
+A rule applies only to files whose cancer is one its source covers (`rules_for(cancer)`, names
+compared without case, brackets, hyphens or extra spaces, so "Prostate cancer (castration
+resistant)" is a castration-resistant prostate file); a
 file of another cancer gets none, and the page says why.
 
 `assess(file)` gives, for each rule of the file's cancer, each of its markers with a dated

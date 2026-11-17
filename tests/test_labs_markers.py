@@ -310,9 +310,14 @@ def test_eln_3_months_12_then_8_percent_is_a_warning_not_failure():
            if x.key == "labs:BCR-ABL1:marker:ELN 3 months"]
     assert a.trust == "moderate" and "1 to 3 months later" in a.why_trust
     assert "One recorded value, not confirmed:" in a.why_trust and "not yet" not in a.why_trust
-    assert "not confirmed as failure" in r["reason"]
+    assert f"not confirmed as failure: 8 % IS on {day(140)} is not above 10 % IS, 49 days later" \
+        in r["reason"]
     late = row(bcr([(91, 11.0), (183, 11.0)]), "ELN 3 months")   # 92 days: outside 1-3 months
     assert late["category"] == "warning" and late["confirmation"] == "broken"
+    assert f"11 % IS on {day(183)} is 92 days later, after the 30 to 91 day window" in \
+        late["reason"]
+    soon = row(bcr([(91, 12.0), (105, 9.0)]), "ELN 3 months")
+    assert f"9 % IS on {day(105)} is not above 10 % IS, 14 days later" in soon["reason"]
     waiting = row(bcr([(91, 12.0)]), "ELN 3 months")
     assert waiting["confirmation"] == "pending" and "(none yet)" in waiting["reason"]
     failure = row(bcr([(91, 12.0), (140, 11.0)]), "ELN 3 months")
@@ -505,11 +510,24 @@ def test_the_pretreatment_value_is_given_with_its_date_and_age():
     assert f"the pretreatment value is 10 ng/mL on {day(-7)}, 7 days before the line's start" in \
         r["reason"]
     assert "however long before" in labs_markers.START_SOURCE.cite
+    same_day = row(series("PSA", "prostate", [(0, 10), (85, 13)]), "PCWG3 PSA no decline")
+    assert f"the pretreatment value is 10 ng/mL on {day(0)}, on the line's start day" in \
+        same_day["reason"] and "0 days" not in same_day["reason"]
+
+
+@pytest.mark.parametrize("name", ["Prostate cancer (castration resistant)",
+                                  "castration resistant prostate cancer",
+                                  "Castration-Resistant  Prostate Cancer"])
+def test_cancer_names_match_without_case_brackets_or_hyphens(name):
+    r = row(series("PSA", name, [(-7, 10), (85, 13)]), "PCWG3 PSA no decline")
+    assert r["status"] == "met" and "does not say whether" not in r["text"]
+    assert labs_markers.doubling_inputs(series("PSA", name, [(0, 2.0)])) is not None
 
 
 def test_the_imwg_row_states_the_kits_two_readings():
     text = labs_markers.RULES[7].text("multiple myeloma")
     assert "lowest confirmed response value" in text and "a path of its own" in text
+    assert "usual" not in text
 
 
 def test_a_withdrawn_value_stops_counting_and_an_older_version_is_as_it_was():

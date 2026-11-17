@@ -19,6 +19,7 @@ library only.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -41,7 +42,8 @@ MET = STATUSES[:3]  # "met": the criteria state no confirmation, so one value me
 NO_CONFIRMATION = "the criteria state no confirmation"
 
 PROSTATE = ("prostate", "prostate cancer", "prostate adenocarcinoma",
-            "castration-resistant prostate cancer", "crpc", "mcrpc", "nmcrpc")
+            "castration-resistant prostate cancer", "prostate cancer (castration-resistant)",
+            "crpc", "mcrpc", "nmcrpc")
 OVARIAN = ("ovarian", "ovarian cancer", "ovary", "epithelial ovarian cancer",
            "high-grade serous ovarian cancer", "fallopian tube", "fallopian tube cancer",
            "primary peritoneal", "primary peritoneal cancer")
@@ -140,7 +142,8 @@ class MarkerRule:
 
     def text(self, cancer: str = "") -> str:
         """The rule in plain words, for a file of ``cancer``."""
-        tail = (f" ({self.scope})" if self.scope and cancer not in self.scope_names else "") + (
+        tail = (f" ({self.scope})" if self.scope and not _covers(self.scope_names, cancer)
+                else "") + (
             f"; the kit's reading: {self.reading}" if self.reading else "")
         return self._text() + tail
 
@@ -199,7 +202,8 @@ class MarkerRule:
         return out
 
 
-CRPC = ("castration-resistant prostate cancer", "crpc", "mcrpc", "nmcrpc")
+CRPC = ("castration-resistant prostate cancer", "prostate cancer (castration-resistant)", "crpc",
+        "mcrpc", "nmcrpc")
 PCWG3_SCOPE = ("PCWG3 is the criteria of trials in castration-resistant prostate cancer; the "
                "record does not say whether the disease is castration-resistant")
 GCIG_EXCLUDES = ("GCIG also leaves out samples taken after mouse antibodies or within 28 days of "
@@ -255,7 +259,7 @@ RULES = [
         reading="IMWG 2016 measures from the lowest confirmed response value, and the kit takes "
                 "the lowest value from the baseline on, confirmed or not. IMWG 2016 lists the "
                 "1 g/dL clause under the 25 percent lead-in, and the kit reads it as a path of "
-                "its own, the usual reading"),
+                "its own"),
     MarkerRule(
         "ELN 3 months", ("BCR-ABL1",), CML, "milestone", None, ELN,
         "primary: Hochhaus et al. 2020, Table 4, from the Europe PMC full text of PMC7214240, "
@@ -286,9 +290,19 @@ PSADT = {"analyte": "PSA", "cancers": PROSTATE, "values": 3, "at_least": 0.2, "u
                  "be included, which the kit does not check"}
 
 
+def _plain(name) -> str:
+    """A cancer's name compared without case, brackets, hyphens or extra spaces."""
+    return " ".join(re.sub(r"[()\[\]-]", " ", name.lower()).split()) if isinstance(name, str) \
+        else ""
+
+
+def _covers(names, cancer) -> bool:
+    return _plain(cancer) in {_plain(n) for n in names}
+
+
 def rules_for(cancer: str) -> list[MarkerRule]:
-    """The marker rules whose source covers ``cancer``."""
-    return [r for r in RULES if cancer in r.cancers]
+    """The marker rules whose source covers ``cancer`` (names compared by ``_plain``)."""
+    return [r for r in RULES if _covers(r.cancers, cancer)]
 
 
 def _days(a: str, b: str) -> int:
@@ -461,11 +475,14 @@ def _milestone(file, rule, analyte, on, start, more) -> dict:
             category, values = "failure", [v, w]
             note = f"; confirmed above {rule.absolute:g} by {_p(file, w)}"
         elif state == "broken":
-            note = (f"; not confirmed as failure: {_p(file, w)} is not above {rule.absolute:g} "
-                    f"{rule.confirm_days} to {rule.confirm_within_days} days later")
+            d, limit = _days(v["date"], w["date"]), f"{rule.absolute:g} {rule.unit}"
+            cause = (f"is {d} days later, after the {rule.confirm_days} to "
+                     f"{rule.confirm_within_days} day window" if d > rule.confirm_within_days
+                     else f"is not above {limit}, {count(d, 'day', 'days')} later")
+            note = f"; not confirmed as failure: {_p(file, w)} {cause}"
         else:
             note = (f"; failure if a value {rule.confirm_days} to {rule.confirm_within_days} "
-                    f"days later is also above {rule.absolute:g} (none yet)")
+                    f"days later is also above {rule.absolute:g} {rule.unit} (none yet)")
     return _row(rule, analyte, "met" if category == "optimal" else "not met",
                 f"{_p(file, v)}, day {_days(start, v['date'])} after the line's start: {category} "
                 f"by {rule.says}{note}", category=category, values=values, event_date=v["date"],
@@ -589,9 +606,10 @@ def _notes(file, row: dict, values: int, limits: int, undated: int) -> str:
     out = []
     base, a = row["baseline"], row["analyte"]
     if base and row["start"]:
+        age = _days(base["date"], row["start"])
         out.append(f"the pretreatment value is {_p(file, base)}, "
-                   f"{count(_days(base['date'], row['start']), 'day', 'days')} before the line's "
-                   "start")
+                   + (f"{count(age, 'day', 'days')} before the line's start" if age
+                      else "on the line's start day"))
     if values:
         out.append(f"{count(values, 'value', 'values')} of {a} left out (not a finite number or "
                    "not an ISO date)")
@@ -647,7 +665,7 @@ def doubling_inputs(file: PatientFile) -> dict | None:
     from tumorkit.workbench import labs, labs_kinetics
 
     s = PSADT
-    if file.cancer not in s["cancers"]:
+    if not _covers(s["cancers"], file.cancer):
         return None
     dated = [p for p in labs.series(file).get(s["analyte"], []) if p["date"]]
     rule = MarkerRule("PCWG3 PSADT inputs", (s["analyte"],), s["cancers"], "progression", None,

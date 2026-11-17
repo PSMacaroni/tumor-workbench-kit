@@ -251,15 +251,18 @@ def _markers(file, analytes: list[str]) -> None:
     rows = [r for r in labs_markers.assess(file)
             if r["analyte"] in analytes or r["analyte"] not in labs.series(file)]
     ui.table(_marker_rows(file, rows), empty="No marker rule matches this search.")
+    lines = any(r.reference != "previous" for r in labs_markers.rules_for(file.cancer))
+    start = ("The rows count from the lines of therapy (as the Treatment workbench reconstructs "
+             "them, a drug given alongside starting none), not from the treatment windows below. "
+             "Line from: the start of the line the rule counts from; an earlier line is listed "
+             f"when it holds values. {ui.source(labs_markers.START_SOURCE)}" if lines else
+             "The rule here compares the latest two dated values and counts from no line of "
+             "therapy.")
     st.caption(f"{ui.evidence('observed')} recorded values against a published marker rule, for "
                "clinician review. A marker rule is not a radiological finding. Reference: the "
                "value the rule compares with (the previous value, the nadir, the baseline or the "
                "upper limit). Event date: the first value that meets the rule. Met: one value "
-               "meets criteria that state no confirmation. The rows count from the lines of "
-               "therapy (as the Treatment workbench reconstructs them, a drug given alongside "
-               "starting none), not from the treatment windows below. Line from: the start of "
-               "the line the rule counts from; an earlier line is listed when it holds values. "
-               f"{ui.source(labs_markers.START_SOURCE)}")
+               f"meets criteria that state no confirmation. {start}")
     d = labs_markers.doubling_inputs(file)
     if d is None:
         return
