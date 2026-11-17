@@ -238,18 +238,36 @@ def test_an_abbreviation_or_a_brand_name_reads_as_its_generic_name():
                                     tx("Trastuzumab + Pertuzumab", 100)))) == 1
 
 
-def test_a_premedication_starts_no_line():
+def test_a_stated_drug_and_the_same_drug_read_from_a_name_are_one_drug():
+    # details.drugs goes through the same reader, so a stated brand name or abbreviation matches
+    f = make(tx("Course 1", 0, 60, drugs=["Herceptin"]), tx("Herceptin", 100))
+    [line] = treatment.lines(f)
+    assert line["drugs"] == ["trastuzumab"]
+    assert treatment.courses(f)[0]["drugs_from"] == "stated"
+    g = make(tx("Course 1", 0, 60, drugs=["5-FU", "Drugx"]), tx("Fluorouracil", 100))
+    assert treatment.lines(g)[0]["drugs"] == ["fluorouracil", "drugx"]  # an unknown name is kept
+    assert len(treatment.lines(g)) == 1
+
+
+def test_a_premedication_is_not_a_lines_drug():
     f = make(tx("Docetaxel", 0, 60), tx("Docetaxel with dexamethasone premedication", 100))
     [line] = treatment.lines(f)
     assert line["drugs"] == ["docetaxel"]
+    # named on its own, a drug given alongside is a course with no anticancer drug: it is
+    # placed by its dates, and its reason says so
+    g = make(tx("Docetaxel", 0, 60), tx("Dexamethasone", 10))
+    [line] = treatment.lines(g)
+    assert line["drugs"] == ["docetaxel"]
+    assert any("no anticancer drug name could be read" in r for r in line["reasons"])
 
 
 def test_a_course_with_no_drug_name_is_never_placed_silently():
     f = make(tx("Docetaxel", 0, 60), tx("100 mg", 10))
     [line] = treatment.lines(f)
     assert treatment.courses(f)[1]["drugs_from"] == "no drug name read"
-    assert any(r.startswith("e0002 belongs to it") and "no drug name could be read from the "
-               "course name, so it was placed by its dates alone" in r for r in line["reasons"])
+    assert any(r.startswith("e0002 belongs to it") and "no anticancer drug name could be read "
+               "from the course name, so it was placed by its dates alone" in r
+               for r in line["reasons"])
 
 
 R, P, S = "recognised in the name", "partly recognised in the name", "split from the name"
@@ -350,7 +368,8 @@ def test_a_course_that_names_no_drug_is_placed_by_its_dates_and_says_so():
     f = make(tx("Docetaxel", 0, 60), tx("Radiotherapy", 70, 80), tx("Chemotherapy", 250))
     one, two = treatment.lines(f)
     assert one["drugs"] == ["docetaxel"] and two["drugs"] == []
-    said = "no drug name could be read from the course name, so it was placed by its dates alone"
+    said = ("no anticancer drug name could be read from the course name, so it was placed by its "
+            "dates alone")
     assert any(r.startswith("e0002 belongs to it") and said in r for r in one["reasons"])
     assert two["reasons"][0].startswith("e0003 starts it") and said in two["reasons"][0]
     shown = " ".join(x.text for x in treatment.findings(f))

@@ -31,7 +31,12 @@ Otherwise the course name is read by the kit's one reader of drug names, `tumork
 - Doses, units, schedules, cycles, routes, joining words, diluents and a trial arm's label are
   the reader's to drop, so "Paclitaxel 80 mg/m2 weekly" then "Paclitaxel 175 mg/m2 q3w" is one
   drug and one line.
-- A supportive drug named on its own (a premedication) is not a line's drug and starts no line.
+- A drug the reader counts as given alongside (a premedication, a corticosteroid, folinic acid)
+  is not a line's drug. A course that names only such a drug is treated like a course with no
+  drug: it is placed by its dates, and its reason says no anticancer drug name could be read.
+- A name stated in `details.drugs` goes through the same reader, so a stated "Herceptin" and a
+  course named "Herceptin" are one drug. A stated name the reader does not know is kept as
+  stated.
 - Each part of the name the reader could not read is kept as one more drug name, so a drug the
   list does not hold is not lost.
 

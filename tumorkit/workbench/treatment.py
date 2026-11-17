@@ -101,14 +101,17 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
     course name is read by the kit's one reader of drug names (``tumorkit.drugs.read``): the
     anticancer agents it recognises (an alias as its generic name, a regimen as its drugs), and
     each part it could not read kept as one more drug name, so a drug the list does not hold is
-    kept. A supportive drug named on its own (a premedication) is not a line's drug."""
+    kept. A drug the reader counts as given alongside (a premedication) is not a line's drug.
+    A stated name goes through the same reader, so a stated "Herceptin" and a course named
+    "Herceptin" are one drug; a stated name the reader does not know is kept as stated."""
     from tumorkit.drugs import read  # doses, schedules, routes and joiners are its to drop
 
-    stated = (list(dict.fromkeys(n.strip().lower() for n in given
-                                 if isinstance(n, str) and n.strip()))
-              if isinstance(given, (list, tuple)) else [])
+    stated = []
+    for n in given if isinstance(given, (list, tuple)) else ():
+        if isinstance(n, str) and n.strip():
+            stated += read(n, cancer)["agents"] or [" ".join(n.lower().split())]
     if stated:
-        return stated, DRUGS_STATED
+        return list(dict.fromkeys(stated)), DRUGS_STATED
     got = read(name, cancer)
     known = list(got["agents"])
     unknown = [" ".join(part.lower().split()) for part in got["rest"]]
@@ -123,8 +126,8 @@ def _name_note(c: dict, line: dict | None = None) -> str:
     compared ``line``, were read, or ""."""
     said = []
     if c["drugs_from"] == DRUGS_NONE:
-        said.append("no drug name could be read from the course name, so it was placed by its "
-                    "dates alone")
+        said.append("no anticancer drug name could be read from the course name, so it was "
+                    "placed by its dates alone")
     unsure = [x["id"] for x in [c] + (line["courses"] if line else [])
               if x["drugs_from"] in (DRUGS_PARTLY, DRUGS_SPLIT)]
     if unsure:
