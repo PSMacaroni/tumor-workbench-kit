@@ -530,6 +530,31 @@ def test_the_imwg_row_states_the_kits_two_readings():
     assert "usual" not in text
 
 
+# --- fix round 4 ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", ["(breast)", "breast-"])
+def test_the_rise_rule_and_the_marker_rule_match_an_odd_name_alike(name):
+    f = make(name, [lab("CA 15-3", 30 * i, v, "U/mL", 30.0) for i, v in enumerate([28, 44])],
+             treated=False)
+    assert labs.rise_rules_for(f.cancer) == labs.RULES
+    assert row(f, "EGTM breast")["status"] == "met, not confirmed"
+    assert [a.key for a in labs.WORKBENCH.alerts(f)] == ["labs:CA 15-3:rise:EGTM breast"]
+
+
+def test_the_marker_table_has_no_line_column_without_a_line():
+    from app.views import labs as view
+
+    rows = view._marker_rows(breast([28, 44]), labs_markers.assess(breast([28, 44])))
+    assert rows and all("Line from" not in r for r in rows)
+    f = after_decline((112, 6.0))
+    assert all("Line from" in r for r in view._marker_rows(f, labs_markers.assess(f)))
+
+
+def test_a_confirmed_3_month_failure_gives_the_limit_its_unit():
+    r = row(bcr([(91, 12.0), (140, 11.0)]), "ELN 3 months")
+    assert f"confirmed above 10 % IS by 11 % IS on {day(140)}" in r["reason"]
+
+
 def test_a_withdrawn_value_stops_counting_and_an_older_version_is_as_it_was():
     f = after_decline((112, 6.0), (133, 6.5))
     g = add_version(f, withdraw=["e0006"], event="wrong specimen", now=NOW)

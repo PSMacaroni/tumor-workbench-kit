@@ -142,7 +142,7 @@ class MarkerRule:
 
     def text(self, cancer: str = "") -> str:
         """The rule in plain words, for a file of ``cancer``."""
-        tail = (f" ({self.scope})" if self.scope and not _covers(self.scope_names, cancer)
+        tail = (f" ({self.scope})" if self.scope and not covers(self.scope_names, cancer)
                 else "") + (
             f"; the kit's reading: {self.reading}" if self.reading else "")
         return self._text() + tail
@@ -296,13 +296,15 @@ def _plain(name) -> str:
         else ""
 
 
-def _covers(names, cancer) -> bool:
+def covers(names, cancer) -> bool:
+    """Whether ``cancer`` is one of ``names``, compared by ``_plain`` (the one name match for
+    the marker rules and ``labs.rise_rules_for``)."""
     return _plain(cancer) in {_plain(n) for n in names}
 
 
 def rules_for(cancer: str) -> list[MarkerRule]:
     """The marker rules whose source covers ``cancer`` (names compared by ``_plain``)."""
-    return [r for r in RULES if _covers(r.cancers, cancer)]
+    return [r for r in RULES if covers(r.cancers, cancer)]
 
 
 def _days(a: str, b: str) -> int:
@@ -473,7 +475,7 @@ def _milestone(file, rule, analyte, on, start, more) -> dict:
         state, w = _confirm(rule, i, on, lambda p: p["value"] > rule.absolute)
         if state == "confirmed":
             category, values = "failure", [v, w]
-            note = f"; confirmed above {rule.absolute:g} by {_p(file, w)}"
+            note = f"; confirmed above {rule.absolute:g} {rule.unit} by {_p(file, w)}"
         elif state == "broken":
             d, limit = _days(v["date"], w["date"]), f"{rule.absolute:g} {rule.unit}"
             cause = (f"is {d} days later, after the {rule.confirm_days} to "
@@ -665,7 +667,7 @@ def doubling_inputs(file: PatientFile) -> dict | None:
     from tumorkit.workbench import labs, labs_kinetics
 
     s = PSADT
-    if not _covers(s["cancers"], file.cancer):
+    if not covers(s["cancers"], file.cancer):
         return None
     dated = [p for p in labs.series(file).get(s["analyte"], []) if p["date"]]
     rule = MarkerRule("PCWG3 PSADT inputs", (s["analyte"],), s["cancers"], "progression", None,

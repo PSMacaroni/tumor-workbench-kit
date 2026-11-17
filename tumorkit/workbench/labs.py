@@ -60,8 +60,9 @@ RULES = [RiseRule(m.analytes, m.pct, m.needs_above_interval, m.source, m.cancers
 
 
 def rise_rules_for(cancer: str) -> list[RiseRule]:
-    """The rise rules whose source covers ``cancer``."""
-    return [r for r in RULES if cancer in r.cancers]
+    """The rise rules whose source covers ``cancer``, names matched as the marker rules match
+    them (``labs_markers.covers``)."""
+    return [r for r in RULES if labs_markers.covers(r.cancers, cancer)]
 
 
 def _flag(value, low, high) -> str:

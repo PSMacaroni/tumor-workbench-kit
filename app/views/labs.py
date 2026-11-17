@@ -237,6 +237,8 @@ def _marker_rows(file, rows: list[dict]) -> list[dict]:
             if r["lowest_pct"] is not None else "",
             "Why": ui.esc(r["reason"]), "The rule asks": ui.esc(rule.asks),
             "Read in": ui.esc(rule.read_in), "Source": ui.source(rule.source)})
+    if not any(r["start"] for r in rows):  # EGTM alone counts from no line: no empty column
+        out = [{k: v for k, v in x.items() if k != "Line from"} for x in out]
     return out
 
 
