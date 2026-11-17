@@ -130,8 +130,8 @@ def test_the_marker_rules_block_on_a_prostate_file(tmp_path, monkeypatch):
     assert "PCWG3 PSA after decline" in block and "met and confirmed" in block
     assert "does not apply" in block and "PSA doubling time inputs (PCWG3)" in block
     assert "5 consecutive values of at least 0.2 ng/mL over 140 days meet PCWG3's inputs" in block
-    assert "PSA progression (PCWG3) met and confirmed by the marker rule" in shown.split(
-        "Look here first")[1].split("Values over time")[0]
+    first = shown.split("Look here first")[1].split("Values over time")[0]
+    assert "castration-resistant prostate cancer) met and confirmed by the marker rule" in first
 
 
 def test_a_spreadsheet_formula_in_the_csv_is_quoted():

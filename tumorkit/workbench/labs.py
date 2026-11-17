@@ -28,6 +28,8 @@ from tumorkit.model import (
     Source,
     by_date,
     count,
+    finite,
+    is_date,
     show_date,
 )
 from tumorkit.workbench import Workbench, labs_grades, labs_kinetics, labs_markers, register
@@ -72,16 +74,59 @@ def _flag(value, low, high) -> str:
     return "in range"
 
 
+def _refused(e) -> str:
+    """Why a lab entry is left out of every series, or "" (a file changed by hand or in memory:
+    the model refuses these when a version is added or a file is loaded)."""
+    d = e.details
+    if not isinstance(d, dict):
+        return "its details are not an object"
+    if not finite(d.get("value")):
+        return f"its value {str(d.get('value'))[:40]!r} is not a finite number"
+    if e.date is not None and not is_date(e.date):
+        return f"its date {str(e.date)[:40]!r} is not an ISO date"
+    return ""
+
+
+def _limit(x):
+    return x if finite(x) else None
+
+
+def _name(e) -> str:
+    name = e.details.get("analyte") if isinstance(e.details, dict) else None
+    return name if isinstance(name, str) and name.strip() else e.name
+
+
+def left_out(file: PatientFile) -> list[dict]:
+    """Each lab entry ``series`` leaves out (``value_left_out`` 1), or whose limit it leaves out
+    (0), with its analyte and the reason."""
+    out = []
+    for e in file.active:
+        if e.kind != "lab":
+            continue
+        why, gone = _refused(e), 1
+        if not why:
+            bad = [k for k in ("low", "high") if e.details.get(k) is not None
+                   and _limit(e.details[k]) is None]
+            why, gone = (f"its {' and '.join(bad)} limit is not a finite number: the value is "
+                         "compared without it" if bad else ""), 0
+        if why:
+            out.append({"entry_id": e.id, "analyte": _name(e), "reason": why,
+                        "value_left_out": gone})
+    return out
+
+
 def series(file: PatientFile) -> dict[str, list[dict]]:
-    """Each analyte's values in date order (undated last)."""
+    """Each analyte's values in date order (undated last). An entry ``left_out`` names is not
+    in it, and a limit that is not a finite number is None (never compared)."""
     out: dict[str, list[dict]] = {}
-    for e in by_date(x for x in file.active if x.kind == "lab"):
+    for e in by_date(x for x in file.active if x.kind == "lab" and not _refused(x)):
         d = e.details
-        out.setdefault(d.get("analyte") or e.name, []).append({
-            "date": e.date, "value": d["value"], "unit": d.get("unit", ""), "low": d.get("low"),
-            "high": d.get("high"), "ref_source": d.get("ref_source", ""),
+        low, high = _limit(d.get("low")), _limit(d.get("high"))
+        out.setdefault(_name(e), []).append({
+            "date": e.date, "value": d["value"], "unit": d.get("unit", ""), "low": low,
+            "high": high, "ref_source": d.get("ref_source", ""),
             "ref_cite": d.get("ref_cite", ""), "entry_id": e.id,
-            "flag": _flag(d["value"], d.get("low"), d.get("high"))})
+            "flag": _flag(d["value"], low, high)})
     return out
 
 
@@ -350,7 +395,7 @@ def alerts(file: PatientFile) -> list[Alert]:
         f"labs:{analyte}:rise:{rule.name}")
         for analyte, rule, _before, after, pct in _rises(file)]
     out += labs_markers.findings_and_alerts(file)[1]
-    latest ={a: (_dated(points) or points)[-1]["entry_id"] for a, points in series(file).items()}
+    latest = {a: (_dated(points) or points)[-1]["entry_id"] for a, points in series(file).items()}
     for r in _graded(file):  # the latest value of each analyte; earlier ones stay findings
         g, p = r["grade"], r["point"]
         if g["grade"] >= GRADE_ALERT and p["entry_id"] == latest[r["analyte"]]:

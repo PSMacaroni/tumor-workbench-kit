@@ -55,7 +55,7 @@ def test_each_rule_applies_only_to_the_cancers_its_source_covers():
     assert labs_markers.rules_for("colorectal") == []
     for r in labs_markers.RULES:
         assert r.what in labs_markers.WHATS and r.reference in (*labs_markers.REFERENCES, None)
-        assert r.read_in == "primary" or r.read_in.startswith("secondary: ")
+        assert r.read_in.startswith(("primary: ", "secondary: "))
         assert r.source.cite and r.says and r.asks and all(c == c.lower() for c in r.cancers)
         assert r.absolute is None or r.unit        # an absolute threshold has a unit
 
@@ -152,17 +152,33 @@ def test_pcwg3_a_rise_that_falls_back_is_not_confirmed_and_a_later_one_counts():
     assert r["status"] == "met and confirmed" and r["event_date"] == day(200)
 
 
-def test_pcwg3_no_decline_ignores_rises_before_12_weeks():
-    """Baseline 10, never below it: 13 (+30 percent, +3) on day 83 does not count; on day 84
-    (12 weeks) it meets the row for no decline, which states no confirmation."""
-    early = series("PSA", "prostate", [(-7, 10), (83, 13)])
-    assert row(early, "PCWG3 PSA no decline")["status"] == "not met"
-    late = series("PSA", "prostate", [(-7, 10), (84, 13)])
+def test_pcwg3_no_decline_counts_after_12_weeks():
+    """Baseline 10, never below it: 13 (+30 percent, +3) on day 84 does not count (12 weeks,
+    not after them); on day 85 it meets the row for no decline, which states no confirmation:
+    "met", one value, never "confirmed"."""
+    for n in (83, 84):
+        early = series("PSA", "prostate", [(-7, 10), (n, 13)])
+        assert row(early, "PCWG3 PSA no decline")["status"] == "not met"
+    late = series("PSA", "prostate", [(-7, 10), (85, 13)])
     r = row(late, "PCWG3 PSA no decline")
-    assert r["status"] == "met and confirmed" and r["event_date"] == day(84)
+    assert r["status"] == "met" and r["event_date"] == day(85)
+    assert labs_markers.NO_CONFIRMATION in r["reason"] and "castration-resistant" in r["text"]
+    [a] = [a for a in labs.WORKBENCH.alerts(late) if ":marker:" in a.key]
+    assert a.trust == "moderate" and labs_markers.NO_CONFIRMATION in a.why_trust
+    assert "confirmed" not in a.what
     other = row(late, "PCWG3 PSA after decline")
     assert other["status"] == "cannot be assessed" and "does not apply" in other["reason"]
     assert "does not apply" in row(after_decline(), "PCWG3 PSA no decline")["reason"]
+
+
+def test_a_later_fall_never_unsays_an_event_met_before_it():
+    """PSA 10, then 13 on day 90 (met, no decline before it), 13.5 on day 120, 9 on day 150:
+    the event of day 90 stays."""
+    f = series("PSA", "prostate", [(-7, 10), (90, 13), (120, 13.5), (150, 9)])
+    r = row(f, "PCWG3 PSA no decline")
+    assert r["status"] == "met" and r["event_date"] == day(90)
+    after = row(f, "PCWG3 PSA after decline")
+    assert after["status"] == "not met" and "first value below the baseline" in after["reason"]
 
 
 def test_pcwg3_doubling_time_inputs():
@@ -225,6 +241,20 @@ def test_gcig_progression_twice_the_nadir_on_two_occasions_a_week_apart():
         assert "does not apply" in row(ca125([(-7, 300), (28, 100)]), name)["reason"]
 
 
+def test_gcig_progression_takes_the_last_pretreatment_value_however_early():
+    """The two-week window is the response row's; the progression rows take the last value
+    before the start, here 20 days before it."""
+    f = ca125([(-20, 300), (28, 100), (56, 200), (63, 210)])
+    assert row(f, "GCIG CA-125 B")["status"] == "met and confirmed"
+    assert "no baseline" in row(f, "GCIG CA-125 response")["reason"]
+
+
+def test_gcig_a_later_normal_value_never_unsays_group_b():
+    f = ca125([(-7, 300), (28, 100), (56, 200), (63, 210), (100, 30)])
+    b = row(f, "GCIG CA-125 B")
+    assert b["status"] == "met and confirmed" and b["event_date"] == day(56)
+
+
 def test_gcig_progression_twice_the_upper_limit():
     """C, normal before: baseline 20; 70 (2 x 35) on day 56 and 75 on day 63. A, raised then
     normal: baseline 100, 30 on day 28, then 70 and 72 a week apart."""
@@ -254,15 +284,17 @@ def test_imwg_a_rise_of_0_4_and_0_5_g_per_dl_over_the_nadir():
     assert "immunofixation" in labs_markers.RULES[7].asks
 
 
-def test_imwg_one_g_per_dl_is_enough_from_a_start_of_5():
-    """From a baseline of 6.0 a rise of 1.0 over the nadir of 5.0 is +20 percent and meets the
-    rule; from a baseline of 4.9 the same rise does not."""
+def test_imwg_one_g_per_dl_is_enough_when_the_lowest_value_was_5():
+    """IMWG 2016: a rise of 1 g/dL is enough when the lowest value was 5 g/dL or more. Nadir
+    5.0, then 6.0 (+20 percent) meets it; a nadir of 4.5 (start 5.0), then 5.5 (+22 percent),
+    does not; nor a nadir of 4.99."""
     big = row(mprotein([(-7, 6.0), (56, 5.0), (84, 6.0), (112, 6.1)]), "IMWG M-protein")
     assert big["status"] == "met and confirmed"
-    five = row(mprotein([(-7, 5.0), (56, 4.5), (84, 5.5), (112, 5.6)]), "IMWG M-protein")
-    assert five["status"] == "met and confirmed"           # a start of exactly 5
-    small = row(mprotein([(-7, 4.9), (56, 4.5), (84, 5.5), (112, 5.6)]), "IMWG M-protein")
-    assert small["status"] == "not met"
+    low = row(mprotein([(-7, 5.0), (56, 4.5), (84, 5.5), (112, 5.6)]), "IMWG M-protein")
+    assert low["status"] == "not met"
+    edge = row(mprotein([(-7, 6.0), (56, 4.99), (84, 5.99), (112, 6.1)]), "IMWG M-protein")
+    assert edge["status"] == "not met"
+    assert "2016" in labs_markers.IMWG.cite and "secondary source" in labs_markers.IMWG.cite
 
 
 # --- ELN, CML ------------------------------------------------------------------------------------
@@ -281,7 +313,13 @@ def test_eln_3_months_12_then_8_percent_is_a_warning_not_failure():
     assert failure["category"] == "failure" and len(failure["values"]) == 2
     assert row(bcr([(91, 12.0), (190, 11.0)]), "ELN 3 months")["category"] == "warning"
     ok = row(bcr([(91, 10.0)]), "ELN 3 months")
-    assert ok["status"] == "met and confirmed" and ok["category"] == "optimal"
+    assert ok["status"] == "met" and ok["category"] == "optimal"
+    assert row(bcr([(91, 10.01)]), "ELN 3 months")["category"] == "warning"
+    six = row(bcr([(182, 0.5)]), "ELN 6 months")
+    assert six["status"] == "met" and labs_markers.NO_CONFIRMATION in six["reason"]
+    # 12 percent, 11 percent 14 days later, then 9: the 9 breaks it before 30 days (placeholder)
+    assert row(bcr([(91, 12.0), (105, 11.0), (140, 9.0)]), "ELN 3 months")["category"] == \
+        "warning"
 
 
 @pytest.mark.parametrize("name, n, v, category", [
@@ -306,7 +344,7 @@ def test_a_rule_met_is_an_observed_finding_and_an_alert_by_the_marker_rule():
     f = after_decline((112, 6.0), (133, 6.5))
     [x] = [x for x in labs.WORKBENCH.findings(f) if ":marker:" in x.key]
     assert x.key == "labs:PSA:marker:PCWG3 PSA after decline" and x.evidence == OBSERVED
-    assert x.entry_ids == ("e0005", "e0006") and x.detail["read_in"] == "primary"
+    assert x.entry_ids == ("e0005", "e0006") and x.detail["read_in"].startswith("primary: ")
     assert "by the marker rule" in x.text and "PCWG3" in x.text
     [a] = [a for a in labs.WORKBENCH.alerts(f) if a.key == x.key]
     assert a.consequence == 2 and a.trust == "strong" and a.threshold.kind == GUIDELINE
@@ -314,7 +352,8 @@ def test_a_rule_met_is_an_observed_finding_and_an_alert_by_the_marker_rule():
     assert "not a radiological finding" in a.what
     pending = after_decline((112, 6.0))
     [a] = [a for a in labs.WORKBENCH.alerts(pending) if ":marker:" in a.key]
-    assert a.trust == "moderate" and "3 weeks later" in a.why_trust
+    assert a.trust == "moderate" and "PCWG3 asks for a second value at least 3 weeks" in \
+        a.why_trust
     gcig = ca125([(-7, 200), (28, 90), (56, 85)])
     [x] = [x for x in labs.WORKBENCH.findings(gcig) if ":marker:" in x.key]
     assert x.detail["read_in"].startswith("secondary: ") and "response (GCIG)" in x.text
@@ -329,7 +368,7 @@ def test_methods_list_every_rule_with_its_source_cancers_and_where_it_was_read()
     for r in labs_markers.RULES[1:]:
         [m] = [m for m in rows if m["rule"].startswith(f"{r.name}:")]
         assert m["source"] is r.source and r.cancers[0] in m["applies_to"]
-        assert ("secondary source" in m["rule"]) == (r.read_in != "primary")
+        assert ("secondary source" in m["rule"]) == r.read_in.startswith("secondary")
     assert any(m["source"] is labs_markers.ELN_SAMPLE for m in rows)
     assert labs_markers.ELN_SAMPLE.kind == "placeholder"
 
@@ -341,18 +380,73 @@ def test_values_in_two_units_are_converted_or_the_rule_says_why_not():
                                   lab("M-protein", 84, 1.5), lab("M-protein", 112, 16.0, "g/L")])
     r = row(f, "IMWG M-protein")
     assert r["status"] == "met and confirmed" and r["values"][1]["value"] == 1.6
-    psa = make("prostate", [lab("PSA", -7, 10, "µg/L"), lab("PSA", 84, 13)])
-    assert row(psa, "PCWG3 PSA no decline")["status"] == "met and confirmed"
-    odd = make("prostate", [lab("PSA", -7, 10, "furlongs"), lab("PSA", 84, 13)])
+    psa = make("prostate", [lab("PSA", -7, 10, "µg/L"), lab("PSA", 85, 13)])
+    assert row(psa, "PCWG3 PSA no decline")["status"] == "met"
+    odd = make("prostate", [lab("PSA", -7, 10, "furlongs"), lab("PSA", 85, 13)])
     r = row(odd, "PCWG3 PSA no decline")
     assert r["status"] == "cannot be assessed" and "furlongs" in r["reason"]
 
 
 def test_no_treatment_recorded_means_the_rule_cannot_be_assessed():
-    f = series("PSA", "prostate", [(-7, 10), (84, 13)], treated=False)
+    f = series("PSA", "prostate", [(-7, 10), (85, 13)], treated=False)
     for r in labs_markers.assess(f):
-        assert r["status"] == "cannot be assessed" and "start of treatment" in r["reason"]
+        assert r["status"] == "cannot be assessed" and "no dated line of therapy" in r["reason"]
+        assert "start of a line of therapy" in r["reason"]
     assert labs.WORKBENCH.alerts(f) == []
+
+
+def course(name, n):
+    return Entry(kind="treatment", name=name, date=day(n), details={})
+
+
+def test_a_drug_given_alongside_starts_no_line_and_a_new_line_keeps_the_earlier_event():
+    """PSA met and confirmed on days 112 and 133. Dexamethasone on day 140 is given alongside:
+    nothing changes. Docetaxel on day 140 starts a new line: the first line's event stays, with
+    its line's start in its key, and only the new line can raise an alert."""
+    first = after_decline((112, 6.0), (133, 6.5))
+    beside = add_version(first, [course("Dexamethasone", 140), lab("PSA", 150, 7.0)], "v",
+                         now=NOW)
+    assert row(beside, "PCWG3 PSA after decline")["status"] == "met and confirmed"
+    new = add_version(first, [course("Docetaxel", 140), lab("PSA", 130 + 40, 7.0)], "v", now=NOW)
+    rows = [r for r in labs_markers.assess(new) if r["rule"].name == "PCWG3 PSA after decline"]
+    old, latest = rows
+    assert old["start"] == day(0) and not old["latest"] and old["status"] == "met and confirmed"
+    assert latest["start"] == day(140) and latest["latest"]
+    keys = [x.key for x in labs.WORKBENCH.findings(new) if ":marker:" in x.key]
+    assert f"labs:PSA:marker:PCWG3 PSA after decline:{day(0)}" in keys
+    assert not [a for a in labs.WORKBENCH.alerts(new) if a.key.endswith(day(0))]
+
+
+def test_a_date_that_is_not_iso_and_a_huge_value_are_left_out_with_a_reason():
+    f = series("PSA", "prostate", [(-7, 10), (28, 4), (112, 6.0), (133, 6.5), (140, 7)])
+    bad = {"e0005": {"date": "2026-13-45"}, "e0006": {"value": 10 ** 400}}
+    odd = replace(f, entries=tuple(
+        replace(e, date=bad[e.id]["date"]) if "date" in bad.get(e.id, {})
+        else replace(e, details={**e.details, **bad[e.id]}) if e.id in bad else e
+        for e in f.entries))
+    for date_text in ("2026-13-45", "day 10", "2026-01-01T10:00"):
+        g = replace(odd, entries=tuple(replace(e, date=date_text) if e.id == "e0005" else e
+                                       for e in odd.entries))
+        r = row(g, "PCWG3 PSA after decline")
+        assert "2 values of PSA left out" in r["reason"]
+        labs.WORKBENCH.findings(g)
+        labs.WORKBENCH.alerts(g)
+    assert {x["entry_id"] for x in labs.left_out(odd)} == {"e0005", "e0006"}
+    assert "e0006" not in [p["entry_id"] for p in labs.series(odd)["PSA"]]
+
+
+def test_ten_thousand_values_are_assessed_in_under_a_second():
+    import time
+
+    f = series("PSA", "prostate", [(-7, 10)])
+    many = tuple(replace(lab("PSA", n, 10), id=f"e{n + 10:05d}") for n in range(1, 10_001))
+    big = replace(f, entries=f.entries + many,
+                  versions=f.versions + (replace(f.versions[-1], n=3,
+                                                 entry_ids=tuple(e.id for e in many)),))
+    t = time.perf_counter()
+    rows = labs_markers.assess(big)
+    assert time.perf_counter() - t < 1.0 and [r["status"] for r in rows] == [
+        "cannot be assessed", "not met"]
 
 
 def test_a_withdrawn_value_stops_counting_and_an_older_version_is_as_it_was():

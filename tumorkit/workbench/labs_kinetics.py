@@ -170,6 +170,23 @@ def summary(points) -> dict:
     return out
 
 
+def line_starts(file: PatientFile) -> tuple[list[str], str]:
+    """The dated starts of the file's lines of therapy, in order, as the treatment workbench
+    reconstructs them (``treatment.lines``: a course of drugs given alongside never starts a
+    line), and "" or why there are none. The one place the labs workbench takes line starts
+    from; ``windows`` stays per treatment entry, for the baselines of the grades."""
+    from tumorkit import workbench
+
+    if "treatment" not in workbench.WORKBENCHES:
+        return [], "no treatment workbench is registered, so no line of therapy is known"
+    try:
+        from tumorkit.workbench import treatment
+    except ImportError:
+        return [], "the treatment workbench could not be loaded, so no line of therapy is known"
+    starts = sorted({x["start"] for x in treatment.lines(file) if is_date(x["start"])})
+    return starts, "" if starts else "no dated line of therapy in the file"
+
+
 def _treatments(file: PatientFile) -> list:
     return by_date(e for e in file.active if e.kind == "treatment" and is_date(e.date))
 

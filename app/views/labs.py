@@ -209,8 +209,8 @@ def _window_rows(file, windows: list[dict], analytes: list[str]) -> list[dict]:
     return out
 
 
-STATUS_COLOR = {"met and confirmed": "red", "met, not confirmed": "orange", "not met": "gray",
-                "cannot be assessed": "gray"}
+STATUS_COLOR = {"met and confirmed": "red", "met, not confirmed": "orange", "met": "orange",
+                "not met": "gray", "cannot be assessed": "gray"}
 CATEGORY_COLOR = {"optimal": "green", "warning": "orange", "failure": "red"}
 
 
@@ -223,6 +223,7 @@ def _marker_rows(file, rows: list[dict]) -> list[dict]:
                   if r["category"] else ui.chip(r["status"], STATUS_COLOR.get(r["status"], "gray")))
         out.append({
             "Rule": ui.esc(rule.name), "Analyte": ui.esc(r["analyte"]), "Status": status,
+            "Line from": ui.code(show_date(file, r["start"])) if r["start"] else "",
             "Reference": ui.esc(f"{ref['value']:.4g} {ref['unit']} on "
                                 f"{show_date(file, ref['date'])}") if ref else "",
             "Event date": ui.code(show_date(file, r["event_date"])) if r["event_date"] else "",
@@ -247,7 +248,9 @@ def _markers(file, analytes: list[str]) -> None:
     st.caption(f"{ui.evidence('observed')} recorded values against a published marker rule, for "
                "clinician review. A marker rule is not a radiological finding. Reference: the "
                "value the rule compares with (the previous value, the nadir, the baseline or the "
-               "upper limit). Event date: the first value that meets the rule. "
+               "upper limit). Event date: the first value that meets the rule. Met: one value "
+               "meets criteria that state no confirmation. Line from: the start of the line of "
+               "therapy the rule counts from; an earlier line is listed when it holds values. "
                f"{ui.source(labs_markers.START_SOURCE)}")
     d = labs_markers.doubling_inputs(file)
     if d is None:
@@ -391,4 +394,9 @@ def render(file, store) -> None:
                        mime="text/csv", key="labs-csv")
     st.caption(f"{ui.evidence('observed')} each value as measured; the flag compares it with the "
                "interval in the Reference column.")
+    gone = labs.left_out(file)
+    if gone:
+        st.caption(ui.esc(f"{len(gone)} lab entries were left out or compared without a limit: "
+                          + "; ".join(f"{x['entry_id']}: {x['reason']}" for x in gone[:10])
+                          + ("; ..." if len(gone) > 10 else "") + "."))
     ui.bottom(file, wb)
