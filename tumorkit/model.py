@@ -100,7 +100,9 @@ NONNEGATIVE_SCALES = ("counts", "tpm", "fpkm")
 OMICS_MAX_FEATURES = 60_000  # one value per gene of a whole transcriptome; probes are refused
 MAX_READS = 10**9  # a read count above this is a typing error, and floats it safely
 LIST_CAPS = {"copy_number": 50_000, "segments": 50_000, "tracked": 5_000, "set_aside": 5_000}
-SET_ASIDE = ("negated", "hedged")  # why a document's match was set aside, not kept as a fact
+# why a document's match was set aside, not kept as a fact. context: it is said of another
+# person or an earlier disease, or inside a plan, a differential or a condition ("if positive")
+SET_ASIDE = ("negated", "hedged", "context")
 LESION_ROLES = ("target", "non-target", "new")
 # the words for a lesion's state; a reader treats any other word as "not evaluable" and says so
 LESION_STATES = ("measured", "too small", "absent", "not evaluable", "present",
