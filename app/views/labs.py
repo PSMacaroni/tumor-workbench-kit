@@ -12,7 +12,7 @@ import streamlit as st
 
 from app import ui
 from tumorkit.model import day_of, show_date
-from tumorkit.workbench import labs, labs_kinetics
+from tumorkit.workbench import labs, labs_kinetics, labs_markers
 
 FLAGS = {"in range": "#5c6b80", "high": "#b45309", "low": "#6d28d9", "no interval": "#8a919c"}
 BANDS = {"reference interval": "#5c6b80", "own range before treatment": "#2563eb"}
@@ -209,6 +209,67 @@ def _window_rows(file, windows: list[dict], analytes: list[str]) -> list[dict]:
     return out
 
 
+STATUS_COLOR = {"met and confirmed": "red", "met, not confirmed": "orange", "not met": "gray",
+                "cannot be assessed": "gray"}
+CATEGORY_COLOR = {"optimal": "green", "warning": "orange", "failure": "red"}
+
+
+def _marker_rows(file, rows: list[dict]) -> list[dict]:
+    """Each assessed marker rule: its status, reference, reason and what it still asks."""
+    out = []
+    for r in rows:
+        rule, ref = r["rule"], r["reference"]
+        status = (ui.chip(r["category"], CATEGORY_COLOR.get(r["category"], "gray"))
+                  if r["category"] else ui.chip(r["status"], STATUS_COLOR.get(r["status"], "gray")))
+        out.append({
+            "Rule": ui.esc(rule.name), "Analyte": ui.esc(r["analyte"]), "Status": status,
+            "Reference": ui.esc(f"{ref['value']:.4g} {ref['unit']} on "
+                                f"{show_date(file, ref['date'])}") if ref else "",
+            "Event date": ui.code(show_date(file, r["event_date"])) if r["event_date"] else "",
+            "Lowest vs baseline": ui.code(f"{r['lowest_pct']:+.0f}%")
+            if r["lowest_pct"] is not None else "",
+            "Why": ui.esc(r["reason"]), "The rule asks": ui.esc(rule.asks),
+            "Read in": ui.esc(rule.read_in), "Source": ui.source(rule.source)})
+    return out
+
+
+def _markers(file, analytes: list[str]) -> None:
+    """The marker rules of the file's cancer, and the PSA doubling-time inputs."""
+    st.markdown("#### Marker rules")
+    if not labs_markers.rules_for(file.cancer):
+        covered = "; ".join(f"{r.name} ({r.cancers[0]})" for r in labs_markers.RULES)
+        st.caption(ui.esc(f"No marker rule is shipped for {file.cancer} cancer: each rule applies "
+                          f"only to the cancers its source covers ({covered})."))
+        return
+    rows = [r for r in labs_markers.assess(file)
+            if r["analyte"] in analytes or r["analyte"] not in labs.series(file)]
+    ui.table(_marker_rows(file, rows), empty="No marker rule matches this search.")
+    st.caption(f"{ui.evidence('observed')} recorded values against a published marker rule, for "
+               "clinician review. A marker rule is not a radiological finding. Reference: the "
+               "value the rule compares with (the previous value, the nadir, the baseline or the "
+               "upper limit). Event date: the first value that meets the rule. "
+               f"{ui.source(labs_markers.START_SOURCE)}")
+    d = labs_markers.doubling_inputs(file)
+    if d is None:
+        return
+    st.markdown("**PSA doubling time inputs (PCWG3)**")
+    if d["meets"]:
+        fit = d["fit"]
+        line = ui.evidence("observed") + " " + ui.esc(
+            f"{len(d['values'])} consecutive values of at least 0.2 ng/mL over {d['days']} days "
+            "meet PCWG3's inputs.")
+        if fit and fit["doubling_days"]:
+            a, b = fit["time_ci"]
+            upper = labs.days_text(b) if b is not None else "no upper bound"
+            line += f" {ui.evidence('model inference')} " + ui.esc(
+                f"Doubling time {labs.days_text(fit['doubling_days'])} (95% interval "
+                f"{labs.days_text(a)} to {upper}), {labs_kinetics.FIT_METHOD}.")
+        st.markdown(line)
+    else:
+        st.caption(ui.esc(f"The inputs do not meet PCWG3's: {d['reason']}."))
+    st.caption(ui.esc(f"{d['asks']}; {d['note']}.") + f" {ui.source(d['source'])}")
+
+
 def _csv_safe(v):
     """A text cell that a spreadsheet would read as a formula gets a leading quote."""
     return f"'{v}" if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
@@ -220,8 +281,8 @@ def _matches(query: str, analyte: str) -> bool:
 
 def render(file, store) -> None:
     wb = ui.top(file, "labs", "Lab values over time, the latest against its reference interval, "
-                              "and the rise rules that apply to this cancer.")
-    if not labs.rise_rules_for(file.cancer):
+                              "and the marker rules that apply to this cancer.")
+    if not labs_markers.rules_for(file.cancer):
         st.caption(ui.esc(f"No rise rule with a published source is shipped for {file.cancer} "
                           "cancer; values are compared with their interval only."))
     rows = _rows(file)
@@ -280,6 +341,8 @@ def render(file, store) -> None:
     st.caption(f"{ui.evidence('model inference')} {ui.esc(labs_kinetics.FIT_METHOD)}, with a 95% "
                "interval from the fit; it describes these values and predicts nothing, and no "
                f"alert comes from it. {ui.source(labs_kinetics.FIT_SOURCE)}")
+
+    _markers(file, analytes)
 
     st.markdown("#### Treatment windows")
     ui.table(_window_rows(file, windows, analytes), empty="No dated treatment with a value "

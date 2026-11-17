@@ -1,6 +1,8 @@
-"""Labs: each analyte's values over time, the latest against its reference interval, and rise
-rules given as data. A rule names its source and the cancers that source covers, and is applied
-only to files of those cancers.
+"""Labs: each analyte's values over time, the latest against its reference interval, and marker
+rules given as data (``labs_markers``: EGTM, PCWG3, GCIG, IMWG, ELN). A rule names its source and
+the cancers that source covers, and is applied only to files of those cancers. The EGTM rule
+keeps its rise keys (``labs:<analyte>:rise:EGTM breast``); the others are
+``labs:<analyte>:marker:<rule name>``.
 
 In depth (``labs_kinetics``, ``labs_grades``): a log-linear fit per analyte (model inference),
 treatment windows with baselines, the CTCAE v5.0 grade of each value (an observed value against
@@ -19,7 +21,6 @@ from tumorkit.model import (
     GUIDELINE,
     IMPLEMENTED,
     INFERENCE,
-    LITERATURE,
     OBSERVED,
     Alert,
     Finding,
@@ -29,14 +30,16 @@ from tumorkit.model import (
     count,
     show_date,
 )
-from tumorkit.workbench import Workbench, labs_grades, labs_kinetics, register
+from tumorkit.workbench import Workbench, labs_grades, labs_kinetics, labs_markers, register
 
 
 @dataclass(frozen=True)
 class RiseRule:
     """A rise of ``pct`` percent or more over the previous value of one of ``analytes``, with
     the new value above its interval when ``needs_above_interval``. ``name`` is short and goes
-    into the keys (``labs:<analyte>:rise:<name>``), so two rules on one analyte stay apart."""
+    into the keys (``labs:<analyte>:rise:<name>``), so two rules on one analyte stay apart.
+    A thin view of a ``labs_markers.MarkerRule`` whose reference is the previous value (EGTM),
+    kept so the rise keys and the parts that read ``RULES`` stay as they were."""
     analytes: tuple
     pct: float
     needs_above_interval: bool
@@ -50,10 +53,8 @@ class RiseRule:
         return f"a rise of {self.pct:g} percent or more over the previous value{above}"
 
 
-RULES = [RiseRule(("CA 15-3", "CEA", "CA 27.29"), 25.0, True,
-                  Source(LITERATURE, "EGTM breast cancer recommendations (egtm.eu; Molina et al., "
-                         "Tumour Biol 2005)"),
-                  ("breast",), "confirm with a second specimen within a month", "EGTM breast")]
+RULES = [RiseRule(m.analytes, m.pct, m.needs_above_interval, m.source, m.cancers, m.asks, m.name)
+         for m in labs_markers.RULES if m.reference == "previous"]
 
 
 def rise_rules_for(cancer: str) -> list[RiseRule]:
@@ -302,6 +303,7 @@ def findings(file: PatientFile) -> list[Finding]:
             f"{show_date(file, after['date'])}; {_interval(after)}).",
             OBSERVED, "labs", (before["entry_id"], after["entry_id"]), {"value": pct,
                                                                         "unit": "percent"}))
+    out += labs_markers.findings_and_alerts(file)[0]
     for analyte, k in kinetics(file).items():
         fit = k["fit"]
         if fit:
@@ -347,7 +349,8 @@ def alerts(file: PatientFile) -> list[Alert]:
         f"One rise in one specimen; {rule.confirm}.", 2, ("labs", after["entry_id"]),
         f"labs:{analyte}:rise:{rule.name}")
         for analyte, rule, _before, after, pct in _rises(file)]
-    latest = {a: (_dated(points) or points)[-1]["entry_id"] for a, points in series(file).items()}
+    out += labs_markers.findings_and_alerts(file)[1]
+    latest ={a: (_dated(points) or points)[-1]["entry_id"] for a, points in series(file).items()}
     for r in _graded(file):  # the latest value of each analyte; earlier ones stay findings
         g, p = r["grade"], r["point"]
         if g["grade"] >= GRADE_ALERT and p["entry_id"] == latest[r["analyte"]]:
@@ -374,10 +377,12 @@ def methods() -> list[dict]:
     return [{"rule": "the latest value against the reference interval printed on the lab report, "
                      "else the kit's reference table (each value says which)",
              "source": None, "status": IMPLEMENTED, "applies_to": "every cancer"}] + [
-        {"rule": f"{r.name}: {r.text()}; it compares the latest two dated values",
+        {"rule": f"{r.name}: {r.text()}; it compares the latest two dated values"
+                 + "".join(f"; {labs_markers.read_text(m)}" for m in labs_markers.RULES
+                           if m.name == r.name),
          "source": r.source, "status": IMPLEMENTED,
          "applies_to": f"{', '.join(r.analytes)} in {', '.join(r.cancers)} cancer"}
-        for r in RULES] + methods_in_depth()
+        for r in RULES] + methods_in_depth() + labs_markers.methods()
 
 
 def methods_in_depth() -> list[dict]:

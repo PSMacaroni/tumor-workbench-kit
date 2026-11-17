@@ -98,6 +98,42 @@ def test_the_own_range_band_and_a_grade_three_on_a_hand_made_file(tmp_path, monk
     assert "grade 3" in shown.split("Look here first")[1].split("Values over time")[0]
 
 
+def test_the_marker_rules_block_on_the_synthetic_patients(tmp_path, monkeypatch):
+    shown = text(run(tmp_path, monkeypatch, "SYN-BREAST-001"))
+    block = shown.split("Marker rules")[1].split("Treatment windows")[0]
+    assert "EGTM breast" in block and "met, not confirmed" in block
+    assert "second specimen within a month" in block and "not a radiological finding" in block
+    crc = text(run(tmp_path, monkeypatch, "SYN-CRC-001"))
+    assert "No marker rule is shipped for colorectal cancer" in crc and "PCWG3" in crc
+
+
+def test_the_marker_rules_block_on_a_prostate_file(tmp_path, monkeypatch):
+    from tumorkit.model import Entry, add_version, new_file
+    from tumorkit.store import Store
+
+    def psa(d, v):
+        return Entry(kind="lab", name="PSA", date=d, workbench="labs", result=f"{v} ng/mL",
+                     details={"analyte": "PSA", "value": v, "unit": "ng/mL", "low": None,
+                              "high": None, "ref_source": "", "ref_cite": "", "known": True,
+                              "reported": f"{v} ng/mL"})
+
+    f = new_file("SYN-T-003", "Synthetic patient: test", "prostate", kind="synthetic")
+    f = add_version(f, [psa("2025-12-25", 10), psa("2026-01-29", 6), psa("2026-02-26", 4.0),
+                        psa("2026-04-23", 6.0), psa("2026-05-14", 6.5),
+                        Entry(kind="treatment", name="Drug", date="2026-01-01", details={})],
+                    "synthetic values")
+    Store(tmp_path).save(f)
+    at = run(tmp_path, monkeypatch, "SYN-T-003")
+    assert not at.exception
+    shown = text(at)
+    block = shown.split("Marker rules")[1].split("Treatment windows")[0]
+    assert "PCWG3 PSA after decline" in block and "met and confirmed" in block
+    assert "does not apply" in block and "PSA doubling time inputs (PCWG3)" in block
+    assert "5 consecutive values of at least 0.2 ng/mL over 140 days meet PCWG3's inputs" in block
+    assert "PSA progression (PCWG3) met and confirmed by the marker rule" in shown.split(
+        "Look here first")[1].split("Values over time")[0]
+
+
 def test_a_spreadsheet_formula_in_the_csv_is_quoted():
     assert view._csv_safe("=HYPERLINK(1)") == "'=HYPERLINK(1)"
     assert view._csv_safe("-x") == "'-x" and view._csv_safe(-3) == -3

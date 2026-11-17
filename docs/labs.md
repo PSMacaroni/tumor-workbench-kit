@@ -1,8 +1,8 @@
 # The labs workbench
 
 What the labs workbench computes from a patient file, where each threshold comes from, and what
-it leaves out. Code: `tumorkit/workbench/labs.py` (findings, alerts, the rise rules),
-`labs_kinetics.py` (how a value moves), `labs_grades.py` (CTCAE grades, eGFR). Page:
+it leaves out. Code: `tumorkit/workbench/labs.py` (findings, alerts), `labs_markers.py` (the
+marker rules), `labs_kinetics.py` (how a value moves), `labs_grades.py` (CTCAE grades, eGFR). Page:
 `app/views/labs.py`. Adapted from MuFFLe++ (`src/muffle/workbench/labs.py`,
 `labs_reference.py`), generalized to any cancer; the CTCAE thresholds were read again from NCI.
 
@@ -14,21 +14,89 @@ Nothing here recommends a treatment, a test or a dose. Every number is shown wit
 | Finding key | Label | What |
 |---|---|---|
 | `labs:<analyte>:latest` | observed | the latest value against its reference interval (the lab report's, else the kit's reference table) |
-| `labs:<analyte>:rise:<rule>` | observed | a rise a rule with a published source finds, for the cancers that source covers (today only EGTM, breast) |
-| `labs:<analyte>:kinetics` | model inference | the log-linear fit of the analyte's dated values in one unit; `detail` holds the slope, its 95% interval (`uncertainty` is half its width), the doubling time or half-life and its interval |
+| `labs:<analyte>:rise:<rule>` | observed | a rise the EGTM rule finds (breast files only); the key is the 0.1 one |
+| `labs:<analyte>:marker:<rule>` | observed | a marker rule met (PCWG3, GCIG, IMWG), or an ELN milestone read; `detail` holds the percent against the reference (the value, for a milestone), the status, the category, the rule, its source and `read_in` || `labs:<analyte>:kinetics` | model inference | the log-linear fit of the analyte's dated values in one unit; `detail` holds the slope, its 95% interval (`uncertainty` is half its width), the doubling time or half-life and its interval |
 | `labs:<analyte>:grade:<entry id>` | observed | a value in a CTCAE v5.0 grade band, one finding per graded value |
 | `labs:Creatinine:egfr` | model inference | eGFR from the latest dated creatinine (2021 CKD-EPI); `uncertainty` is 30 percent of the value (see below) |
 
-Alerts: the rise rules (unchanged), and a CTCAE grade of 3 or higher on the latest value of an
+Alerts: the EGTM rise (unchanged); a marker rule met (consequence 2; trust strong when
+confirmed as the rule asks, moderate when not yet, and `why_trust` names what is missing); an
+ELN milestone in warning or failure (meeting a milestone is the favourable case, so the alert
+comes when it is not met: strong, or moderate while a 3-month value above 10 percent waits for
+its confirmation); and a CTCAE grade of 3 or higher on the latest value of an
 analyte (consequence 2, trust strong, threshold the CTCAE row); earlier graded values stay
 findings. Alerting at grade 3 is the kit's choice, not CTCAE's: it rests on CTCAE's description
 of grade 3 as severe or medically significant (introduction, page 2). The kinetics raise no
-alert: a rise, fall or doubling-time
-alert needs a rule with a published source for the file's cancer, and none is shipped beyond
-the EGTM breast rule.
+alert: a rise, fall or doubling-time alert needs a marker rule with a published source for the
+file's cancer.
 
-`labs.rises(file)` lists each rise a rule finds (analyte, rule, the two points, the percent), for
-other workbenches that need the rises without reading alert keys.
+`labs.rises(file)` lists each rise the EGTM rule finds (analyte, rule, the two points, the
+percent), as in 0.1, for other workbenches that need the rises without reading alert keys.
+`labs.RiseRule`, `labs.RULES` and `labs.rise_rules_for` stay: `RULES` is now a thin view of
+the marker rules whose reference is the previous value (only EGTM).
+
+## Marker rules (`labs_markers`)
+
+One general rule, `MarkerRule`, states each criterion as data: the reference a value is
+compared with (the previous value, the nadir, the baseline, the upper limit of the interval),
+a percent, a multiple or an absolute amount with its unit, a time after the start of treatment
+before which a value does not count, a confirmation (a later value at least so many days
+later, at most so many, that still meets the rule, every value on the way meeting it too), and
+the course it applies to (after a fall below the baseline, with none, a baseline raised or not).
+A rule applies only to files whose cancer is one its source covers (`rules_for(cancer)`); a
+file of another cancer gets none, and the page says why.
+
+`assess(file)` gives, for each rule of the file's cancer and each of its markers with a dated
+value, a status (met and confirmed, met but not confirmed, not met, cannot be assessed) with the
+reason, the reference value with its date and why it is the reference, the values compared with
+their entry ids, the date the rule gives the event (the first value that meets it), the start
+of treatment, and the lowest value on treatment against the baseline. Every text says "by the
+marker rule" and names the criteria: a marker rule is not a radiological finding, and nothing
+says the disease progressed or responded, or what to do.
+
+How the kit reads every rule:
+
+- Values are taken in the rule's unit, converted as intake converts them
+  (`labs_reference.canonical`); a value in a unit the table does not convert makes the rule
+  "cannot be assessed" and says which.
+- The start of treatment is the latest dated treatment entry that started on or before the
+  marker's latest value (`labs_kinetics.windows`); with none, the rule cannot be assessed. Every
+  value after the start counts, also after the treatment's end (a placeholder reading).
+- The baseline is the last value on or before the start, at most the rule's own window before
+  it (GCIG: 14 days), else the kinetics' 30-day placeholder. The nadir is the lowest value from
+  the baseline up to the value compared (the earliest of equal values).
+- Values equal but for float rounding count as equal, so a boundary value meets the rule.
+
+| Rule | Cancers | Reference and threshold | Confirmation | Read in |
+|---|---|---|---|---|
+| EGTM breast | breast | a rise of 25 percent or more over the previous value, the new value above its interval (the latest two values, as in 0.1) | a second specimen within a month: asked, never seen, so always "met, not confirmed" | primary: Molina et al., Tumour Biol 2005;26:281-293 (the Munich repository copy) |
+| PCWG3 PSA after decline | prostate | at least 25 percent and 2 ng/mL above the nadir, counted after the first value below the baseline | a value at least 21 days later that still meets it; dated at the first value | primary: Scher et al. 2016, Table 5 |
+| PCWG3 PSA no decline | prostate | at least 25 percent and 2 ng/mL above the baseline, from day 84 (12 weeks); only when no value fell below the baseline | none stated in PCWG3's row | primary |
+| GCIG CA-125 response | ovarian, fallopian tube, primary peritoneal | at least 50 percent below a baseline at least twice the upper limit, taken at most 14 days before the start | a value at least 28 days later that still meets it, each value on the way at most 10 percent above the one before (variation within the interval does not count); dated at the first value | secondary: the GCIG appendix of a ClinicalTrials.gov protocol (NCT05041257) |
+| GCIG CA-125 A / B / C | as above | A, baseline raised then normal: twice the upper limit, after the first normal value; B, raised and never normal: twice the nadir; C, normal before treatment: twice the upper limit | a value at least 7 days later that still meets it; dated at the first value | secondary, as above |
+| IMWG M-protein | myeloma | at least 25 percent and 0.5 g/dL above the nadir; from a baseline of 5 g/dL or more, a rise of 1 g/dL over the nadir is enough alone | the next assessment also meets it (two consecutive assessments) | secondary: the International Myeloma Foundation's page (Durie et al. 2006) |
+| ELN 3 / 6 / 12 months | chronic myeloid leukaemia | the BCR-ABL1 value (International Scale) nearest day 91, 182 or 365 after the start, within 30 days: 3 months optimal at most 10 percent, else warning; 6 months optimal at most 1, warning up to 10, failure above; 12 months optimal at most 0.1, warning up to 1, failure above | at 3 months, above 10 percent is failure when a value 30 to 91 days later is also above 10 | primary: Hochhaus et al. 2020, Table 4 |
+
+For a milestone the status is "met and confirmed" when the value is optimal and "not met"
+otherwise, with the category (optimal, warning, failure) beside it. Which value is "the 3-month
+value", and reading ELN's "within 1-3 months" as 30 to 91 days, are the kit's choices
+(`ELN_SAMPLE`, a placeholder).
+
+PSA doubling time inputs (`doubling_inputs(file)`, prostate files): the latest consecutive PSA
+values of at least 0.2 ng/mL whose first and last are at most 365 days apart; PCWG3 asks for at
+least 3 over at least 8 weeks. When they meet it, the page shows the doubling time from the
+kinetics' log-linear fit of those values (model inference). The paper prints the minimum as
+"0.2 ng/dL"; the kit reads ng/mL, the unit of every other PSA number in the paper. PCWG3 also
+asks for the most recent values during androgen deprivation therapy, which the kit does not
+check.
+
+What the rules do not check, and say so in `asks`: GCIG's exclusions (samples after mouse
+antibodies, or within 28 days of medical or surgical interference with the peritoneum or
+pleura); IMWG's urine, free light chain, marrow, imaging and calcium criteria. For myeloma the
+page reports the lowest serum M-protein on treatment against the baseline; a response category
+(PR, VGPR, CR) also needs urine and immunofixation results and is not given. KELIM, the CA-125
+elimination rate, is the output of a population model and is not computed: its published
+calculator is at <https://www.biomarker-kinetics.org/>.
 
 ## Kinetics (`labs_kinetics`)
 
@@ -125,6 +193,9 @@ page shows the reason.
 
 ## Left out
 
-Rise or response rules for other cancers (PSA, CA-125 and others come from a sourced
-specification in a later wave); CTCAE 6.0; grades for other analytes (calcium, potassium,
+Marker rules for other cancers and criteria: IGCCCG risk groups (they need sites, not only
+markers), calcitonin, CEA and thyroglobulin doubling-time rows (not verified on a primary
+source), IMWG response categories, ELN's "any time" row and the EGTM fall rule (a confirmed fall
+of more than 50 percent: breast findings stay as in 0.1), PCWG3's PSA response (a percent change
+reported at 12 weeks, no threshold); CTCAE 6.0; grades for other analytes (calcium, potassium,
 sodium and others); dose advice of any kind.

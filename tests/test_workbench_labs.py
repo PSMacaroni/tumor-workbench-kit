@@ -113,7 +113,11 @@ def test_there_is_exactly_one_rule_and_the_workbench_is_registered():
              and "EGTM" in m["source"].cite]
     assert len(rises) == 1 and rows[0]["source"] is None
     assert all(m["source"] and m["source"].cite for m in rows[1:])
-    assert rows[2:] == labs.methods_in_depth()
+    depth = labs.methods_in_depth()
+    assert rows[2:2 + len(depth)] == depth
+    from tumorkit.workbench import labs_markers  # then the other marker rules (wave 2)
+    assert rows[2 + len(depth):] == labs_markers.methods()
+    assert "read in the primary source" in rows[1]["rule"]
 
 
 # --- in depth: kinetics, grades, eGFR -----------------------------------------------------------
