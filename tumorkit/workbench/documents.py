@@ -34,12 +34,17 @@ KINDS = ("document", "pathology")
 CONFLICT = "the same fact stated with different values in two documents"
 CHANGE = ("a fact whose value in a dated document differs from the last earlier document that "
           "stated it")
-MISSING = "a core fact of the cancer's pathology report that no document of the file states"
+MISSING = ("a core fact of the cancer's pathology report the rules found no statement of in the "
+           "file's pathology reports (margins, nodes examined, pT and pN asked for only once a "
+           "report states a resection)")
 # facts that two documents may state differently without a conflict: each specimen has its own
-# size, nodes, margins and side, and performance status changes from visit to visit (MuFFLe++
-# documents.MANY, by fact name in lower case)
-MANY = frozenset({"tumor size", "closest margin", "lymph nodes examined", "lymph nodes positive",
-                  "specimen", "laterality", "ecog performance status"})
+# size, nodes and margins (positive at a lumpectomy, negative at the re-excision is the expected
+# course), and performance status changes from visit to visit (MuFFLe++ documents.MANY, by fact
+# name in lower case). They are shown in ``changes``, never as a conflict or an alert. Laterality
+# is not here: two sides are a conflict unless a report states bilateral disease.
+MANY = frozenset({"tumor size", "closest margin", "margins", "lymph nodes examined",
+                  "lymph nodes positive", "specimen", "ecog performance status"})
+BOTH_SIDES = "bilateral"
 STOP = frozenset({"the", "a", "an", "of", "in", "on", "for", "and", "or", "is", "are", "was",
                   "with", "any", "to", "show", "find", "me", "what", "which", "where", "does",
                   "do", "say", "says"})
@@ -51,6 +56,12 @@ CANNOT_SEE = [
     "aside, not read, and a negation more than 80 characters away is not seen.",
     "Which specimen a fact belongs to when a report covers several: every match is listed.",
     "A fact that falls across the cut of a sentence longer than 500 characters.",
+    "A fact in a table or a list with no sentence around it (a value under its column header).",
+    "A condition, a plan or a history worded without the words the rules look for (\"if\", "
+    "\"plan\", \"history of\", \"prior\" ...), and a history section's later sentences: only "
+    "the clause that names it is set aside.",
+    "An addendum that revises an earlier line: both values are read, and shown side by side.",
+    "A range (\"10-20%\", \"ECOG 1-2\"): no value is read from it.",
     "A rule match is not a pathologist's read: check the source sentence before relying on it.",
 ]
 
@@ -119,7 +130,14 @@ def _newest(rows: list[dict]) -> dict:
 
 
 def _key(rows: list[dict]) -> str:
-    """The spelling a finding's key keeps: the first dated statement's."""
+    """The spelling a finding's key keeps: the rule set's own name when any report spells it so
+    (the rules always do, so a backdated "GRADE" keeps ``doc:Grade``), else the first dated
+    statement's (a hand-written "grade" alone keeps ``doc:grade``)."""
+    from tumorkit.intake import facts as rules
+
+    canon = rules.CANONICAL.get(rows[0]["name"].lower())
+    if canon and any(r["name"] == canon for r in rows):
+        return canon
     return next((r for r in rows if r["date"]), rows[0])["name"]
 
 
@@ -135,7 +153,8 @@ def conflicts(file: PatientFile) -> list[dict]:
     out = []
     for low, rows in _groups(file).items():
         if (low in MANY or len({_same(f["value"]) for f in rows}) < 2
-                or len({f["entry_id"] for f in rows}) < 2):
+                or len({f["entry_id"] for f in rows}) < 2
+                or low == "laterality" and any(_same(f["value"]) == BOTH_SIDES for f in rows)):
             continue
         out.append({"name": _newest(rows)["name"], "key": _key(rows),
                     "values": [{"value": f["value"], "entry_id": f["entry_id"], "date": f["date"],
@@ -158,14 +177,13 @@ def changes(file: PatientFile) -> list[dict]:
     """A fact whose value in a dated document differs from the last earlier document that stated
     it ("Grade 2 on 2024-03-06, 3 on 2024-04-15"): ``{field, from, to, from_entry, to_entry,
     from_date, to_date, key}``, ``field`` being the fact's name as the newest report spells it.
-    Both sides are documented; neither is taken as the current one. ``MANY`` is left out."""
+    Both sides are documented; neither is taken as the current one. A fact in ``MANY`` is shown
+    here too (the size at biopsy, then at excision): a change, not a conflict."""
     names = {low: (_newest(rows)["name"], _key(rows)) for low, rows in _groups(file).items()}
     last: dict[str, tuple] = {}
     out = []
     for row in history(file):
         for low, f in row["facts"].items():
-            if low in MANY:
-                continue
             prev = last.get(low)
             if prev and _same(prev[1]["value"]) != _same(f["value"]):
                 out.append({"field": names[low][0], "from": prev[1]["value"], "to": f["value"],
@@ -176,16 +194,43 @@ def changes(file: PatientFile) -> list[dict]:
     return out
 
 
-def missing(file: PatientFile) -> list[str]:
-    """The core facts of the file's cancer (``facts.CORE``) that no document states; ``[]`` when
-    the cancer has no core list or no document of the file has text."""
+def _core(file: PatientFile) -> tuple[list[str], set, set]:
+    """(the core facts asked for, the names stated, the names set aside) in the file's
+    pathology reports. Only pathology entries with text are read; the facts only a resection
+    states (``facts.RESECTION_ONLY``) are asked for only when a report states a resection
+    specimen (``facts.RESECTION``), so a biopsy is not asked for its margins."""
     from tumorkit.intake import facts as rules
 
-    core = rules.CORE.get(str(file.cancer or "").strip().lower(), ())
-    if not core or not any(_str(e.details.get("text")).strip() for e in _documents(file)):
-        return []
-    have = set(_groups(file))
-    return [name for name in core if name.lower() not in have]
+    cancer = str(file.cancer or "").strip().lower()
+    core = rules.CORE.get(cancer, ())
+    reports = [e for e in _documents(file)
+               if e.kind == "pathology" and _str(e.details.get("text")).strip()]
+    if not core or not reports:
+        return [], set(), set()
+    ids = {e.id for e in reports}
+    own = [f for f in facts(file) if f["entry_id"] in ids]
+    resection = any(f["name"].lower() == "specimen" and rules.RESECTION.search(f["value"])
+                    for f in own)
+    only = {n.lower() for n in rules.RESECTION_ONLY.get(cancer, ())}
+    asked = [n for n in core if resection or n.lower() not in only]
+    aside = {_str(a.get("name")).strip().lower()
+             for e in reports for a in _items(e.details.get("set_aside"))}
+    return asked, {f["name"].lower() for f in own}, aside
+
+
+def missing(file: PatientFile) -> list[str]:
+    """The core facts of the file's cancer (``facts.CORE``) the rules found no statement of in
+    the file's pathology reports (``_core``); a fact only set aside is not missing (``unclear``).
+    ``[]`` for a cancer without a core list or a file without a pathology report."""
+    asked, stated, aside = _core(file)
+    return [n for n in asked if n.lower() not in stated and n.lower() not in aside]
+
+
+def unclear(file: PatientFile) -> list[str]:
+    """The core facts the pathology reports state only with a negation, a hedge or in another
+    context (their matches are in ``set_aside``)."""
+    asked, stated, aside = _core(file)
+    return [n for n in asked if n.lower() not in stated and n.lower() in aside]
 
 
 def _word(w: str) -> re.Pattern:
@@ -305,15 +350,25 @@ def findings(file: PatientFile) -> list[Finding]:
             {"from": ch["from"], "to": ch["to"]}))
     for name in missing(file):
         out.append(Finding(
-            f"doc:missing:{name}", f"No document in this file states {name}, a core fact of a "
-            f"{file.cancer} pathology report (the core list is MuFFLe++'s).", OBSERVED,
+            f"doc:missing:{name}", f"The rules found no statement of {name} in this file's "
+            f"pathology reports ({name} is on the core list for a {file.cancer} pathology "
+            "report, MuFFLe++'s).", OBSERVED, "documents"))
+    for name in unclear(file):
+        out.append(Finding(
+            f"doc:set aside:{name}", f"{name} is stated in this file's pathology reports only "
+            "with a negation, a hedge or in another context: see set aside.", OBSERVED,
             "documents"))
     return out
 
 
 def alerts(file: PatientFile) -> list[Alert]:
+    from tumorkit.intake import facts as rules
+
+    quiet = {n.lower() for n in rules.NO_ALERT.get(str(file.cancer or "").strip().lower(), ())}
     out = []
     for c in conflicts(file):
+        if c["name"].lower() in quiet:  # the grade's alert carries the discordance
+            continue
         last = _newest(c["values"])
         out.append(Alert(
             f"The documents disagree on {c['name']}: {_stated(file, c['values'])}",
@@ -336,7 +391,8 @@ def summary(file: PatientFile) -> dict:
     return {"headline": f"{count(len(docs), 'document', 'documents')}, "
                         f"{count(len(facts(file)), 'fact', 'facts')}, "
                         f"{len(conflicts(file))} stated differently"
-                        + (f", {len(gaps)} core facts not stated" if gaps else ""),
+                        + (f", {count(len(gaps), 'core fact', 'core facts')} not found by the "
+                           "rules" if gaps else ""),
             "lines": lines, "count": len(docs)}
 
 

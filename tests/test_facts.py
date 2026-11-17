@@ -192,3 +192,128 @@ def test_the_rule_sets_are_data_keyed_by_cancer():
     assert set(facts.CORE) == {"breast"} and "HER2" in facts.CORE["breast"]
     assert "er" in facts.SYNONYMS["breast"] and "node" in facts.SYNONYMS["general"]
     assert facts.RULES_VERSION
+
+
+# ------------------------------------------------------------------ fix round 1 (the review)
+
+def pairs(text, cancer="breast") -> set:
+    return {(f["name"], f["value"]) for f in facts.find(text, cancer)}
+
+
+def aside(text, cancer="breast") -> set:
+    return {(f["name"], f["value"], f["why"]) for f in facts.set_aside(text, cancer)}
+
+
+@pytest.mark.parametrize("text, want", [
+    # 1. a dash used as a separator is not a sign
+    ("Estrogen receptor - positive.", {("ER", "positive")}),
+    ("HER2 - positive.", {("HER2", "positive")}),
+    ("PR - positive (80%).", {("PR", "positive"), ("PR %", "80%")}),
+    ("ESTROGEN RECEPTOR - POSITIVE, PROGESTERONE RECEPTOR - NEGATIVE.",
+     {("ER", "positive"), ("PR", "negative")}),
+    ("ER+/PR+/HER2-.", {("ER", "positive"), ("PR", "positive"), ("HER2", "negative")}),
+    ("ER+ PR+ HER2-.", {("ER", "positive"), ("PR", "positive"), ("HER2", "negative")}),
+    ("ER - PR positive.", {("PR", "positive")}),               # a dash between two names
+    # 2. one receptor's value is never handed to another
+    ("Tumor cells negative for HER2, ER positive.", {("HER2", "negative"), ("ER", "positive")}),
+    ("ER/PR/HER2: +/+/-.", {("ER", "positive"), ("PR", "positive"), ("HER2", "negative")}),
+    ("ER, PR, HER2: positive, positive, negative.",
+     {("ER", "positive"), ("PR", "positive"), ("HER2", "negative")}),
+    ("ER/PR/HER2: positive/positive/negative.",
+     {("ER", "positive"), ("PR", "positive"), ("HER2", "negative")}),
+    ("ER/PR/HER2: positive/negative.", set()),                  # counts differ: none read
+    ("ER and PR are negative.", {("ER", "negative"), ("PR", "negative")}),
+    ("Estrogen and progesterone receptors: positive.", {("ER", "positive"), ("PR", "positive")}),
+    # 4. the two-answers guard looks past a sentence end
+    ("HER2/NEU: positive. zero or 1+.", set()),
+    # 8. a status beyond the first word, an N after a space, a pN suffix kept
+    ("Estrogen receptor (clone SP1): positive.", {("ER", "positive")}),
+    ("ER: strongly positive in 90% of cells.", {("ER", "positive"), ("ER %", "90%")}),
+    ("ER weakly positive (5%).", {("ER", "positive"), ("ER %", "5%")}),
+    ("pT2 N1 M0.", {("pT", "pT2"), ("pN", "pN1")}),
+    ("pT2 NO MX.", {("pT", "pT2"), ("pN", "pN0")}),
+    ("pT1c(m)NOMX.", {("pT", "pT1c"), ("pN", "pN0")}),
+    ("pN0(i+).", {("pN", "pN0(i+)")}),
+    ("pN1(sn).", {("pN", "pN1(sn)")}),
+    # 9. a hedge counts only near its match; HER2 equivocal with its score is a result
+    ("ER positive, PR negative, HER2 2+ equivocal.",
+     {("ER", "positive"), ("PR", "negative"), ("HER2 IHC", "2+")}),
+    ("HER2 (IHC): 2+, equivocal.", {("HER2 IHC", "2+")}),
+    # 15. LVI, "k/n" after a label, and a negation that ends at the next fact
+    ("LVI: present.", {("Lymphovascular invasion", "present")}),
+    ("Lymph nodes: 0/3.", {("Lymph nodes positive", "0"), ("Lymph nodes examined", "3")}),
+    ("ER positive, PR positive, HER2 negative, no LVI, Ki-67 20%.",
+     {("ER", "positive"), ("PR", "positive"), ("HER2", "negative"),
+      ("Lymphovascular invasion", "absent"), ("Ki-67", "20%")}),
+])
+def test_the_review_cases_read_the_value_the_report_states(text, want):
+    assert pairs(text) == want
+
+
+@pytest.mark.parametrize("text", [
+    # 3. conditions; 5. another person or an earlier disease; 6. a differential or a plan
+    "If HER2 positive, discuss anti-HER2 therapy.",
+    "Recommend HER2 FISH, if amplified, trastuzumab.",
+    "If ER positive, endocrine therapy.",
+    "Mother had ER positive breast cancer.",
+    "Family history: sister with breast cancer, ER negative.",
+    "History of ER positive breast cancer.",
+    "Clinical history: right breast cancer 2010, ER positive, HER2 negative.",
+    "Prior left breast DCIS.",
+    "Previous invasive lobular carcinoma of the contralateral breast.",
+    "Differential diagnosis includes invasive lobular carcinoma.",
+    "Plan: lumpectomy and sentinel lymph node biopsy.",
+    "Plan: re-excision of margins.",
+    "Recommend Nottingham grade 3 confirmation.",
+])
+def test_a_clause_in_another_context_states_no_fact_and_says_why(text):
+    assert pairs(text) == set()
+    assert aside(text) and {why for _, _, why in aside(text)} == {"context"}
+
+
+@pytest.mark.parametrize("text", [
+    "HER2 positive, pending FISH.", "ER positive (to be confirmed).",
+    "Ki-67 20%, final count to follow.", "HER2 negative, awaiting the ISH result.",
+])
+def test_a_result_not_yet_final_is_hedged(text):
+    assert pairs(text) == set() and {w for *_, w in aside(text)} == {"hedged"}
+
+
+@pytest.mark.parametrize("text, name", [
+    # 7. an adverse event's grade is not the tumour's
+    ("Overall grade 3 adverse events in 20% of patients.", "Grade"),
+    ("Combined grade 3/4 toxicity.", "Grade"),
+    ("Histologic grade 3 neutropenia.", "Grade"),
+    # 10. a range is read as no value
+    ("Ki-67 10 - 20%.", "Ki-67"),
+    ("Ki-67: 10 to 20%.", "Ki-67"),
+    ("ER positive in 1 to 10% of cells.", "ER %"),
+    ("Tumor is 2-3 mm from the closest margin.", "Closest margin"),
+    ("ECOG 1/2.", "ECOG performance status"),
+    ("ECOG 1 to 2.", "ECOG performance status"),
+    ("Lymph nodes examined: 1,2.", "Lymph nodes examined"),
+    ("Nottingham grade 1-2.", "Grade"),
+])
+def test_an_adverse_event_grade_and_a_range_give_no_fact(text, name):
+    assert name not in named(text), named(text)
+
+
+def test_overall_and_combined_still_read_before_histologic_or_nottingham():
+    assert named("Overall histologic grade: 2.")["Grade"] == "2"
+    assert named("Combined Nottingham grade 3.")["Grade"] == "3"
+    assert named("Grade: overall 2.")["Grade"] == "2"
+
+
+@pytest.mark.parametrize("text", ["HER2 3+ " * 25_000, "ER/PR/HER2: +/+/-. " * 10_000,
+                                  "HER2: positive (IHC 0). " * 8_000])
+def test_a_her2_dense_report_is_read_in_under_2_seconds(text):
+    start = time.perf_counter()   # about 0.6 s on an idle machine
+    facts.read(text, "breast")
+    assert time.perf_counter() - start < 2.0
+
+
+def test_canonical_names_and_the_data_tables():
+    assert facts.CANONICAL["grade"] == "Grade" and facts.CANONICAL["her2 ihc"] == "HER2 IHC"
+    assert {"Margins", "pT"} <= set(facts.RESECTION_ONLY["breast"])
+    assert all(isinstance(why, str) and why for _, why in facts.CONTEXT)
+    assert "Mitotic count score" in facts.NO_ALERT["breast"]

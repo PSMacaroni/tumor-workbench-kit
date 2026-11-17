@@ -4,22 +4,28 @@ rules set aside, a search over every report, and each report's text with its fac
 
 from __future__ import annotations
 
+import html
+
 import streamlit as st
 
 from app import ui
 from tumorkit.intake import facts as rules
-from tumorkit.model import QUEUED, by_date, show_date
+from tumorkit.model import QUEUED, by_date, count, show_date
 from tumorkit.workbench import documents
 
 
 def _marked(text: str, spans) -> str:
-    """Markdown of ``text`` with ``spans`` in bold, each piece escaped, line breaks kept."""
-    out = []
-    for piece, on in documents.highlight(text, spans):
-        lines = [ui.esc(line) for line in piece.split("\n")]
-        md = "  \n".join(lines)
-        out.append(f"**{md.strip()}**" if on and md.strip() else md)
-    return "".join(out)
+    """Markdown of one sentence with ``spans`` (whole words) in bold, each piece escaped."""
+    return "".join(f"**{ui.esc(p)}**" if on else ui.esc(p)
+                   for p, on in documents.highlight(text, spans))
+
+
+def _report(text: str, spans) -> str:
+    """The report exactly as written (no Markdown: an indented line or a row of "=" stays
+    text), escaped, white-space kept, the sentences facts came from marked."""
+    body = "".join(f"<mark>{html.escape(p)}</mark>" if on else html.escape(p)
+                   for p, on in documents.highlight(text, spans))
+    return f'<div class="tk-report" style="white-space: pre-wrap">{body}</div>'
 
 
 def _str(value) -> str:
@@ -59,21 +65,28 @@ def render(file, store) -> None:
               for c in documents.changes(file)],
              empty="No fact changed between dated reports.")
 
-    st.markdown("#### Core facts not stated")
+    st.markdown("#### Core facts not found")
     core = rules.CORE.get(str(file.cancer or "").strip().lower())
-    gaps = documents.missing(file)
+    gaps, unclear = documents.missing(file), documents.unclear(file)
     if not core:
         st.caption(ui.esc(f"No core list of report facts is shipped for {file.cancer} cancer: "
                           "a list needs a cited source."))
-    elif gaps:
-        st.markdown(ui.esc("No report of this file states: " + ", ".join(gaps) + "."))
-        st.caption("The core list is MuFFLe++'s list for a breast pathology report.")
     else:
-        st.caption("The reports state every core fact on the list.")
+        if gaps:
+            st.markdown(ui.esc("The rules found no statement of " + ", ".join(gaps)
+                               + " in this file's pathology reports."))
+        if unclear:
+            st.markdown(ui.esc(", ".join(unclear) + ": stated only with a negation, a hedge "
+                               "or in another context (see set aside)."))
+        if not gaps and not unclear:
+            st.caption("The pathology reports state every core fact on the list.")
+        st.caption(ui.esc(f"The core list is MuFFLe++'s list for a {file.cancer} pathology "
+                          "report; margins, nodes examined, pT and pN are asked for only once a "
+                          "report states a resection."))
 
     st.markdown("#### Search the reports")
     query = st.text_input("Words to find (every word, or a synonym: estrogen finds ER)",
-                          key="documents-search", max_chars=200)
+                          key=f"documents-search-{file.id}", max_chars=200)
     if query:
         hits = documents.search(file, query)
         for h in hits[:50]:
@@ -82,8 +95,8 @@ def render(file, store) -> None:
                         f"{ui.esc(file.entry(h['entry_id']).name)}: "
                         + _marked(text[h["start"]:h["end"]],
                                   [(a - h["start"], b - h["start"]) for a, b in h["spans"]]))
-        st.caption(ui.esc(f"{len(hits)} sentences found" + (", the first 50 shown"
-                                                            if len(hits) > 50 else "") + "."))
+        st.caption(ui.esc(f"{count(len(hits), 'sentence', 'sentences')} found"
+                          + (", the first 50 shown" if len(hits) > 50 else "") + "."))
 
     st.markdown("#### Documents")
     for e in docs:
@@ -109,8 +122,9 @@ def render(file, store) -> None:
             spans = [(f["start"], f["end"]) for f in all_facts
                      if f["entry_id"] == e.id and f["start"] is not None]
             if text:
-                st.caption("The report's text; the sentences facts were read from are in bold.")
-                st.markdown(_marked(text, spans))
+                st.caption("The report's text as written; the sentences facts were read from "
+                           "are marked.")
+                st.markdown(_report(text, spans), unsafe_allow_html=True)
 
     st.markdown("#### What the rules cannot see")
     st.markdown("\n".join(f"- {ui.esc(line)}" for line in documents.CANNOT_SEE))

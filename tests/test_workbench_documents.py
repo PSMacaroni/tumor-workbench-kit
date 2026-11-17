@@ -70,12 +70,44 @@ def test_names_are_grouped_without_regard_to_case_and_show_the_newest_spelling()
     assert [a.key for a in documents.WORKBENCH.alerts(f)] == ["doc:Grade:conflict"]
 
 
-def test_a_fact_that_may_differ_from_report_to_report_is_no_conflict_or_change():
+def test_a_fact_that_may_differ_by_specimen_is_a_change_never_a_conflict():
     f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
-        doc("a", "2026-01-12", [("Tumor size", "2.3 cm", "Tumor size 2.3 cm.")]),
-        doc("b", "2026-02-12", [("Tumor size", "2.6 cm", "Tumor size 2.6 cm.")])], "v", now=NOW)
-    assert documents.conflicts(f) == [] and documents.changes(f) == []
-    assert "tumor size" in documents.MANY
+        doc("a", "2026-01-12", [("Tumor size", "2.3 cm", "Tumor size 2.3 cm."),
+                                ("Margins", "positive", "Margins: positive.")]),
+        doc("b", "2026-02-12", [("Tumor size", "2.6 cm", "Tumor size 2.6 cm."),
+                                ("Margins", "negative", "Margins: negative.")])], "v", now=NOW)
+    assert documents.conflicts(f) == [] and documents.WORKBENCH.alerts(f) == []
+    assert [c["field"] for c in documents.changes(f)] == ["Tumor size", "Margins"]
+    assert {"tumor size", "margins"} <= documents.MANY and "laterality" not in documents.MANY
+
+
+def test_two_sides_conflict_unless_a_report_states_bilateral_disease():
+    def two(second):
+        return add_version(new_file("P-0001", "x", "breast", now=NOW), [
+            doc("a", "2026-01-12", [("Laterality", "left", "Left breast.")]),
+            doc("b", "2026-02-12", [("Laterality", second, "Laterality: x.")])], "v", now=NOW)
+
+    assert [c["name"] for c in documents.conflicts(two("right"))] == ["Laterality"]
+    assert documents.conflicts(two("bilateral")) == []
+
+
+def test_a_component_score_conflict_is_a_finding_without_an_alert_of_its_own():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
+        doc("a", "2026-01-12", [("Mitotic count score", "1", "Mitoses 1.")]),
+        doc("b", "2026-02-12", [("Mitotic count score", "2", "Mitoses 2.")])], "v", now=NOW)
+    assert "doc:Mitotic count score:conflict" in {x.key for x in documents.WORKBENCH.findings(f)}
+    assert documents.WORKBENCH.alerts(f) == []
+
+
+def test_a_backdated_spelling_keeps_the_rule_sets_key():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
+        doc("b", "2026-02-12", [("Grade", "2", "Nottingham grade 2.")]),
+        doc("a", "2025-01-12", [("GRADE", "3", "NOTTINGHAM GRADE 3.")])], "v", now=NOW)
+    keys = {x.key for x in documents.WORKBENCH.findings(f)}
+    assert {"doc:Grade", "doc:Grade:conflict"} <= keys and "doc:GRADE" not in keys
+    odd = add_version(new_file("P-0002", "x", "breast", now=NOW),
+                      [doc("a", "2026-01-12", [("Odd Name", "1", "x.")])], "v", now=NOW)
+    assert "doc:Odd Name" in {x.key for x in documents.WORKBENCH.findings(odd)}
 
 
 def test_changes_and_history_follow_the_dated_reports():
@@ -100,7 +132,9 @@ def test_both_synthetic_patients_keep_their_keys_and_run_at_every_version(patien
         for n in range(1, len(file.versions) + 1):
             past = file.at(n)
             documents.WORKBENCH.findings(past), documents.WORKBENCH.alerts(past)
-            documents.WORKBENCH.summary(past), documents.missing(past)
+            documents.WORKBENCH.summary(past)
+            # a biopsy alone is not asked for margins, nodes, pT or pN
+            assert documents.missing(past) == [] and documents.unclear(past) == [], (file.id, n)
     breast = {x.key for x in documents.WORKBENCH.findings(patients["SYN-BREAST-001"])}
     # the keys of 0.1 stay; tumor size may differ between a biopsy and an excision (MANY)
     assert {"doc:Grade", "doc:Tumor size", "doc:Lymphovascular invasion", "doc:ER", "doc:ER %",
@@ -108,12 +142,12 @@ def test_both_synthetic_patients_keep_their_keys_and_run_at_every_version(patien
             "doc:pT", "doc:pN", "doc:Grade:conflict",
             "doc:Lymphovascular invasion:conflict"} <= breast
     assert "doc:Tumor size:conflict" not in breast
-    assert {"doc:Grade:change:2024-04-15",
-            "doc:Lymphovascular invasion:change:2024-04-15"} <= breast
-    assert not any(k.startswith("doc:missing:") for k in breast)
+    assert {f"doc:{n}:change:2024-04-15" for n in (
+        "Grade", "Lymphovascular invasion", "Tumor size", "Specimen", "Nuclear pleomorphism score",
+        "Mitotic count score")} <= breast
+    assert not any(k.startswith(("doc:missing:", "doc:set aside:")) for k in breast)
     assert [a.key for a in documents.WORKBENCH.alerts(patients["SYN-BREAST-001"])] == [
-        "doc:Grade:conflict", "doc:Nuclear pleomorphism score:conflict",
-        "doc:Mitotic count score:conflict", "doc:Lymphovascular invasion:conflict"]
+        "doc:Grade:conflict", "doc:Lymphovascular invasion:conflict"]
     crc = patients["SYN-CRC-001"]
     assert {x.key for x in documents.WORKBENCH.findings(crc)} == {"doc:Grade"}
     assert documents.missing(crc) == []                # no core list for colorectal
@@ -138,17 +172,38 @@ def test_a_withdrawn_report_states_nothing():
     assert documents.conflicts(g.at(2)) == documents.conflicts(f)
 
 
-def test_core_facts_no_report_states_are_listed_for_a_cancer_with_a_core_list():
-    f = add_version(new_file("P-0001", "x", "breast", now=NOW),
-                    [doc("biopsy", "2026-01-12", [("Grade", "2", "Nottingham grade 2."),
-                                                  ("er", "positive", "ER positive.")])],
-                    "v", now=NOW)
+def test_core_facts_no_pathology_report_states_are_listed_for_a_cancer_with_a_core_list():
+    biopsy = doc("biopsy", "2026-01-12", [("Grade", "2", "Nottingham grade 2."),
+                                          ("er", "positive", "ER positive.")])
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [biopsy], "v", now=NOW)
     gaps = documents.missing(f)
-    assert "Grade" not in gaps and "ER" not in gaps
-    assert gaps[:2] == ["Histologic type", "Tumor size"]
+    # a biopsy is not asked for what only a resection states
+    assert gaps == ["Histologic type", "Tumor size", "Lymphovascular invasion", "PR", "HER2",
+                    "Ki-67"]
     found = {x.key: x for x in documents.WORKBENCH.findings(f)}
     assert found["doc:missing:HER2"].evidence == OBSERVED
-    assert "core facts not stated" in documents.WORKBENCH.summary(f)["headline"]
+    assert found["doc:missing:HER2"].text.startswith(
+        "The rules found no statement of HER2 in this file's pathology reports")
+    assert "6 core facts not found by the rules" in documents.WORKBENCH.summary(f)["headline"]
+    excision = doc("excision", "2026-02-12", [("Specimen", "lumpectomy", "Lumpectomy.")])
+    g = add_version(f, [excision], "v", now=NOW)
+    assert {"Margins", "pT", "pN", "Lymph nodes examined"} <= set(documents.missing(g))
+    # a clinic note is not a pathology report
+    note = add_version(new_file("P-0004", "x", "breast", now=NOW),
+                       [doc("note", "2026-01-12", [("ER", "positive", "ER positive.")],
+                            kind="document")], "v", now=NOW)
+    assert documents.missing(note) == []
+
+
+def test_a_core_fact_only_set_aside_is_not_missing():
+    e = doc("biopsy", "2026-01-12", [("Grade", "2", "Nottingham grade 2.")])
+    e = replace(e, details={**e.details, "set_aside": [
+        {"name": "HER2", "value": "positive", "sentence": "If HER2 positive, discuss.",
+         "why": "context"}]})
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [e], "v", now=NOW)
+    assert "HER2" not in documents.missing(f) and documents.unclear(f) == ["HER2"]
+    found = {x.key: x for x in documents.WORKBENCH.findings(f)}
+    assert "see set aside" in found["doc:set aside:HER2"].text
     other = add_version(new_file("P-0002", "x", "lung", now=NOW),
                         [doc("biopsy", "2026-01-12", [("Grade", "2", "Grade 2.")])], "v", now=NOW)
     assert documents.missing(other) == []

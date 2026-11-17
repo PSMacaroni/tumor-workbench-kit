@@ -12,7 +12,7 @@ Reports and notes, read into facts with the exact words each came from. Code:
 |---|---|
 | `text` | the report's text (a PDF's text layer, or an OCR reader's text) |
 | `facts` | `{name, value, sentence, field, rule, start, end}`: `name` is the label shown, `field` a stable key (`her2_ihc`), `rule` the rule that matched (`breast/her2_ihc`), `start` and `end` the offsets of the sentence in `text`, end exclusive: `" ".join(text[start:end].split()) == sentence` |
-| `set_aside` | `{name, value, sentence, why}`: a match in a negated or hedged clause, with `why` `negated` or `hedged`; it is not a fact |
+| `set_aside` | `{name, value, sentence, why}`: a match not kept as a fact, with `why` `negated`, `hedged` or `context` (a clause said of another person or an earlier disease, or inside a plan, a differential or a condition) |
 | `rules` | the rule set's version (`facts.RULES_VERSION`), so a later rule change is visible |
 
 The FHIR route (`fhir.py`) calls `facts.find` and gets the same facts; it does not store
@@ -38,11 +38,27 @@ argues against (positive with 0 or 1+, or 2+ unless amplified; negative with 3+)
 number that can be read two ways ("6,500", "2.3.4") and a range ("ECOG 0-1", "1-10%") are
 refused.
 
-A match is set aside when a negation stands within 80 characters before it ("no", "not",
-"without", "negative for", ...) or after it ("not seen", "absent", ...), or when its clause holds
-a hedge ("possible", "suspicious", "?", ...). For breast, HER2 "equivocal" is a result category
-(ASCO/CAP, Wolff et al., J Clin Oncol 2018), not a hedge. The window never starts or ends inside
-a word, and a negation joined to a word by punctuation ("x(no residual") stays inside it.
+Receptors: a sign counts only right after the name and never before a letter or a digit, so a
+dash used as a separator ("Estrogen receptor - positive") is not "negative". Names joined and
+then their values ("ER/PR/HER2: +/+/-", "ER, PR, HER2: positive, positive, negative") are paired
+in order; one value goes to every name ("ER/PR positive"); when the counts differ nothing is
+read. "Positive for ER and PR" stops at a name followed by its own status ("negative for HER2,
+ER positive" is HER2 negative and ER positive). A HER2 status's own IHC score is looked for up
+to 120 characters on, into the next sentence.
+
+A match is set aside as `negated` when a negation stands within 80 characters before it ("no",
+"not", "without", "negative for", ...) or after it ("not seen", "absent", ...), and as `hedged`
+when a hedge stands in that window ("possible", "suspicious", "?", "pending", "to be confirmed",
+...). The window never runs past the next fact on either side ("no LVI, Ki-67 20%" keeps
+Ki-67), never starts or ends inside a word, and a negation joined to a word by punctuation
+("x(no residual") stays inside it. For breast, HER2 "equivocal" is a result category (ASCO/CAP,
+Wolff et al., J Clin Oncol 2018), not a hedge, also with an IHC score before it ("HER2 2+
+equivocal"). Every match in a clause that names a condition ("if", "unless"), a plan ("plan",
+"recommend"), a differential, the history ("history of", "clinical history", "s/p"), a relative,
+an earlier disease ("prior", "previous", "contralateral") or a year as when it was is set aside
+as `context` (`facts.CONTEXT`, each with its reason). A grade followed by an adverse-event word
+("grade 3 neutropenia", "grade 3/4 toxicity") is not the tumour's, and a number that is one end
+of a range ("10 - 20%", "1 to 10%", "2-3 mm", "ECOG 1/2", "nodes examined: 1,2") gives no fact.
 
 The rules run clause by clause: a clause ends at `.`, `!` or `;` followed by a space, at a line
 break, or at "but", "however", "although", "except"; a clause longer than 500 characters is cut
@@ -54,19 +70,21 @@ well under 2 seconds.
 | Function | What |
 |---|---|
 | `facts(file)` | every fact of every active document, in date order |
-| `conflicts(file)` | a fact stated with different values in two documents, every statement side by side; facts in `MANY` (tumor size, closest margin, node counts, specimen, laterality, ECOG) may differ by specimen or visit and are left out |
-| `history(file)`, `changes(file)` | the dated documents in order; a fact whose value differs from the last earlier document that stated it |
-| `missing(file)` | the core facts of the cancer's report (`facts.CORE`, breast only, from MuFFLe++) that no document states |
+| `conflicts(file)` | a fact stated with different values in two documents, every statement side by side; facts in `MANY` (tumor size, closest margin, margins, node counts, specimen, ECOG) may differ by specimen or visit and are left out; laterality is a conflict unless a report states bilateral disease. A conflict raises an alert, except for the facts in `facts.NO_ALERT` (the Nottingham components: the grade's alert carries the discordance) |
+| `history(file)`, `changes(file)` | the dated documents in order; a fact whose value differs from the last earlier document that stated it, `MANY` included (no alert) |
+| `missing(file)`, `unclear(file)` | the core facts of the cancer's report (`facts.CORE`, breast only, from MuFFLe++) the rules found no statement of in the file's pathology entries; margins, nodes examined, pT and pN (`facts.RESECTION_ONLY`) only once a report states a resection specimen; a fact only set aside is `unclear`, not missing |
 | `search(file, query)` | the sentences holding every word of the query or a synonym (`facts.SYNONYMS`), with the spans found |
 | `highlight(text, spans)` | text cut into marked and unmarked runs |
 | `agreement(entry, reader)` | the documented facts beside a reader's (a model's); no reader is shipped, so without one it returns `[]` |
 
 Fact names are grouped without regard to case or surrounding spaces. A finding shows the newest
-report's spelling; its key keeps the first dated report's spelling, so a later report spelt
-"grade" does not change `doc:Grade`.
+report's spelling; its key keeps the rule set's own name when any report spells it so
+(`facts.CANONICAL`), else the first dated report's spelling, so neither a later "grade" nor a
+backdated "GRADE" changes `doc:Grade`.
 
-Finding keys: `doc:<name>` (the newest statement), `doc:<name>:conflict` (also an alert,
-consequence 1), `doc:<name>:change:<date>`, `doc:missing:<name>`. All are observed.
+Finding keys: `doc:<name>` (the newest statement), `doc:<name>:conflict` (an alert too, at
+consequence 1, unless the name is in `NO_ALERT`), `doc:<name>:change:<date>`,
+`doc:missing:<name>`, `doc:set aside:<name>`. All are observed.
 
 ## What is not here
 
