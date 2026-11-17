@@ -266,9 +266,22 @@ def test_a_tie_of_copy_number_tests_is_said_and_each_test_still_counted():
     found = {x.key: x for x in sequencing.WORKBENCH.findings(f)}
     assert "seq:cn:ERBB2" not in found and not [
         a for a in sequencing.WORKBENCH.alerts(f) if a.key.startswith("seq:cn:")]
-    assert "none is picked (e0001, e0002)" in found["seq:cn:tie:e0001"].text
-    assert {"seq:cn:others:e0001", "seq:cn:others:e0002"} <= set(found)
-    assert "tied test" in found["seq:cn:others:e0001"].text
+    assert "differ; none is picked (e0001, e0002)" in found["seq:cn:tie:ERBB2"].text
+    deleted = Entry(kind="sequencing", name="CN1", date="2026-01-01", workbench="sequencing",
+                    details={"sample": "CN1", "variants": [],
+                             "copy_number": [{"gene": "CDKN2A", "call": -2}]})
+    g = build(deleted, test(2))  # a later test without CDKN2A keeps the deep deletion
+    assert "seq:cn:CDKN2A" in {x.key for x in sequencing.WORKBENCH.findings(g)}
+    assert "seq:cn:CDKN2A:-2" in {a.key for a in sequencing.WORKBENCH.alerts(g)}
+    other = Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
+                  details={"sample": "CN1", "variants": [],
+                           "copy_number": [{"gene": f"Z{i}", "call": 2} for i in range(7)]})
+    same_day = Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
+                     details={"sample": "CN1", "variants": [],
+                              "copy_number": [{"gene": f"Z{i}", "call": 0} for i in range(7)]})
+    h = build(other, same_day)
+    ties = next(x for x in sequencing.WORKBENCH.findings(h) if x.key == "seq:cn:ties:e0001")
+    assert ties.text.startswith("7 other genes differ") and "and 2 more" in ties.text
 
 
 def test_a_maf_without_a_filter_column_says_so_in_the_burden():

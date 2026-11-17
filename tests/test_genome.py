@@ -102,7 +102,7 @@ def test_two_ploidy_estimates_that_disagree_are_flagged():
 
 def test_burden_counts_protein_altering_calls_with_an_exact_interval():
     counts = {"records": 120, "passed": 76, "protein_altering": 30}
-    exome = genome.burden(seq("T", None, assay="whole exome", counts=counts))
+    exome = genome.burden(seq("T", None, assay="whole exome", counts=counts | {"filtered": True}))
     assert exome["measured"] and exome["territory_mb"] == genome.EXOME_MB == 38.0
     assert abs(exome["rate"] - 30 / 38) < 1e-9 and exome["territory_source"] is genome.EXOME_SOURCE
     assert exome["low"] < 30 / 38 < exome["high"]
@@ -117,6 +117,12 @@ def test_burden_counts_protein_altering_calls_with_an_exact_interval():
     assert none["rate"] is None and "not stated" in none["text"]
     assert genome.burden(seq("T", None))["measured"] is False
     assert genome.burden(seq("T", None, counts={"records": "x"}))["measured"] is False
+    assert "does not record whether it was filtered" in none["text"]  # an older entry
+    assert none["counted"] == genome.COUNTED[None] and none["filtered"] is None
+    vcf = genome.burden(seq("T", None, counts=counts | {"filtered": True}))
+    assert vcf["counted"] == "calls that passed the file's filter"
+    maf = genome.burden(seq("T", None, counts=counts | {"filtered": False}))
+    assert maf["counted"].startswith("every record in the file")
 
 
 def test_the_exact_poisson_interval():  # Garwood intervals for 0, 1 and 10 events
@@ -215,6 +221,9 @@ def test_an_uncalled_copy_number_is_never_read_as_normal():
         assert node["status"] == "copy number measured, not called (9 copies)" + tail
         assert node["not_called"] and node["call"] is None and her2["not_called"] == ["ERBB2"]
         assert her2["altered"] == [] and "ERBB2" not in her2["unknown"]
+        note = genome.search(f, "amplified")["note"]
+        assert "no gene is amplified by a call" in note
+        assert "1 genes measured and not called (ERBB2)" in note
 
 
 def test_byars_approximation_above_the_exact_range():
@@ -237,12 +246,30 @@ def test_two_copy_number_tests_on_one_date_pick_none():
     earlier = seq("CN1", "2026-01-01", copy_number=[cn("MYC", call=2)])
     other = seq("CN2", "2026-02-01", copy_number=[cn("CDKN2A", call=-2)])
     f = build(earlier, a, b, other)
-    assert set(genome.latest_cn(f)) == {"CDKN2A"}  # CN1's latest date ties: none is picked
+    assert set(genome.latest_cn(f)) == {"CDKN2A", "MYC"}  # MYC: the only test that carries it
     ties = genome.cn_ties(f)
-    assert ties == [{"sample": "CN1", "date": "2026-02-01", "entry_ids": ["e0002", "e0003"],
-                     "text": "2 copy-number tests of this sample on 2026-02-01; none is picked "
+    assert ties == [{"gene": "ERBB2", "date": "2026-02-01", "entry_ids": ["e0002", "e0003"],
+                     "text": "2 copy-number tests on 2026-02-01 differ; none is picked "
                              "(e0002, e0003)"}]
-    assert "none is picked" in genome.search(f, "amplified")["note"]
+    note = genome.search(f, "amplified")["note"]
+    assert "differ; none is picked" in note and "no gene-level copy number" not in note
+    assert "differ" in genome.search(f, "ERBB2")["note"]
+    her2 = next(p for p in genome.pathway_map(f) if p["pathway"] == "HER2 / RTK")
+    assert her2["genes"][0]["copy_number"].startswith("2 copy-number tests on 2026-02-01 differ")
+    assert her2["tied"] == ["ERBB2"] and "ERBB2" not in her2["unknown"]
+    agree = build(a, seq("CN9", "2026-02-01", copy_number=[cn("ERBB2", call=2)]))
+    row = genome.latest_cn(agree)["ERBB2"]
+    assert row["entry_ids"] == ["e0001", "e0002"] and "the same in 2 tests" in row["agreed"]
+
+
+def test_copy_number_is_read_gene_by_gene_and_an_undated_test_only_fills_gaps():
+    deleted = seq("CN1", "2026-01-01", copy_number=[cn("CDKN2A", call=-2)])
+    later = seq("CN1", "2026-03-01", copy_number=[cn("ERBB2", call=2)])
+    undated = seq("CN1", None, copy_number=[cn("ERBB2", call=0), cn("MYC", call=2)])
+    cn_ = genome.latest_cn(build(deleted, later, undated))
+    assert cn_["CDKN2A"]["call"] == -2 and cn_["ERBB2"]["call"] == 2  # not hidden by later tests
+    assert cn_["MYC"]["undated"] and genome.where_from(cn_["MYC"]) == "from an undated test"
+    assert not cn_["ERBB2"]["undated"] and genome.where_from(cn_["ERBB2"]) == ""
 
 
 def test_evidence_entries_are_read_by_gene_change_and_cancer():

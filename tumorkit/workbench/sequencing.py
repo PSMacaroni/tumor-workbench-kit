@@ -329,11 +329,9 @@ def _others(file: PatientFile, interest: set) -> list[Finding]:
     """One finding per copy-number entry for its amplified or deeply deleted genes outside the
     genes of interest: how many, the first few names, and where the calls come from."""
     out = []
-    tied = {i for t in genome.cn_ties(file) for i in t["entry_ids"]}
     for e in _cn_entries(file):
-        # a tied test's genes of interest get no finding of their own: they are counted here
         rows = [r for r in genome.landscape(e)
-                if r["call"] in (2, -2) and (e.id in tied or r["gene"] not in interest)]
+                if r["call"] in (2, -2) and r["gene"] not in interest]
         if not rows:
             continue
         names = ", ".join(r["gene"][:20] for r in rows[:OTHERS_SHOWN])
@@ -343,17 +341,26 @@ def _others(file: PatientFile, interest: set) -> list[Finding]:
                 "the rule's calls (placeholder cutoffs)" if sources == {"rule"} else
                 "the file's and the rule's calls")
         evidence = OBSERVED if all(r["evidence"] == OBSERVED for r in rows) else INFERENCE
-        which = ("genes amplified or deeply deleted in a tied test (none is picked for the gene "
-                 "findings)" if e.id in tied else
-                 "other genes amplified or deeply deleted, not among the genes of interest")
         out.append(Finding(
             f"seq:cn:others:{e.id}",
-            f"Sample {genome.sample_name(e)[:40]}: {len(rows):,} {which} ({names}{more}), by "
-            f"{said}.", evidence, "sequencing", (e.id,), {"value": len(rows)}))
+            f"Sample {genome.sample_name(e)[:40]}: {len(rows):,} other genes amplified or deeply "
+            f"deleted, not among the genes of interest ({names}{more}), by {said}.", evidence,
+            "sequencing", (e.id,), {"value": len(rows)}))
+    groups: dict[tuple, list[str]] = {}
     for t in genome.cn_ties(file):
-        out.append(Finding(f"seq:cn:tie:{t['entry_ids'][0]}",
-                           f"Sample {t['sample'][:40]}: {t['text']}.", OBSERVED, "sequencing",
-                           tuple(t["entry_ids"]), {}))
+        if t["gene"] in interest:
+            out.append(Finding(f"seq:cn:tie:{t['gene']}", f"{t['gene']}: {t['text']}.",
+                               OBSERVED, "sequencing", tuple(t["entry_ids"]), {}))
+        else:
+            groups.setdefault((t["date"], tuple(t["entry_ids"])), []).append(t["gene"])
+    for (day, ids), genes in groups.items():  # the other genes, one finding per tied tests
+        more = f" and {len(genes) - OTHERS_SHOWN:,} more" if len(genes) > OTHERS_SHOWN else ""
+        out.append(Finding(
+            f"seq:cn:ties:{ids[0]}",
+            f"{len(genes):,} other genes differ between the {len(ids)} copy-number tests on "
+            f"{day or 'no date'} ({', '.join(ids)}); none is picked "
+            f"({', '.join(g[:20] for g in genes[:OTHERS_SHOWN])}{more}).", OBSERVED,
+            "sequencing", ids, {"value": len(genes)}))
     return out
 
 
@@ -378,9 +385,11 @@ def findings(file: PatientFile) -> list[Finding]:
     interest = _interest(file)
     for gene, r in genome.latest_cn(file).items():
         if r["call"] in genome.ALTERED and gene in interest:
+            src = genome.where_from(r)
             out.append(Finding(f"seq:cn:{gene}", f"{gene} {r['call_text']} ({genome.how(r)}) in "
-                               f"sample {r['sample'][:40]}.", r["evidence"], "sequencing",
-                               (r["entry_id"],), {"value": r["copies"], "call": r["call"]}))
+                               f"sample {r['sample'][:40]}" + (f"; {src}" if src else "") + ".",
+                               r["evidence"], "sequencing", tuple(r["entry_ids"]),
+                               {"value": r["copies"], "call": r["call"]}))
     out += _others(file, interest)
     for e in _samples(file):
         b = genome.burden(e)
@@ -449,8 +458,9 @@ def alerts(file: PatientFile) -> list[Alert]:
         if doubt.get(r["entry_id"]):
             why += " The two ploidy estimates of this sample disagree."
         e = file.entry(r["entry_id"])
+        src = genome.where_from(r)
         out.append(Alert(f"{gene} {r['call_text']} ({genome.how(r)}) in sample "
-                         f"{r['sample'][:40]}", r["evidence"],
+                         f"{r['sample'][:40]}" + (f"; {src}" if src else ""), r["evidence"],
                          "copy-number call: the file's, else copies against ploidy",
                          genome.threshold(r), e.date if e else None,
                          "weak" if ruled or doubt.get(r["entry_id"]) else "moderate", why, 2,

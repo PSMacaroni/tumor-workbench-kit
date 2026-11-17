@@ -236,6 +236,11 @@ def test_builds_read_names_before_numbers_and_keep_another_assemblys_name():
     for blank in (".", "NA", ""):
         assert variants.build_name(blank) == "" and variants.build_note(blank) == ""
     assert len(variants.build_note("x" * 300)) < 120  # quotes at most 40 characters
+    assert variants.build_name("GRCh38/gencode.v37.fa") == ""
+    assert "names both GRCh37 and GRCh38" in variants.build_note("GRCh38/gencode.v37.fa")
+    assert variants.build_name("/ref/ab37c.fa") == ""  # whole tokens only
+    assert variants.build_name("/ref/hs37d5.fa") == "GRCh37"
+    assert variants.build_name("GRCh38.p13") == "GRCh38"
 
 
 def test_a_cna_table_is_not_offered_to_the_variants_route_and_counts_are_ascii():
@@ -243,7 +248,12 @@ def test_a_cna_table_is_not_offered_to_the_variants_route_and_counts_are_ascii()
     assert variants.ADAPTER.accepts("x.txt", b"Hugo_Symbol\tVariant_Classification\n")
     two = "²"  # a superscript two: isdigit says yes, int() refuses it
     r = variants.read(maf(f"PIK3CA\tMissense_Mutation\tp.H1047R\tSYNTHETIC-T1\t{two}\t100"))
-    assert "read counts -1 of 100" in r.rejected[0].reason
+    assert "read counts ² of 100" in r.rejected[0].reason  # as written, no sentinel
+    r = variants.read(maf("PIK3CA\tMissense_Mutation\tp.H1047R\tSYNTHETIC-T1\t30.0\t100.0"))
+    v = r.entries[0].details["variants"][0]
+    assert (v["alt"], v["depth"], r.rejected) == (30, 100, [])  # a spreadsheet's ".0"
+    r = variants.read(maf("PIK3CA\tMissense_Mutation\tp.H1047R\tSYNTHETIC-T1\t30.5\t100"))
+    assert "read counts 30.5 of 100" in r.rejected[0].reason
     long = "G" * 300
     r = variants.read(vcf(rec("PASS", f"G|missense_variant|MODERATE|{long}|ENSP:p.H1R|YES")),
                       panel={"TP53"})

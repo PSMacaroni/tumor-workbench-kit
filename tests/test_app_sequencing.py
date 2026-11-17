@@ -10,6 +10,7 @@ pytest.importorskip("streamlit")
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+from app import ui  # noqa: E402
 from tumorkit import intake, synthetic  # noqa: E402
 from tumorkit.intake import copy_number, variants  # noqa: E402
 from tumorkit.model import Entry  # noqa: E402
@@ -80,8 +81,9 @@ def test_the_synthetic_breast_page_draws(tmp_path, monkeypatch):
         assert heading in shown, heading
     assert "PADA-1" in shown  # letrozole is recorded
     heads = [str(c) for t in at.table for c in t.value.columns]
-    assert "SYN-BREAST-001-T1 · 2024-03-20 · not stated" in heads  # as written, no escape
-    assert not any("\\" in h for h in heads)  # read without stripping: no escape can show
+    # st.table reads a header as Markdown: escaped, it shows the name as written
+    assert ui.esc("SYN-BREAST-001-T1 · 2024-03-20 · not stated") in heads
+    assert "every record in the file; it has no filter column" in shown  # the MAFs have none
 
 
 def test_a_deeper_file_shows_copy_number_the_grid_and_the_ladder(tmp_path, monkeypatch):

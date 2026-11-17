@@ -116,7 +116,8 @@ def _grid(file) -> None:
         return c["state"] if c["state"] != "blank" else ""
 
     ui.table([{"Variant": ui.code(f"{r['gene']} {r['change']}"),
-               **{h: ui.esc(text(c)) for h, c in zip(heads, r["cells"], strict=True)}}
+               # st.table reads a header as Markdown: escaped, the name shows as written
+               **{ui.esc(h): ui.esc(text(c)) for h, c in zip(heads, r["cells"], strict=True)}}
               for r in lon["rows"]])
     st.caption(f"{ui.evidence('observed')} Rule: {ui.esc(lon['rule'])}."
                + "".join(f"  \n{ui.esc(n[0].upper() + n[1:])}." for n in lon["notes"]))
@@ -182,18 +183,19 @@ def _burden(samples) -> None:
     if not rows:
         return
     st.markdown("#### Mutation burden")
-    ui.table([{"Sample": ui.code(b["sample"]), "Passed of records": f"{b['passed']} of "
-                                                                    f"{b['records']}",
-               "Protein-altering passed": b["protein_altering"],
+    ui.table([{"Sample": ui.code(b["sample"]), "What was counted": ui.esc(b["counted"]),
+               "Counted of records": f"{b['passed']} of {b['records']}",
+               "Protein-altering counted": b["protein_altering"],
                "Rate per Mb": "" if b["rate"] is None else f"{b['rate']:.2f}",
                "95% interval": "" if b["low"] is None else f"{b['low']:.2f} to {b['high']:.2f}",
                "Territory": "" if b["territory_mb"] is None else f"{b['territory_mb']:g} Mb",
                "Territory from": ui.source(b["territory_source"]) if b["territory_source"]
                else ("the import" if b["territory_mb"] else "")} for b in rows])
     ref = rows[0]["reference"]
+    counted = "; ".join(sorted({b["counted"] for b in rows}))
     st.caption(f"{ui.evidence('observed')} counts; {ui.evidence('model inference')} rate: "
-               "protein-altering calls that passed the file's filter, counted before any panel "
-               "filter, per megabase of the stated territory; "
+               f"protein-altering calls ({ui.esc(counted)}), counted before any panel filter, "
+               "per megabase of the stated territory; "
                f"{ui.source(rows[0]['interval_source'])}. "
                f"{ui.esc(rows[0]['uncertainty'])}. For reference, not applied: "
                f"{ref['rate']:g} per Mb, {ui.source(ref['source'])}.")
@@ -254,14 +256,20 @@ def _pathways(file) -> None:
     def altered(p):
         if p["altered"]:
             return ", ".join(p["altered"])
-        return ("no gene measured" if len(p["unknown"]) == len(p["genes"])
-                else "none among the genes measured")
+        if len(p["unknown"]) == len(p["genes"]):
+            return "no gene measured"
+        open_ = p["not_called"] + p["tied"]
+        return ("none among the genes called" + (
+            f"; measured and not called or not picked: {', '.join(open_)}" if open_ else ""))
 
     ui.table([{"Pathway": ui.esc(p["pathway"]), "Altered": ui.esc(altered(p)),
                "Measured, not altered": ui.esc(", ".join(
                    f"{n['gene']} ({n['status']})" for n in p["genes"]
-                   if not n["statuses"] and not n["not_called"]
+                   if not n["statuses"] and not n["not_called"] and not n["tie"]
                    and n["status"] != "not measured")),
+               "Tied tests differ": ui.esc("; ".join(
+                   f"{n['gene']}: {n['tie']['text']}" for n in p["genes"]
+                   if n["gene"] in p["tied"])),
                "Copy number not called": ui.esc(", ".join(
                    n["gene"] + ("" if n["copies"] is None else " ({:g} copies)".format(
                        n["copies"])) for n in p["genes"] if n["gene"] in p["not_called"])),

@@ -54,8 +54,8 @@ VCF_COLUMNS = ["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"]
 STRELKA = ("TIR", "TAR", "AU", "CU", "GU", "TU")  # tier counts, not read
 # the names of each build that a reference path or a MAF's NCBI_Build holds; a value holding
 # names of both, or of neither, is not stored ("v1.38/hg19.fa" holds only a GRCh37 name)
-BUILD_NAMES = {"GRCh37": r"grch37|hg19|b37|hs37|assembly19|v37",
-               "GRCh38": r"grch38|hg38|hs38|assembly38"}
+BUILD_NAMES = {"GRCh37": r"grch37|hg19|b37|hs37(?:d5)?|assembly19|v37",
+               "GRCh38": r"grch38|hg38|hs38(?:dh)?|assembly38"}  # each a whole token
 BLANK_BUILD = ("", ".", "na", "n/a", "none", "null", "unknown", "-")
 _PLAIN_NUMBER = re.compile(r"[-+]?(?:[0-9]{1,15}(?:\.[0-9]{0,15})?|\.[0-9]{1,15})"
                            r"(?:[eE][-+]?[0-9]{1,3})?")
@@ -79,18 +79,29 @@ def build_name(text) -> str:
     """"GRCh37" or "GRCh38" from a reference path or a build name (hg19, b37, hs37, v37,
     assembly19; hg38, hs38, assembly38; a bare 37 or 38); "" for a blank value, one that names
     both builds or neither (``build_note`` says which)."""
+    found = _builds(text)
+    return found[0] if len(found) == 1 else ""
+
+
+def _builds(text) -> list[str]:
+    """The builds whose names a value holds as whole tokens ("ab37c" holds none)."""
     t = str(text or "").strip()[:300].lower()
     if t in ("37", "38"):
-        return f"GRCh{t}"
-    found = [name for name, pattern in BUILD_NAMES.items() if re.search(pattern, t)]
-    return found[0] if len(found) == 1 else ""
+        return [f"GRCh{t}"]
+    tokens = re.split(r"[^a-z0-9]+", t)
+    return [name for name, pattern in BUILD_NAMES.items()
+            if any(re.fullmatch(pattern, tok) for tok in tokens)]
 
 
 def build_note(text) -> str:
     """A note for a stated build that is not stored; "" when there is nothing to say."""
     raw = str(text or "").strip()
-    if raw.lower() in BLANK_BUILD or build_name(raw):
+    found = _builds(raw)
+    if raw.lower() in BLANK_BUILD or len(found) == 1:
         return ""
+    if len(found) > 1:
+        return (f"the genome build {raw[:40]!r} names both GRCh37 and GRCh38: none is "
+                "stored")
     return (f"the genome build {raw[:40]!r} is not GRCh37 or GRCh38 by its name: it is not "
             "stored")
 
@@ -191,8 +202,9 @@ def read(data, *, filename="", file=None, panel=None, date=None, day=None, month
 
 
 def _int(text):
-    """A read count from a VCF or MAF cell: a whole number from 0 to MAX_READS, else None."""
-    t = str(text).strip()
+    """A read count from a VCF or MAF cell: a whole number from 0 to MAX_READS, written plain or
+    with a ".0" a spreadsheet adds ("30.0" is 30), else None."""
+    t = re.sub(r"\.0+$", "", str(text).strip())
     ok = t.isascii() and t.isdecimal() and len(t) <= 10  # isdigit passes a superscript two
     return int(t) if ok and int(t) <= MAX_READS else None
 
@@ -383,8 +395,12 @@ def _maf(lines: list[str], panel: set[str] | None) -> dict:
         altering += cls in MAF_ALTERING
         alt, depth = _maf_reads(r)
         if alt is not None and (depth is None or depth == 0 or not 0 <= alt <= depth):
-            out.append({"row": n, "reason": f"read counts {alt} of {depth}: an allele fraction "
-                                            "needs 0 to depth alt reads and a depth above 0"})
+            # the cells as written (alt -1 above is an internal mark, never shown)
+            given = r.get("t_depth", "").strip() or (
+                f"{r.get('t_ref_count', '').strip()[:20]} ref")
+            out.append({"row": n, "reason": f"read counts {r.get('t_alt_count', '').strip()[:20]}"
+                                            f" of {given[:20]}: an allele fraction needs 0 to "
+                                            "depth alt reads and a depth above 0"})
             continue
         # a MAF classifies the variant itself: map its protein-altering classes onto one
         # protein-altering consequence, so _pick applies the same panel and HGVSp checks

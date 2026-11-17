@@ -262,6 +262,9 @@ def _poisson_cdf(k: int, mu: float) -> float:
     return min(1.0, total)
 
 
+COUNTED = {True: "calls that passed the file's filter",
+           False: "every record in the file; it has no filter column",
+           None: "calls counted as passed; the file does not record whether it was filtered"}
 EXACT_UP_TO = 2_000  # the exact sums are quick up to here; Byar's approximation above it
 Z95 = 1.959964
 
@@ -328,11 +331,15 @@ def burden(entry) -> dict:
     k = c["protein_altering"]
     rate = k / mb if mb else None
     iv = poisson_interval(k) if mb else None
-    filtered = c.get("filtered") is not False  # a MAF with no FILTER column says False
+    # True: the file's filter was read; False: it has none (a MAF with no FILTER column); None:
+    # an older entry that does not record which
+    filtered = c.get("filtered") if isinstance(c.get("filtered"), bool) else None
     text = (f"{k} protein-altering calls passed the file's filter (of {c['passed']} passed, "
             f"{c['records']} records)" if filtered else
             f"{k} protein-altering calls, every record in the file (it has no filter column; "
-            f"{c['records']} records)")
+            f"{c['records']} records)" if filtered is False else
+            f"{k} protein-altering calls of {c['passed']} counted as passed, {c['records']} "
+            "records (the file does not record whether it was filtered)")
     if rate is not None:
         text += (f": {rate:.2f} per megabase of the stated territory ({mb:g} Mb"
                  + (", the exome estimate" if src is not None else "") + ")"
@@ -345,7 +352,7 @@ def burden(entry) -> dict:
         "protein_altering": k, "territory_mb": mb, "territory_source": src, "rate": rate,
         "low": iv[0] / mb if iv else None, "high": iv[1] / mb if iv else None,
         "interval_source": POISSON, "interval_method": interval_method(k),
-        "filtered": filtered,
+        "filtered": filtered, "counted": COUNTED[filtered],
         "reference": {"rate": KEYNOTE_RATE, "source": KEYNOTE_SOURCE},
         "evidence": {"count": OBSERVED, "rate": INFERENCE}, "text": text,
         "uncertainty": "the rate depends on the caller's filters and the territory; a published "
@@ -446,44 +453,55 @@ def allele_fractions(file: PatientFile, entry) -> list[dict]:
 
 # --------------------------------------------------------------------------- pathways
 
-def _latest_by_sample(file: PatientFile) -> tuple[dict, list[dict]]:
-    """(sample -> the one entry with gene-level copy number on that sample's latest date,
-    ties): when two or more entries of one sample share its latest date, none is picked and a
-    tie {sample, date, entry_ids, text} says so."""
-    by: dict[str, list] = {}
+def _per_gene(file: PatientFile) -> tuple[dict, dict]:
+    """(gene -> its result, gene -> its tie), read gene by gene: the latest dated test that
+    carries the gene gives its result. Two or more tests carrying it on that date are a tie:
+    when their results (call and copies) agree, that result is used and every entry id is
+    named; when they differ, none is picked and the tie says so. An undated test is used only
+    for a gene no dated test carries, and its row says so (``undated``)."""
+    carried: dict[str, list] = {}
     for e in dna.samples(file):
-        if landscape(e):
-            by.setdefault(sample_name(e), []).append(e)
-    picked, ties = {}, []
-    for name, entries in by.items():
-        last = entries[-1].date
-        same = [e for e in entries if e.date == last]
-        if len(same) == 1:
-            picked[name] = same[0]
-        else:
-            ids = [e.id for e in same]
-            ties.append({"sample": name, "date": last, "entry_ids": ids,
-                         "text": f"{len(same)} copy-number tests of this sample on "
-                                 f"{last or 'no date'}; none is picked ({', '.join(ids)})"})
-    return picked, ties
+        for r in landscape(e):
+            carried.setdefault(r["gene"], []).append((e, r))
+    out, ties = {}, {}
+    for gene, items in carried.items():
+        dated = [(e, r) for e, r in items if e.date]
+        pool = dated or items
+        last = max(e.date for e, _ in dated) if dated else None
+        same = [(e, r) for e, r in pool if e.date == last]
+        ids = [e.id for e, _ in same]
+        when = last or "no date"
+        if len({(r["call"], r["copies"]) for _, r in same}) > 1:
+            ties[gene] = {"gene": gene, "date": last, "entry_ids": ids,
+                          "text": f"{len(same)} copy-number tests on {when} differ; none is "
+                                  f"picked ({', '.join(ids)})"}
+            continue
+        e, r = same[-1]
+        out[gene] = r | {"entry_id": e.id, "entry_ids": ids, "sample": sample_name(e),
+                         "undated": not dated,
+                         "agreed": (f"the same in {len(same)} tests on {when} ({', '.join(ids)})"
+                                    if len(same) > 1 else "")}
+    return out, ties
 
 
 def cn_ties(file: PatientFile) -> list[dict]:
-    """The samples whose latest copy-number result is two or more tests on one date."""
-    return _latest_by_sample(file)[1]
+    """The genes whose tests on their latest date differ: {gene, date, entry_ids, text}."""
+    return list(_per_gene(file)[1].values())
 
 
 def latest_cn(file: PatientFile) -> dict:
-    """gene -> landscape row: per sample, its one copy-number test on its latest date (a tie
-    picks none, see ``cn_ties``); across samples, a later sample's row replaces an earlier
-    one's."""
-    picked, _ = _latest_by_sample(file)
-    out = {}
-    for e in dna.samples(file):
-        if picked.get(sample_name(e)) is e:
-            for r in landscape(e):
-                out[r["gene"]] = r | {"entry_id": e.id, "sample": sample_name(e)}
-    return out
+    """gene -> landscape row (plus ``entry_id``, ``entry_ids``, ``sample``, ``undated`` and
+    ``agreed``), read gene by gene (``_per_gene``); a gene whose tied tests differ is left out
+    and named by ``cn_ties``."""
+    return _per_gene(file)[0]
+
+
+def where_from(row: dict) -> str:
+    """Where a ``latest_cn`` row comes from, in words: "" for one dated test."""
+    parts = [row["agreed"]] if row.get("agreed") else []
+    if row.get("undated"):
+        parts.append("from an undated test")
+    return "; ".join(parts)
 
 
 def pathway_map(file: PatientFile) -> list[dict]:
@@ -505,7 +523,7 @@ def pathway_map(file: PatientFile) -> list[dict]:
                 names.append(f"{v['gene']} {v['change']}")
     panels = {g for e in tests if isinstance(_d(e).get("panel"), (list, tuple))
               for g in _d(e)["panel"] if isinstance(g, str)}
-    cn = latest_cn(file)
+    cn, ties = _per_gene(file)
     says = dict(PATHWAY_SAYS.get(file.cancer, {}))
     out = []
     for name, pw in sets.items():
@@ -518,11 +536,15 @@ def pathway_map(file: PatientFile) -> list[dict]:
                         else "not measured")
             copies = "" if not r or r["copies"] is None else f" ({r['copies']:g} copies)"
             copy = (r["call_text"] if called else
-                    f"copy number measured, not called{copies}" if uncalled else "not measured")
+                    f"copy number measured, not called{copies}" if uncalled else
+                    ties[g]["text"] if g in ties else "not measured")
             marks = (["mutated"] if g in hits else []) + (
                 [r["call_text"]] if called and r["call"] in ALTERED else [])
             if marks:
                 status = marks[0]
+            elif g in ties:
+                status = copy + ("; not mutated" if mutation == "not found" else
+                                 "" if mutation == "mutated" else "; mutations not measured")
             elif called:
                 status = ("not altered" if mutation != "not measured" else
                           "no copy-number change; mutations not measured")
@@ -533,7 +555,7 @@ def pathway_map(file: PatientFile) -> list[dict]:
                 status = ("not mutated; copy number not measured" if mutation == "not found"
                           else "not measured")
             nodes.append({"gene": g, "status": status, "statuses": marks, "mutation": mutation,
-                          "copy_number": copy, "not_called": uncalled,
+                          "copy_number": copy, "not_called": uncalled, "tie": ties.get(g),
                           "variants": hits.get(g, []),
                           "copies": r["copies"] if r else None,
                           "call": r["call_text"] if called else None})
@@ -544,7 +566,8 @@ def pathway_map(file: PatientFile) -> list[dict]:
                         if n["statuses"]],
             "unknown": [n["gene"] for n in nodes if n["status"] == "not measured"],
             "not_called": [n["gene"] for n in nodes if n["not_called"] and not n["statuses"]],
-            "sources":[genesets.reference(k) | {"says": said.get(k, "")}
+            "tied": [n["gene"] for n in nodes if n["tie"] and not n["statuses"]],
+            "sources": [genesets.reference(k) | {"says": said.get(k, "")}
                         for k in pw.get("sources", ()) if genesets.reference(k)]})
     return out
 
@@ -626,15 +649,22 @@ def search(file: PatientFile, query) -> dict:
     found = {(v["gene"], v["change"]): v for e in tests for v in good_variants(e)}
     if q in CN_WORDS:
         out["genes"] = [r for r in cn.values() if r["call"] in CN_WORDS[q]]
-        if not cn:
-            out["note"] = "no gene-level copy number in this file: the copy-number view cannot " \
-                          "answer that"
-        elif not out["genes"]:
-            out["note"] = f"no measured gene is {q} here"
         ties = cn_ties(file)
-        if ties:
-            out["note"] = "; ".join(([out["note"]] if out["note"] else [])
-                                    + [t["text"] for t in ties])
+        uncalled = [g for g, r in cn.items() if r["call"] is None]
+        notes = []
+        if not cn and not ties:
+            notes.append("no gene-level copy number in this file: the copy-number view cannot "
+                         "answer that")
+        elif not out["genes"]:
+            notes.append(f"no gene is {q} by a call here")
+        if uncalled:
+            more = f" and {len(uncalled) - 5:,} more" if len(uncalled) > 5 else ""
+            notes.append(f"{len(uncalled):,} genes measured and not called "
+                         f"({', '.join(g[:20] for g in uncalled[:5])}{more})")
+        notes += [f"{t['gene'][:20]}: {t['text']}" for t in ties[:5]]
+        if len(ties) > 5:
+            notes.append(f"{len(ties) - 5:,} more genes whose tied tests differ")
+        out["note"] = "; ".join(notes) or None
         return out
     if "burden" in q or q in ("tmb", "mutation load"):
         out["burden"] = [b for b in (burden(e) for e in tests) if b["measured"]]
@@ -657,6 +687,13 @@ def search(file: PatientFile, query) -> dict:
     sym = q.upper()
     out["variants"] = [v for (g, _), v in found.items() if g == sym]
     out["genes"] = [cn[sym]] if sym in cn else []
+    tie = next((t for t in cn_ties(file) if t["gene"] == sym), None)
+    if tie:
+        out["note"] = f"{sym[:20]}: {tie['text']}"
+        out["pathways"] += [p for p in names if p not in out["pathways"]
+                            and sym in genesets.PATHWAYS.get(file.cancer, {}).get(p, {})
+                            .get("genes", ())]
+        return out
     sets = genesets.PATHWAYS.get(file.cancer, {})
     out["pathways"] += [p for p in names if sym in sets.get(p, {}).get("genes", ())
                         and p not in out["pathways"]]
