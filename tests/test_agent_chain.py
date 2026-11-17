@@ -22,6 +22,20 @@ def test_a_sentence_links_to_the_entry_and_the_finding_behind_it():
     assert out["entries"][0] == "e0032"
 
 
+def test_a_hypothesis_that_quotes_an_observation_is_not_linked_to_the_observation():
+    results = [{"tool": "findings", "items": [
+        {"ref": "seq:ESR1:p.Y537S", "evidence": "observed",
+         "text": "ESR1 p.Y537S in plasma on 2026-02-26", "entry_ids": ["e0032"]},
+        {"ref": "evo:esr1", "evidence": "hypothesis", "entry_ids": ["e0032"],
+         "text": "ESR1 p.Y537S, seen on 2026-02-26, is described as a route of resistance"}]}]
+    seen = one("Plasma sequencing of 2026-02-26 found ESR1 p.Y537S.", results)
+    assert [r["ref"] for r in seen["refs"]] == ["seq:ESR1:p.Y537S"]
+    # a sentence about the hypothesis itself holds an anchor only the hypothesis has
+    said = one('ESR1 p.Y537S is described as a "route of resistance".', results)
+    assert {r["ref"]: r["evidence"] for r in said["refs"]} == {
+        "seq:ESR1:p.Y537S": "observed", "evo:esr1": "hypothesis"}
+
+
 def test_a_shared_date_alone_does_not_link_every_value_of_that_day():
     out = one("Alkaline phosphatase was 142 U/L on 2026-02-10.")
     refs = [r["ref"] for r in out["refs"]]
