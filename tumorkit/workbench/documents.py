@@ -1,10 +1,24 @@
-"""Documents: reports and notes, the facts found in them with the sentence behind each, and facts
-that two documents state differently."""
+"""Documents: reports and notes, the facts found in them with the sentence behind each, facts two
+documents state differently, how a fact changed from one dated report to the next, the core
+facts no report of the file states, and a search over every report.
+
+A fact is observed: the document states it, in the sentence it keeps. Nothing is derived (a
+percentage is never turned into a status, a pT into a stage) and nothing is settled by a vote:
+two values are shown side by side for a person to check. Fact names are grouped without regard
+to case or surrounding spaces; a finding shows the newest report's spelling, and its key keeps
+the spelling of the first dated report that states the fact, so a later report spelt "grade"
+does not change the key ``doc:Grade``. Adapted from MuFFLe++ ``workbench/documents.py``
+(``conflicts`` with ``MANY``, ``missing_fields``, ``search``, ``history``, ``changes``,
+``highlight``, ``agreement``).
+"""
 
 from __future__ import annotations
 
+import re
+
 from tumorkit.model import (
     IMPLEMENTED,
+    INFERENCE,
     OBSERVED,
     QUEUED,
     Alert,
@@ -18,6 +32,35 @@ from tumorkit.workbench import Workbench, register
 
 KINDS = ("document", "pathology")
 CONFLICT = "the same fact stated with different values in two documents"
+CHANGE = ("a fact whose value in a dated document differs from the last earlier document that "
+          "stated it")
+MISSING = "a core fact of the cancer's pathology report that no document of the file states"
+# facts that two documents may state differently without a conflict: each specimen has its own
+# size, nodes, margins and side, and performance status changes from visit to visit (MuFFLe++
+# documents.MANY, by fact name in lower case)
+MANY = frozenset({"tumor size", "closest margin", "lymph nodes examined", "lymph nodes positive",
+                  "specimen", "laterality", "ecog performance status"})
+STOP = frozenset({"the", "a", "an", "of", "in", "on", "for", "and", "or", "is", "are", "was",
+                  "with", "any", "to", "show", "find", "me", "what", "which", "where", "does",
+                  "do", "say", "says"})
+MAX_WORDS = 10  # words of a query searched for; the rest are ignored
+CANNOT_SEE = [
+    "Facts in tables, images or scanned pages without a text layer; reading errors of an OCR "
+    "(only \"pNO\" is read as pN0).",
+    "Negations and hedges beyond the rule set's words: a match in a clause that holds one is set "
+    "aside, not read, and a negation more than 80 characters away is not seen.",
+    "Which specimen a fact belongs to when a report covers several: every match is listed.",
+    "A fact that falls across the cut of a sentence longer than 500 characters.",
+    "A rule match is not a pathologist's read: check the source sentence before relying on it.",
+]
+
+
+def _str(value) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _items(value) -> list:
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, (list, tuple)) else []
 
 
 def _documents(file: PatientFile) -> list:
@@ -26,38 +69,58 @@ def _documents(file: PatientFile) -> list:
 
 def _title(file: PatientFile, entry_id: str) -> str:
     e = file.entry(entry_id)
-    return e.details.get("doc_type") or e.name
+    return _str(e.details.get("doc_type")) or e.name
+
+
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _value(value) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    return str(value).strip()
 
 
 def facts(file: PatientFile) -> list[dict]:
-    """Every fact in every document, in the documents' date order."""
-    return [{"name": f["name"], "value": f["value"], "sentence": f.get("sentence", ""),
-             "entry_id": e.id, "date": e.date}
-            for e in _documents(file) for f in e.details.get("facts", [])]
+    """Every fact in every document, in the documents' date order: ``{name, value, sentence,
+    field, rule, start, end, entry_id, date}`` (``start`` and ``end`` None when not stored). A
+    fact without a name or a value, as a hand-edited file may hold, is skipped."""
+    out = []
+    for e in _documents(file):
+        text = _str(e.details.get("text"))
+        for f in _items(e.details.get("facts")):
+            name, value = _str(f.get("name")).strip(), _value(f.get("value"))
+            if not name or not value:
+                continue
+            s, t = f.get("start"), f.get("end")
+            ok = _whole(s) and _whole(t) and 0 <= s <= t <= len(text)
+            out.append({"name": name, "value": value, "sentence": _str(f.get("sentence")),
+                        "field": _str(f.get("field")), "rule": _str(f.get("rule")),
+                        "start": s if ok else None, "end": t if ok else None,
+                        "entry_id": e.id, "date": e.date})
+    return out
 
 
 def _same(value) -> str:
     return str(value).strip().lower()
 
 
-def _by_name(file: PatientFile) -> dict[str, list[dict]]:
+def _groups(file: PatientFile) -> dict[str, list[dict]]:
+    """Facts by name in lower case, each group in date order."""
     out: dict[str, list[dict]] = {}
     for f in facts(file):
-        out.setdefault(f["name"], []).append(f)
+        out.setdefault(f["name"].lower(), []).append(f)
     return out
-
-
-def conflicts(file: PatientFile) -> list[dict]:
-    """Facts stated with different values in two or more documents."""
-    return [{"name": name, "values": [{"value": f["value"], "entry_id": f["entry_id"],
-                                       "date": f["date"]} for f in rows]}
-            for name, rows in _by_name(file).items()
-            if len({_same(f["value"]) for f in rows}) > 1
-            and len({f["entry_id"] for f in rows}) > 1]
 
 
 def _newest(rows: list[dict]) -> dict:
     return next((r for r in reversed(rows) if r["date"]), rows[-1])
+
+
+def _key(rows: list[dict]) -> str:
+    """The spelling a finding's key keeps: the first dated statement's."""
+    return next((r for r in rows if r["date"]), rows[0])["name"]
 
 
 def _stated(file: PatientFile, rows: list[dict]) -> str:
@@ -65,20 +128,186 @@ def _stated(file: PatientFile, rows: list[dict]) -> str:
                      f"{show_date(file, r['date'])}" for r in rows)
 
 
+def conflicts(file: PatientFile) -> list[dict]:
+    """Facts stated with different values in two or more documents, every statement kept side
+    by side (no vote): ``{name, key, values: [{value, entry_id, date, sentence}]}``. A fact in
+    ``MANY`` is left out, and several values in one document alone are no conflict."""
+    out = []
+    for low, rows in _groups(file).items():
+        if (low in MANY or len({_same(f["value"]) for f in rows}) < 2
+                or len({f["entry_id"] for f in rows}) < 2):
+            continue
+        out.append({"name": _newest(rows)["name"], "key": _key(rows),
+                    "values": [{"value": f["value"], "entry_id": f["entry_id"], "date": f["date"],
+                                "sentence": f["sentence"]} for f in rows]})
+    return out
+
+
+def history(file: PatientFile) -> list[dict]:
+    """The dated documents in date order with the first statement of each fact in each:
+    ``{entry_id, date, title, facts: {name in lower case: fact}}``. An undated document is not
+    on the axis."""
+    by_entry: dict[str, dict] = {}
+    for f in facts(file):
+        by_entry.setdefault(f["entry_id"], {}).setdefault(f["name"].lower(), f)
+    return [{"entry_id": e.id, "date": e.date, "title": _title(file, e.id),
+             "facts": by_entry.get(e.id, {})} for e in _documents(file) if e.date]
+
+
+def changes(file: PatientFile) -> list[dict]:
+    """A fact whose value in a dated document differs from the last earlier document that stated
+    it ("Grade 2 on 2024-03-06, 3 on 2024-04-15"): ``{field, from, to, from_entry, to_entry,
+    from_date, to_date, key}``, ``field`` being the fact's name as the newest report spells it.
+    Both sides are documented; neither is taken as the current one. ``MANY`` is left out."""
+    names = {low: (_newest(rows)["name"], _key(rows)) for low, rows in _groups(file).items()}
+    last: dict[str, tuple] = {}
+    out = []
+    for row in history(file):
+        for low, f in row["facts"].items():
+            if low in MANY:
+                continue
+            prev = last.get(low)
+            if prev and _same(prev[1]["value"]) != _same(f["value"]):
+                out.append({"field": names[low][0], "from": prev[1]["value"], "to": f["value"],
+                            "from_entry": prev[0]["entry_id"], "to_entry": row["entry_id"],
+                            "from_date": prev[0]["date"], "to_date": row["date"],
+                            "key": names[low][1]})
+            last[low] = (row, f)
+    return out
+
+
+def missing(file: PatientFile) -> list[str]:
+    """The core facts of the file's cancer (``facts.CORE``) that no document states; ``[]`` when
+    the cancer has no core list or no document of the file has text."""
+    from tumorkit.intake import facts as rules
+
+    core = rules.CORE.get(str(file.cancer or "").strip().lower(), ())
+    if not core or not any(_str(e.details.get("text")).strip() for e in _documents(file)):
+        return []
+    have = set(_groups(file))
+    return [name for name in core if name.lower() not in have]
+
+
+def _word(w: str) -> re.Pattern:
+    """Short words match whole words only ("er" must not match "her"); longer ones also match
+    as a prefix ("node" finds "nodes")."""
+    return re.compile(rf"\b{re.escape(w)}\b" if len(w) <= 3 else rf"\b{re.escape(w)}", re.I)
+
+
+def search(file: PatientFile, query) -> list[dict]:
+    """The sentences of the file's documents that hold every word of ``query`` (or a synonym:
+    "estrogen" finds "ER"), case-insensitive: ``{entry_id, date, title, start, end, sentence,
+    spans}``, ``spans`` the (start, end) in the text of each word found. Empty for an empty
+    query; at most ``MAX_WORDS`` words are searched."""
+    from tumorkit.intake import facts as rules
+
+    words = [w for w in re.findall(r"[\w+%./-]+", _str(query).lower()) if w not in STOP]
+    if not words:
+        return []
+    syn = {**rules.SYNONYMS.get("general", {}),
+           **rules.SYNONYMS.get(str(file.cancer or "").strip().lower(), {})}
+    alts = [[_word(w), *(_word(s) for s in syn.get(w, []))] for w in words[:MAX_WORDS]]
+    hits = []
+    for e in _documents(file):
+        text = _str(e.details.get("text"))
+        for s, t in rules.spans(text):
+            found = [[m.span() for p in group for m in p.finditer(text, s, t)] for group in alts]
+            if all(found):
+                hits.append({"entry_id": e.id, "date": e.date, "title": _title(file, e.id),
+                             "start": s, "end": t, "sentence": " ".join(text[s:t].split()),
+                             "spans": sorted(x for g in found for x in g)})
+    return hits
+
+
+def highlight(text: str, spans) -> list[tuple[str, bool]]:
+    """``text`` cut into (piece, highlighted) runs, overlapping spans merged; a span that is not
+    two whole numbers inside the text is left out."""
+    text = _str(text)
+    good = sorted((a, b) for a, b in (s for s in spans or () if isinstance(s, (list, tuple))
+                                      and len(s) == 2)
+                  if _whole(a) and _whole(b) and 0 <= a < b <= len(text))
+    merged: list[list[int]] = []
+    for a, b in good:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    out, pos = [], 0
+    for a, b in merged:
+        if a > pos:
+            out.append((text[pos:a], False))
+        out.append((text[a:b], True))
+        pos = b
+    if pos < len(text):
+        out.append((text[pos:], False))
+    return out
+
+
+def agreement(entry, reader=None) -> list[dict]:
+    """The document's facts beside a reader's (a model's) for one entry, by fact name:
+    ``{name, documented, model, kind}`` with ``kind`` "agree", "disagree", "documented only" or
+    "model-read only"; the documented side is observed, the model-read side a model inference.
+    ``reader(text) -> [{name, value}]`` is injected; none is shipped. No reader or no text:
+    ``[]``. A reader that fails gives one row of kind "refused" with the reason."""
+    if reader is None:
+        return []
+    text = _str(entry.details.get("text"))
+    if not text.strip():
+        return []
+    try:
+        read = reader(text)
+    except Exception as err:  # someone else's reader: its failure is a refusal, not a crash
+        return [{"name": "", "documented": None, "model": None, "kind": "refused",
+                 "why": f"the reader failed ({str(err)[:40]})"}]
+    sides: dict[str, dict] = {}
+    for side, items in (("documented", entry.details.get("facts")), ("model", read)):
+        for f in _items(items):
+            name, value = _str(f.get("name")).strip(), _value(f.get("value"))
+            if name and value:
+                row = sides.setdefault(name.lower(), {"name": name, "documented": None,
+                                                      "model": None})
+                row[side] = row[side] or value
+    out = []
+    for row in sides.values():
+        d, m = row["documented"], row["model"]
+        kind = ("model-read only" if d is None else "documented only" if m is None
+                else "agree" if _same(d) == _same(m) else "disagree")
+        out.append({**row, "kind": kind, "documented_label": OBSERVED, "model_label": INFERENCE})
+    return out
+
+
 def findings(file: PatientFile) -> list[Finding]:
     out = []
-    for name, rows in _by_name(file).items():
+    for rows in _groups(file).values():
         f = _newest(rows)
         quote = f' "{f["sentence"]}"' if f["sentence"] else ""
         out.append(Finding(
-            f"doc:{name}", f"{name}: {f['value']}, stated in the {_title(file, f['entry_id'])} "
-            f"of {show_date(file, f['date'])}.{quote}",
+            f"doc:{_key(rows)}", f"{f['name']}: {f['value']}, stated in the "
+            f"{_title(file, f['entry_id'])} of {show_date(file, f['date'])}.{quote}",
             OBSERVED, "documents", (f["entry_id"],), {"value": f["value"]}))
     for c in conflicts(file):
         out.append(Finding(
-            f"doc:{c['name']}:conflict",
+            f"doc:{c['key']}:conflict",
             f"The documents disagree on {c['name']}: {_stated(file, c['values'])}.",
             OBSERVED, "documents", tuple(dict.fromkeys(v["entry_id"] for v in c["values"]))))
+    seen = set()
+    for ch in changes(file):
+        key = f"doc:{ch['key']}:change:{ch['to_date']}"
+        if key in seen:  # two reports of one day: the first change of that day is shown
+            continue
+        seen.add(key)
+        out.append(Finding(
+            key, f"{ch['field']} changed from {ch['from']} in the "
+            f"{_title(file, ch['from_entry'])} of {show_date(file, ch['from_date'])} to "
+            f"{ch['to']} in the {_title(file, ch['to_entry'])} of "
+            f"{show_date(file, ch['to_date'])}.",
+            OBSERVED, "documents", (ch["from_entry"], ch["to_entry"]),
+            {"from": ch["from"], "to": ch["to"]}))
+    for name in missing(file):
+        out.append(Finding(
+            f"doc:missing:{name}", f"No document in this file states {name}, a core fact of a "
+            f"{file.cancer} pathology report (the core list is MuFFLe++'s).", OBSERVED,
+            "documents"))
     return out
 
 
@@ -90,7 +319,7 @@ def alerts(file: PatientFile) -> list[Alert]:
             f"The documents disagree on {c['name']}: {_stated(file, c['values'])}",
             OBSERVED, CONFLICT, None, last["date"], "strong",
             "Each value is quoted from its document; which one holds needs a person to check.",
-            1, ("documents", last["entry_id"]), f"doc:{c['name']}:conflict"))
+            1, ("documents", last["entry_id"]), f"doc:{c['key']}:conflict"))
     return out
 
 
@@ -99,18 +328,33 @@ def summary(file: PatientFile) -> dict:
     if not docs:
         return {"headline": "No documents", "lines": [], "count": 0}
     waiting = [e for e in docs if e.status == QUEUED]
+    gaps = missing(file)
     lines = [f.text for f in findings(file)] + [
-        f"The {e.details.get('doc_type') or e.name} of {show_date(file, e.date)} is waiting for a "
-        f"reader: {e.details.get('queued_reason') or 'no text found'}." for e in waiting]
+        f"The {_str(e.details.get('doc_type')) or e.name} of {show_date(file, e.date)} is waiting "
+        f"for a reader: {_str(e.details.get('queued_reason')) or 'no text found'}."
+        for e in waiting]
     return {"headline": f"{count(len(docs), 'document', 'documents')}, "
                         f"{count(len(facts(file)), 'fact', 'facts')}, "
-                        f"{len(conflicts(file))} stated differently",
+                        f"{len(conflicts(file))} stated differently"
+                        + (f", {len(gaps)} core facts not stated" if gaps else ""),
             "lines": lines, "count": len(docs)}
 
 
 def methods() -> list[dict]:
-    return [{"rule": CONFLICT, "source": None, "status": IMPLEMENTED,
-             "applies_to": "every cancer"}]
+    from tumorkit.intake import facts as rules
+
+    return [
+        {"rule": f"report facts read by named patterns ({rules.RULES_VERSION}); a match in a "
+                 "negated or hedged clause is set aside", "source": None,
+         "status": IMPLEMENTED, "applies_to": "general rules for every cancer; "
+                                             + ", ".join(k for k in rules.RULES if k != "general")
+                                             + " rules for that cancer (from MuFFLe++)"},
+        {"rule": CONFLICT, "source": None, "status": IMPLEMENTED,
+         "applies_to": "every cancer; not " + ", ".join(sorted(MANY))},
+        {"rule": CHANGE, "source": None, "status": IMPLEMENTED, "applies_to": "every cancer"},
+        {"rule": MISSING, "source": None, "status": IMPLEMENTED,
+         "applies_to": ", ".join(rules.CORE) + " (core list from MuFFLe++)"},
+    ]
 
 
 WORKBENCH = register(Workbench(

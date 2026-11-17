@@ -41,15 +41,36 @@ def test_a_pathology_report_gives_its_facts_with_the_sentence_behind_each():
     assert (e.kind, e.workbench, e.date, e.name, e.status) == (
         "pathology", "documents", "2026-01-10", "path.txt", "implemented")
     got = named(e.details["facts"])
-    assert got == {"Grade": "2", "Tumor size": "1.8 cm", "Lymphovascular invasion": "absent",
-                   "ER": "positive", "ER %": "90%", "PR": "positive", "PR %": "40%",
-                   "HER2": "negative", "HER2 IHC": "1+", "Ki-67": "15%"}
+    assert got == {"Laterality": "left", "Specimen": "core needle biopsy", "Grade": "2",
+                   "Histologic type": "invasive ductal carcinoma", "Tubule formation score": "3",
+                   "Nuclear pleomorphism score": "2", "Mitotic count score": "1",
+                   "Tumor size": "1.8 cm", "Lymphovascular invasion": "absent",
+                   "ER": "positive", "ER %": "90%", "ER Allred score": "8", "PR": "positive",
+                   "PR %": "40%", "HER2": "negative", "HER2 IHC": "1+", "Ki-67": "15%"}
     size = next(f for f in e.details["facts"] if f["name"] == "Tumor size")
     assert size["sentence"] == "Tumor size: 1.8 cm."
+    assert (size["field"], size["rule"]) == ("size", "general/size")
+    text = e.details["text"]
+    assert all(text[f["start"]:f["end"]] == f["sentence"] for f in e.details["facts"])
+    assert e.details["set_aside"] == [] and e.details["rules"] == facts.RULES_VERSION
     assert e.details["text"].startswith("Synthetic example") and e.details["pages"] is None
     assert (e.details["doc_type"], e.details["attachment"], e.details["queued_reason"]) == (
         "pathology report", None, "")
     assert "Grade: 2" in e.result
+
+
+def test_the_route_stores_what_was_set_aside_and_the_model_accepts_the_offsets(tmp_path):
+    text = (b"Synthetic note.\n\nTumor   size:\t2.6 cm. Possibly margins involved. "
+            b"No lymphovascular invasion.")
+    r = document.read(text, filename="n.txt", cancer="breast")
+    d = r.entries[0].details
+    assert d["set_aside"] == [{"name": "Margins", "value": "positive",
+                               "sentence": "Possibly margins involved.", "why": "hedged"}]
+    for f in d["facts"]:
+        assert " ".join(d["text"][f["start"]:f["end"]].split()) == f["sentence"]
+    s = Store(tmp_path)
+    g, _ = ingest(s.new("First", "breast"), r, "note", store=s)  # add_version checks offsets
+    assert g.active[0].details["facts"] == d["facts"]
 
 
 def test_the_kind_follows_the_doc_type_and_the_cancer_follows_the_file():
@@ -121,7 +142,7 @@ def test_a_long_clause_is_never_cut_inside_a_hyphenated_word():
     assert len(pieces) == 2 and all(len(p) <= facts.MAX_CLAUSE for p in pieces)
     assert pieces[1].startswith("lympho-vascular")
     assert {"name": "Lymphovascular invasion", "value": "present", "sentence": pieces[1]} in (
-        facts.find(text))
+        {k: f[k] for k in ("name", "value", "sentence")} for f in facts.find(text))
 
 
 def test_a_scanned_pdf_is_queued_and_an_ocr_function_reads_it(tmp_path):

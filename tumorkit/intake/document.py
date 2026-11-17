@@ -1,7 +1,9 @@
-"""A report or note as text or PDF: one document entry with its text and the facts the rules find
-(``facts``). A PDF needs ``pypdf``. A PDF without a text layer (a scan) is read by ``ocr`` when
-one is given; otherwise it is kept as an attachment and queued for a reader. Adapted from
-MuFFLe++ ``read_text``, ``document_test`` and ``scanned_test``.
+"""A report or note as text or PDF: one document entry with its text, the facts the rules find
+(``facts``, each with the offsets of its sentence in ``text``), the matches a negation or a hedge
+set aside (``set_aside``) and the rule set's version (``rules``). A PDF needs ``pypdf``. A PDF
+without a text layer (a scan) is read by ``ocr`` when one is given; otherwise it is kept as an
+attachment and queued for a reader. Adapted from MuFFLe++ ``read_text``, ``document_test`` and
+``scanned_test``.
 """
 
 from __future__ import annotations
@@ -102,7 +104,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, doc_t
     base = os.path.basename(filename)
     if cancer is None and file is not None:
         cancer = file.cancer
-    found = facts.find(text, cancer) if text else []
+    found, aside = facts.read(text, cancer)
     queued = not text
     line = "; ".join(f"{f['name']}: {f['value']}" for f in found)
     result = "queued: " + NO_TEXT if queued else line or "no fact found by the rules"
@@ -110,7 +112,8 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, doc_t
         kind="pathology" if doc_type == "pathology report" else "document",
         name=title or base or doc_type, result=result, date=when, workbench="documents",
         status=QUEUED if queued else IMPLEMENTED, source=f"{KEY}: {base}" if base else KEY,
-        details={"doc_type": doc_type, "text": text, "facts": found, "pages": pages,
+        details={"doc_type": doc_type, "text": text, "facts": found, "set_aside": aside,
+                 "rules": facts.RULES_VERSION, "pages": pages,
                  "attachment": "blob:0" if queued else None,
                  "queued_reason": NO_TEXT if queued else ""})
     return Result(entries=[entry], blobs={"blob:0": data} if queued else {},
