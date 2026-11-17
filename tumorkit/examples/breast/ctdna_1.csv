@@ -1,0 +1,18 @@
+# Synthetic example, written by hand; not a real patient's results.
+date,gene,change,vaf,alt,depth,detection_limit,tumor_fraction,assay
+2025-06-10,PIK3CA,p.H1047R,0.004,20,5000,0.001,0.01,Synthetic plasma panel
+2025-06-10,GATA3,p.M294K,<0.1%,0,5000,0.001,0.01,Synthetic plasma panel
+2025-06-10,ESR1,p.Y537S,<0.1%,0,5000,0.001,0.01,Synthetic plasma panel
+2025-06-10,DNMT3A,p.R882H,0.011,55,5000,0.001,0.01,Synthetic plasma panel
+2025-09-09,PIK3CA,p.H1047R,0.009,45,5000,0.001,0.015,Synthetic plasma panel
+2025-09-09,GATA3,p.M294K,0.003,15,5000,0.001,0.015,Synthetic plasma panel
+2025-09-09,ESR1,p.Y537S,<0.1%,0,5000,0.001,0.015,Synthetic plasma panel
+2025-09-09,DNMT3A,p.R882H,0.012,60,5000,0.001,0.015,Synthetic plasma panel
+2025-12-09,PIK3CA,p.H1047R,0.021,105,5000,0.001,0.035,Synthetic plasma panel
+2025-12-09,GATA3,p.M294K,0.008,40,5000,0.001,0.035,Synthetic plasma panel
+2025-12-09,ESR1,p.Y537S,0.006,30,5000,0.001,0.035,Synthetic plasma panel
+2025-12-09,DNMT3A,p.R882H,0.010,50,5000,0.001,0.035,Synthetic plasma panel
+2026-04-21,PIK3CA,p.H1047R,0.008,40,5000,0.001,0.012,Synthetic plasma panel
+2026-04-21,GATA3,p.M294K,0.002,10,5000,0.001,0.012,Synthetic plasma panel
+2026-04-21,ESR1,p.Y537S,0.003,15,5000,0.001,0.012,Synthetic plasma panel
+2026-04-21,DNMT3A,p.R882H,0.011,55,5000,0.001,0.012,Synthetic plasma panel
