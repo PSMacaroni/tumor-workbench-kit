@@ -18,11 +18,11 @@ def saved(tmp_path, files=None, license=LICENSE):
 
 
 def entries(patient_entries):
-    """What an entry states, without where it came from; a MAF's count of records not kept is
-    left out (the export writes only the variants kept)."""
+    """What an entry states, without where it came from; a MAF's counts of records, and of
+    records not kept, are left out (the export writes only the variants kept)."""
     def same(e):
         details = {k: v for k, v in e.details.items()
-                   if not (e.kind == "sequencing" and k == "rejected")}
+                   if not (e.kind == "sequencing" and k in ("rejected", "counts"))}
         return (e.kind, e.name, e.result, e.date, e.end_date, repr(sorted(details.items())))
     return sorted(same(e) for e in patient_entries)
 

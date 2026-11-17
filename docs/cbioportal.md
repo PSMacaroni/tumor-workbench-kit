@@ -110,7 +110,9 @@ the notes. A death with no date is written as 1:DECEASED with no OS_MONTHS.
 
 Columns cBioPortal does not define carry the kit's own fields: NAME, NOTE, DRUGS, INTENT, LINE,
 STOPPED_FOR, UNIT, LOW, HIGH and TYPE. Reading the study back gives the same entries
-(`tests/test_export_cbioportal.py`), except a sequencing entry's count of MAF records not kept.
+(`tests/test_export_cbioportal.py`), except a sequencing entry's counts of MAF records (`counts`)
+and of records not kept (`rejected`): the export writes only the variants kept, so a study read
+back counts only those.
 
 **Limits.** The MAF has gene, classification, protein change and read counts only (see the start
 of this section). An imaging entry keeps only its modality, description and result line, not a
