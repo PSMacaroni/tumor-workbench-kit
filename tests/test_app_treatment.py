@@ -60,6 +60,13 @@ def test_a_line_without_a_start_date_draws_no_bar(tmp_path, monkeypatch):
     assert not at.exception and "No line has a start date to draw" in text(at)
 
 
+def test_a_file_whose_only_course_is_given_alongside_says_so(tmp_path, monkeypatch):
+    at = run(tmp_path, monkeypatch, make(tx("Denosumab", 0)))
+    page = text(at)
+    assert not at.exception and "No line of therapy to draw" in page
+    assert "No line has a start date" not in page and "counted as given alongside" in page
+
+
 def test_the_bar_tooltip_keeps_the_stop_apart_from_where_the_bar_is_drawn(monkeypatch):
     from app.views import treatment as view
     from tumorkit.workbench import treatment

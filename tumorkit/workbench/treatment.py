@@ -116,13 +116,17 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str, list[str]]:
         if isinstance(n, str) and n.strip():
             got = read(n, cancer)
             beside += got["alongside"]
-            if got["agents"] or got["rest"] or not got["alongside"]:  # not only given alongside
-                stated += got["agents"] or [" ".join(n.lower().split())]
+            if got["agents"]:
+                stated += got["agents"]
+            elif not got["alongside"]:  # a name the reader does not know is kept as stated;
+                stated.append(" ".join(n.lower().split()))  # one given alongside is no drug
     if stated:
         return list(dict.fromkeys(stated)), DRUGS_STATED, list(dict.fromkeys(beside))
     got = read(name, cancer)
     known = list(got["agents"])
-    unknown = [" ".join(part.lower().split()) for part in got["rest"]]
+    # when the record states only drugs given alongside, the name may add an agent but never
+    # an unread word ("Course 2" must not become a drug)
+    unknown = [] if beside else [" ".join(part.lower().split()) for part in got["rest"]]
     out = list(dict.fromkeys(known + [u for u in unknown if u]))
     how = (DRUGS_NONE if not out else DRUGS_PARTLY if known and unknown
            else DRUGS_RECOGNISED if known else DRUGS_SPLIT)
@@ -179,8 +183,12 @@ def _days(a: str, b: str) -> int:
 
 
 def _end(line: dict):
-    """The line's end from its dated courses: a date, NO_STOP, or None without one."""
-    ends = [c["end"] for c in line["courses"] if c["start"]]
+    """The line's end from its dated courses: a date, NO_STOP, or None without one. A course of
+    drugs given alongside is in the line but adds no dates to it (a bone agent with no stop date
+    beside a line that stopped must not keep the line open), unless the line holds nothing
+    else."""
+    dated = [c for c in line["courses"] if c["start"]]
+    ends = [c["end"] for c in [c for c in dated if not _only_alongside(c)] or dated]
     if not ends:
         return None
     return NO_STOP if NO_STOP in ends else max(ends)
@@ -422,7 +430,11 @@ def _span(file: PatientFile, x: dict) -> str:
 
 
 def _names(x: dict) -> str:
-    return ", ".join(d[:40] for d in x["drugs"]) or "no drug named"
+    if x["drugs"]:
+        return ", ".join(d[:40] for d in x["drugs"])
+    beside = list(dict.fromkeys(d[:40] for c in x["courses"] for d in c["alongside"]))
+    return "no drug named" + (f" ({', '.join(beside)}: counted as given alongside)"
+                              if beside else "")
 
 
 def _text(file: PatientFile, x: dict) -> str:
@@ -484,8 +496,10 @@ def summary(file: PatientFile) -> dict:
     if len(unplaced) > undated:
         notes.append(f"{count(len(unplaced) - undated, 'course', 'courses')} of drugs given "
                      "alongside not placed in a line.")
-    return {"headline": count(len(ls), "line of therapy", "lines of therapy") + now,
-            "lines": [f.text for f in findings(file)] + notes, "count": len(cs)}
+    headline = (count(len(ls), "line of therapy", "lines of therapy") + now if ls
+                else "No line of therapy: " + count(len(cs), "course", "courses") + " in no line")
+    return {"headline": headline, "lines": [f.text for f in findings(file)] + notes,
+            "count": len(cs)}
 
 
 def _applies_to(r: LineRule) -> str:

@@ -300,6 +300,42 @@ def test_a_drug_given_alongside_never_starts_a_line(bone):
     assert numbers(late) == [(1, ["docetaxel"]), (2, ["capecitabine"])]
     # a course whose drugs the reader cannot tell (Chemotherapy) is still a line of its own
     assert len(treatment.lines(make(tx("Docetaxel", 0, 60), tx("Chemotherapy", 250)))) == 2
+    # a file that holds nothing else has no line, and says so
+    alone = make(tx(bone, 0))
+    assert treatment.lines(alone) == [] and treatment.findings(alone) == []
+    assert treatment.summary(alone)["headline"] == "No line of therapy: 1 course in no line"
+
+
+def test_a_course_given_alongside_adds_no_dates_to_its_line():
+    # the usual record: a bone agent with no stop date beside endocrine lines that change
+    f = make(tx("Letrozole", 0, 100), tx("Denosumab", 50))
+    [line] = treatment.lines(f)
+    assert line["end"] == day(100) and len(line["courses"]) == 2
+    assert "Every line has a stop date; the latest to end is Line 1" in \
+        treatment.findings(f)[-1].text
+    assert treatment.swimmer(f)["bars"][0]["end"] == day(100)
+    assert treatment.durations(f)[0]["days_on_treatment"] == 100
+    # so the same drug given again long after is a new line, as it is without the bone agent
+    again = make(tx("Letrozole", 0, 100), tx("Denosumab", 50), tx("Letrozole", 800))
+    assert [x["number"] for x in treatment.lines(again)] == [1, 2]
+    [line] = treatment.lines(make(tx("Letrozole", 0, 100), tx("Zoledronic acid", 200, 900)))
+    assert line["end"] == day(100)
+    # a line the record states for such a course keeps the course's own dates and names it
+    only = make(tx("Denosumab", 0, 30, line=2))
+    [line] = treatment.lines(only)
+    assert (line["number"], line["end"]) == (2, day(30))
+    assert "no drug named (denosumab: counted as given alongside)" in \
+        treatment.findings(only)[0].text
+
+
+def test_stated_drugs_given_alongside_never_make_the_course_name_a_drug():
+    f = make(tx("Letrozole", 0), tx("Course 2", 100, drugs=["Dexamethasone"]),
+             tx("Supportive care", 150, drugs=["Denosumab"]),
+             tx("Injector", 200, drugs=["pegfilgrastim on-body injector"]))
+    [line] = treatment.lines(f)
+    assert line["drugs"] == ["letrozole"]
+    assert [(c["drugs"], c["drugs_from"]) for c in treatment.courses(f)[1:]] == \
+        [([], "no drug name read")] * 3
 
 
 def test_a_course_with_no_drug_name_is_never_placed_silently():

@@ -80,7 +80,9 @@ def render(file, store) -> None:
     if data["bars"]:
         _chart(file, data)
     else:
-        st.caption("No line has a start date to draw.")
+        st.caption("No line has a start date to draw." if lines else
+                   "No line of therapy to draw: the courses in this file are in no line (see "
+                   "Time on treatment).")
     st.markdown("#### Lines of therapy")
     ui.table([{"Line": ui.esc(x["label"]), "Decided": ui.evidence(x["evidence"]) + " "
                + ui.esc(x["how"]), "Drugs": ui.esc(", ".join(x["drugs"])),

@@ -40,7 +40,10 @@ Otherwise the course name is read by the kit's one reader of drug names, `tumork
   anticancer drug name could be read.
 - A name stated in `details.drugs` goes through the same reader, so a stated "Herceptin" and a
   course named "Herceptin" are one drug. A stated name the reader does not know is kept as
-  stated. When every stated name is a drug given alongside, the course name is read instead.
+  stated. A stated name that names a drug given alongside and no agent is not a drug of the
+  course, whatever else it says ("pegfilgrastim on-body injector"). When every stated name is
+  such a drug, the course name may still add an agent it names, but never an unread word, so a
+  course called "Course 2" that states dexamethasone has no drug.
 - Each part of the name the reader could not read is kept as one more drug name, so a drug the
   list does not hold is not lost.
 
@@ -99,11 +102,15 @@ it as an event, or state `details.line`, to keep it out of the count.
   reason. A stated course with no start date stays in its line and is left out of the
   arithmetic.
 - A course that names only drugs given alongside (a bone agent, a corticosteroid, an antiemetic)
-  never starts a line. It joins the line running at its start when the rule would place it
-  there. With no line to join (it is the first course in the record, or the last line ended
+  never starts a line by the rule. It joins the line running at its start when the rule would
+  place it there, and it adds no dates to that line: a bone agent with no stop date beside a
+  line that stopped does not keep the line open, and does not shorten the gap before the next
+  course. With no line to join (it is the first course in the record, or the last line ended
   longer ago than the rule's gap) it is in no line: `durations` lists it with the reason, the
   summary counts it, and the swimmer draws no bar for it. So "Denosumab" recorded before
-  "Letrozole + palbociclib" leaves the endocrine course as line 1.
+  "Letrozole + palbociclib" leaves the endocrine course as line 1. One exception: a line the
+  record itself states for such a course (`details.line`) is kept as stated, and its text says
+  "no drug named" with the drug it names.
 
 ## The rules (`RULES`)
 
