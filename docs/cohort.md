@@ -59,8 +59,8 @@ for each item the two files share:
 | variant | each variant as gene plus change | 2 |
 | gene | each gene with a variant | 1 |
 | lab flag | each analyte whose latest value is high or low | 1 |
-| treatment | each treatment entry by name | 1 |
-| fact | each documented fact as name plus value | 1 |
+| treatment | each drug of each course as the treatment workbench reads it (a brand name, an abbreviation and a regimen acronym as their generic drugs, so "Herceptin 6 mg/kg" and "Trastuzumab" are one); the course's name when no drug was read | 1 |
+| fact | each documented fact as name plus value, without the facts that belong to one specimen (`documents.MANY`: a tumor size, a margin, a node count) | 1 |
 
 A shared variant also shares its gene, so it counts 3. The weights are **placeholders**
 (`WEIGHTS_SOURCE`, `model.PLACEHOLDER`): chosen by hand, not tuned or validated. Each result

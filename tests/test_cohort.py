@@ -330,9 +330,20 @@ def test_similar_ranks_by_the_weighted_count_with_its_reasons():
         {"feature": "stage", "shared": ["II"], "weight": 2, "points": 2},
         {"feature": "variant", "shared": ["PIK3CA p.H1047R"], "weight": 2, "points": 2},
         {"feature": "gene", "shared": ["PIK3CA"], "weight": 1, "points": 1},
-        {"feature": "treatment", "shared": ["Letrozole"], "weight": 1, "points": 1}]
+        {"feature": "treatment", "shared": ["letrozole"], "weight": 1, "points": 1}]
     assert all(r["weights"] == PLACEHOLDER and cohort.LOOKUP in r["text"] for r in out)
     assert "placeholder" in cohort.SIMILAR_NOTE and cohort.WEIGHTS_SOURCE.kind == PLACEHOLDER
+
+
+def test_similar_reads_drugs_as_the_treatment_page_does_and_skips_facts_of_one_specimen():
+    facts = [("Margins", "clear"), ("Grade", "2")]
+    a = make("SYN-A", "breast", None, [treat("Herceptin 6 mg/kg q3w", "2026-02-01"),
+                                       doc("2026-01-08", facts)])
+    b = make("SYN-B", "breast", None, [treat("Trastuzumab", "2026-02-01"),
+                                       doc("2026-01-08", facts)])
+    [r] = cohort.similar([a, b], a)
+    shared = {x["feature"]: x["shared"] for x in r["reasons"]}
+    assert shared == {"cancer": ["breast"], "treatment": ["trastuzumab"], "fact": ["Grade: 2"]}
 
 
 def test_the_reasons_are_true_of_both_files():
@@ -356,8 +367,8 @@ def _holds(f, feature, item) -> bool:
         "variant": lambda: any(f"{v['gene']} {v['change']}".casefold() == item for v in variants),
         "gene": lambda: any(v["gene"].casefold() == item for v in variants),
         "lab flag": lambda: _latest_flag_is(f, item),
-        "treatment": lambda: any(e.name.strip().casefold() == item for e in f.active
-                                 if e.kind == "treatment"),
+        "treatment": lambda: any(item in e.name.casefold() for e in f.active
+                                 if e.kind == "treatment"),  # the drug, read out of the name
         "fact": lambda: any(f"{x['name']}: {x['value']}".casefold() == item
                             for e in f.active for x in e.details.get("facts", [])),
     }[feature]()

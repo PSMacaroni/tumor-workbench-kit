@@ -227,8 +227,14 @@ def _norm(text: str) -> str:
 def features(file: PatientFile) -> dict[str, dict[str, str]]:
     """What ``similar`` compares, per feature in ``WEIGHTS``: {matched form: shown form}. Text is
     matched without case or extra spaces: the cancer, the profile's stage, each variant as gene
-    plus change and each gene, each analyte whose latest value is high or low, each treatment
-    by name, each documented fact as name plus value."""
+    plus change and each gene, each analyte whose latest value is high or low, each drug of
+    each course as the treatment workbench reads it (a brand name, an abbreviation and a regimen
+    acronym as their generic drugs; the course's name when no drug was read), and each
+    documented fact as name plus value, leaving out the facts that belong to one specimen
+    (``documents.MANY``: a tumor size, a margin, a node count)."""
+    from tumorkit.workbench import treatment  # the kit's one reading of a course's drugs
+    from tumorkit.workbench.documents import MANY
+
     active = file.active
     variants = [(_str(v.get("gene")).strip(), _str(v.get("change")).strip())
                 for e in active if e.kind == "sequencing"
@@ -244,8 +250,8 @@ def features(file: PatientFile) -> dict[str, dict[str, str]]:
         "variant": [f"{g} {c}" for g, c in variants if g and c],
         "gene": [g for g, _ in variants if g],
         "lab flag": flags,
-        "treatment": [e.name for e in active if e.kind == "treatment"],
-        "fact": [f"{n}: {v}" for n, v in facts if n and v],
+        "treatment": [d for c in treatment.courses(file) for d in (c["drugs"] or [c["name"]])],
+        "fact": [f"{n}: {v}" for n, v in facts if n and v and _norm(n) not in MANY],
     }
     return {k: {_norm(x): " ".join(x.split()) for x in reversed(v)} for k, v in groups.items()}
 
