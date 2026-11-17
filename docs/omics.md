@@ -17,8 +17,11 @@ DNA methylation, one `omics` entry per layer and sample (`tumorkit/model.py`). C
 | Subtype | the nearest of the centroids a project supplies (Spearman, the method of Parker et al. 2009) | model inference, with its margin |
 | Search | every line, and a gene or antibody by its whole name | as each line |
 
-Alerts: a recorded marker that disagrees with its gene's level (weak trust: the cutoff is a
-placeholder), and a subtype call that beats the runner-up by less than 0.1 (placeholder).
+Alerts: none. Every call here rests on a placeholder cutoff, and no alert rests on a
+placeholder: a marker that disagrees with its gene's level, or a borderline subtype, is a line
+for clinician review with its cutoff named as a placeholder. Each marker line shows the date of
+the recorded status (a report's date, or the version that set the profile) beside the date of
+the omics sample. Gene symbols are looked up in any case.
 
 ## The reference cohort rule
 
@@ -26,18 +29,26 @@ A value is shown as measured. A call made from a patient's value against a refer
 low, a subtype, an immune level) needs the cohort the value is relative to, named in the entry's
 `reference`. So:
 
-- high or low is called only on z-scores against a stated cohort, at one standard deviation
-  (a placeholder, not calibrated on any recorded status);
+- high or low (a marker; RNA low beside a methylated promoter) is called only on z-scores
+  against a stated cohort, at one standard deviation (a placeholder, not calibrated on any
+  recorded status: about 16% of any cohort falls below -1 SD);
+- a reference stated with values that are not z-scores is recorded and shown, but no cutoff is
+  applied against it;
 - a subtype is called only on z-scores against a stated cohort (centroids compare
-  median-centred values);
+  median-centred values), and only with at least half the centroids' genes or 10 genes, the
+  larger (a placeholder); the line says how many centroid genes were measured and which were
+  not;
 - with no reference cohort, the line says that a percentile or a cutoff cannot be given. The
   kit never invents one, and ships no cohort quantiles.
 
 ## Set scores
 
 `set_scores(entry, sets)` takes sets as data: `{name: [genes]}` or `{name: {"genes": [...]}}`.
-On z-scores against a stated cohort a score is the mean of the measured genes' z-scores (z-score
-averaging, Lee et al. 2008). Otherwise it is the mean within-sample percentile rank of the
+Sets are scored on tpm, fpkm, log2(tpm+1), log2 and z-scores only (ranks of counts follow gene
+length; beta, M-values and "other" say nothing about expression): another scale says "not
+scored". On z-scores against a stated cohort a score is the combined z-score of the measured
+genes, their sum over the square root of their number (Lee et al. 2008). Otherwise it is the
+mean within-sample percentile rank of the
 measured genes among all the sample's features (0 to 100, 50 in the middle), a simplified form of
 singscore's mean rank (Foroutan et al. 2018): no dispersion term, no rescaling to the
 theoretical bounds. Every score says how many of the set's genes were measured.
@@ -66,7 +77,10 @@ theoretical bounds. Every score says how many of the set's genes were measured.
 
 Options: `date` (or `day` in a relative file), `layer`, `scale`, `reference` (the cohort name),
 `sample`, `genes` (keep only these). A row that gives only an Ensembl id is refused: the file
-does not say the symbol. A second value for a gene keeps the first. A non-finite value, a beta
+does not say the symbol. A second value for a gene keeps the first; in a STAR file the `_PAR_Y`
+rows are skipped and other repeated gene names are counted in one note. Two rows whose names
+differ only by case are refused (the first spelling is kept). A reference given with values
+that are not z-scores is recorded with a note that no cutoff uses it. A non-finite value, a beta
 outside 0 to 1 and a negative count, TPM or FPKM are refused by line. A file over 60,000
 features, or of probe ids, is refused: aggregate it to one value per gene first. Numbers use a
 decimal point; a semicolon-separated file may use a decimal comma.

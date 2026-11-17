@@ -50,7 +50,9 @@ BETA_HEADS = ("beta", "beta_value")
 PROBE_HEADS = ("composite element ref", "composite_element_ref", "probe", "probe_id", "ilmnid",
                "id_ref")
 _ENSEMBL = re.compile(r"ENS[A-Z]*G\d{11}(?:\.\d+)?(?:_PAR_Y)?", re.I)
-_PROBE = re.compile(r"(?:cg|ch\.\d+\.|rs)\d{5,}\w*", re.I)
+# linear: the letters after the digits start with a non-digit, so the split point is unique
+_PROBE = re.compile(r"(?:cg|ch\.\d+\.|rs)\d{5,}(?:[a-z_]\w*)?", re.I)
+MAX_NAME = 64  # the model's longest feature name; checked before any pattern runs
 FORMATS = ("GDC STAR gene counts, GDC RPPA, or a two-column table of feature and value")
 EXAMPLE = (b"# gene-model: GENCODE v36 (synthetic example written by hand, not a real patient's; "
            b"gene ids are placeholders)\n"
@@ -132,10 +134,14 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
     if isinstance(lay, str):
         return refused(filename, lay)
     first = next((r for r in rows[1:] if any(c.strip() for c in r)), [""])
-    if _PROBE.fullmatch(first[lay["feature"]].strip() if len(first) > lay["feature"] else ""):
+    cell = first[lay["feature"]].strip() if len(first) > lay["feature"] else ""
+    if len(cell) <= MAX_NAME and _PROBE.fullmatch(cell):
         return refused(filename, "probe ids, not genes: aggregate to one value per gene first")
+    if genes is not None and not isinstance(genes, (list, tuple, set, frozenset)):
+        return refused(filename, "the genes option must be a list of gene symbols")
     keep = {str(g).strip().upper() for g in genes if str(g).strip()} if genes else None
     out, values, skipped, seen_row = Result(), {}, 0, False
+    folded, repeats = {}, 0  # lower-case name -> the name kept; STAR's repeated gene names
     for n, raw in enumerate(rows[1:], start=2):
         if not any(c.strip() for c in raw):
             continue
@@ -143,16 +149,22 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
         feature = raw[lay["feature"]].strip() if len(raw) > lay["feature"] else ""
         if lay["id"] is not None:  # STAR: the gene id column
             gid = raw[lay["id"]].strip() if len(raw) > lay["id"] else ""
-            if gid.startswith("N_"):
-                continue  # STAR's summary rows (N_unmapped, N_multimapping, ...)
+            if gid.startswith("N_") or gid.upper().endswith("_PAR_Y"):
+                continue  # STAR's summary rows, and the Y copies of pseudoautosomal genes
             if not feature:
                 out.rejected.append(Rejected(f"line {n}", f"{gid[:40]!r} has no gene symbol "
                                                            "in this file"))
+                continue
+            if feature in values:
+                repeats += 1  # a gene name GENCODE gives to two ids: the first is kept
                 continue
         if keep is not None and feature.upper() not in keep:
             skipped += 1
             continue
         reason = _feature(feature, lay["layer"], values)
+        if reason is None and feature.lower() in folded:
+            reason = (f"{feature[:40]!r} differs only by case from "
+                      f"{folded[feature.lower()][:40]!r}; the first is kept")
         if reason is None:
             cell = raw[lay["value"]].strip() if len(raw) > lay["value"] else ""
             reason = _value(cell, sep, lay["scale"])
@@ -160,6 +172,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
             out.rejected.append(Rejected(f"line {n}", reason))
             continue
         values[feature] = reason[0]
+        folded[feature.lower()] = feature
     if not seen_row:
         return refused(filename, "the table has a header but no rows")
     if len(values) > OMICS_MAX_FEATURES:
@@ -173,10 +186,18 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
     if skipped:
         out.notes.append(f"{len(values):,} features kept of {len(values) + skipped:,} "
                          "(the genes option)")
+    if repeats:
+        out.notes.append(f"{repeats:,} rows repeat a gene name already read; the first value of "
+                         "each was kept")
     ref = str(reference or "").strip()
-    out.notes.append(f"values are relative to the cohort {ref[:40]!r}" if ref else
-                     "no reference cohort stated: the workbench gives no percentile or cutoff "
-                     "for these values")
+    if not ref:
+        out.notes.append("no reference cohort stated: the workbench gives no percentile or "
+                         "cutoff for these values")
+    elif lay["scale"] != "z-score":
+        out.notes.append(f"the reference cohort {ref[:40]!r} is recorded, but the values are on "
+                         f"the {lay['scale']} scale, not z-scores, so it is used for no cutoff")
+    else:
+        out.notes.append(f"values are z-scores relative to the cohort {ref[:40]!r}")
     details = {"layer": lay["layer"], "scale": lay["scale"], "values": values,
                "sample": str(sample or "").strip(), "assay": lay["assay"],
                "reference": {"name": ref, "n": None} if ref else None,
@@ -192,8 +213,8 @@ def _feature(feature: str, layer: str, values: dict) -> str | None:
     """Why a feature name is refused, or None."""
     if not feature:
         return "no feature name"
-    if len(feature) > 64:
-        return f"{feature[:40]!r} is longer than 64 characters"
+    if len(feature) > MAX_NAME:
+        return f"{feature[:40]!r} is longer than {MAX_NAME} characters"
     if layer != "protein" and _ENSEMBL.fullmatch(feature):
         return f"{feature[:40]!r} is an Ensembl id; this file gives no gene symbol for it"
     if layer == "methylation" and _PROBE.fullmatch(feature):

@@ -18,10 +18,12 @@ from tumorkit.model import (
 )
 from tumorkit.workbench import omics
 
-# a made-up four-gene, three-subtype centroid set: synthetic, not PAM50 or any published table
-SYNTHETIC_CENTROIDS = {"Alpha": {"G1": 2.0, "G2": 1.0, "G3": -1.0, "G4": -2.0},
-                       "Beta": {"G1": -2.0, "G2": -1.0, "G3": 1.0, "G4": 2.0},
-                       "Gamma": {"G1": 1.0, "G2": -2.0, "G3": 2.0, "G4": -1.0}}
+# a made-up 12-gene, three-subtype centroid set: synthetic, not PAM50 or any published table
+GENES = [f"G{i}" for i in range(1, 13)]
+SYNTHETIC_CENTROIDS = {"Alpha": {g: float(12 - i) for i, g in enumerate(GENES)},
+                       "Beta": {g: float(i) for i, g in enumerate(GENES)},
+                       "Gamma": {g: float((5 * i) % 12) for i, g in enumerate(GENES)}}
+NEAR_BETA = {g: 1.5 * i - 4 for i, g in enumerate(GENES)}
 REF = {"name": "Synthetic reference cohort", "n": 100}
 
 
@@ -71,8 +73,9 @@ def test_set_scores_mean_z_against_a_reference_and_say_how_many_were_measured():
     e = om("rna", "z-score", {"A": 1.0, "B": 3.0, "C": -1.0}, reference=REF)
     s = omics.set_scores(e, {"ab": ["A", "B", "X", "Y"], "none": ("X",), "bad": "AB",
                              "dict": {"genes": ["C"]}})
-    assert s["ab"]["score"] == 2.0 and (s["ab"]["measured"], s["ab"]["of"]) == (2, 4)
-    assert "z-score averaging" in s["ab"]["method"] and s["ab"]["evidence"] == OBSERVED
+    assert s["ab"]["score"] == round(4 / 2 ** 0.5, 3)  # Lee 2008: the sum over the root of n
+    assert (s["ab"]["measured"], s["ab"]["of"]) == (2, 4)
+    assert "combined z-score" in s["ab"]["method"] and s["ab"]["evidence"] == OBSERVED
     assert s["none"]["score"] is None and s["dict"]["score"] == -1.0
     assert "bad" not in s  # a string is not a gene list
     text = omics.set_text("ab", s["ab"])
@@ -84,51 +87,83 @@ def test_set_scores_without_a_reference_are_within_sample_ranks():
     s = omics.set_scores(e, {"top": ["C", "D"], "low": ["E"]})
     assert s["top"]["score"] == 87.5 and s["low"]["score"] == 0.0  # ties share their rank
     assert "no reference cohort" in s["top"]["method"]
+    assert "tpm values" in s["top"]["method"]  # the scale is named
     z_no_ref = omics.set_scores(om("rna", "z-score", {"A": 1.0, "B": 2.0}), {"a": ["B"]})
     assert z_no_ref["a"]["score"] == 100.0  # z-scores with no cohort named are ranked too
+    lower = omics.set_scores(om("rna", "tpm", {"a": 1.0, "b": 2.0}), {"s": ["B"]})
+    assert lower["s"]["measured"] == 1  # names matched in any case
+
+
+def test_sets_are_not_scored_on_counts_other_or_beta():
+    for scale in ("counts", "other", "beta"):
+        s = omics.set_scores(om("rna", scale, {"A": 1.0, "B": 0.5}), {"s": ["A"]})["s"]
+        assert s["score"] is None and s["method"] == f"not scored: scale {scale}"
 
 
 def test_signed_scores_subtract_negative_members_and_count_them_from_the_top():
-    e = om("protein", "z-score", {"AKT_pS473": 2.0, "PTEN": 1.0}, reference=REF)
-    s = omics.signed_scores(e, {"PI3K": {"members": {"AKT_pS473": 1, "PTEN": -1, "X": 1}},
-                                "odd": {"AKT_pS473": 2}})
-    assert s["PI3K"]["score"] == 0.5 and (s["PI3K"]["measured"], s["PI3K"]["of"]) == (2, 3)
+    e = om("protein", "z-score", {"A": 2.0, "B": 1.0}, reference=REF)
+    s = omics.signed_scores(e, {"Synthetic signed set": {"members": {"A": 1, "B": -1, "X": 1}},
+                                "odd": {"A": 2}})
+    got = s["Synthetic signed set"]
+    assert got["score"] == round(1 / 2 ** 0.5, 3) and (got["measured"], got["of"]) == (2, 3)
     assert "odd" not in s  # a sign other than 1 or -1 is not a member
     ranks = omics.signed_scores(om("protein", "log2", {"A": 1.0, "B": 2.0}), {"s": {"B": -1}})
     assert ranks["s"]["score"] == 0.0
 
 
 def test_centroid_call_picks_the_nearest_centroid_and_skips_missing_genes():
-    # MuFFLe++'s case, made deterministic: a tumor near Beta with one gene not measured
-    x = {"G1": -1.9, "G2": -1.2, "G3": 0.8, "G4": 2.1, "G9": 5.0}
+    # MuFFLe++'s case, made deterministic: a tumor near Beta, plus a gene no centroid has
+    x = {**NEAR_BETA, "G99": 5.0}
     call = omics.centroid_call(x, SYNTHETIC_CENTROIDS)
-    assert call["call"] == "Beta" and call["genes"] == 4 and list(call["cor"])[0] == "Beta"
+    assert call["call"] == "Beta" and list(call["cor"])[0] == "Beta"
+    assert (call["genes"], call["of"], call["missing"]) == (12, 12, [])
     assert call["cor"]["Beta"] == 1.0
     assert call["margin"] == round(call["cor"]["Beta"] - sorted(call["cor"].values())[-2], 3)
-    missing = omics.centroid_call({"G1": -1.9, "G2": -1.2, "G4": 2.1}, SYNTHETIC_CENTROIDS)
-    assert missing["genes"] == 3
-    for bad in ({"G1": 1.0, "G2": 2.0}, {"G1": 1, "G2": 1, "G3": 1, "G4": 1},
-                {"G1": float("nan"), "G2": 1.0, "G3": 2.0}, "x", None):
+    ten = omics.centroid_call({k: v for k, v in x.items() if k not in ("G1", "G2")},
+                              SYNTHETIC_CENTROIDS)
+    assert ten["call"] == "Beta" and ten["missing"] == ["G1", "G2"]
+    nine = omics.centroid_call({g: NEAR_BETA[g] for g in GENES[:9]}, SYNTHETIC_CENTROIDS)
+    assert nine["call"] is None and "9 of 12 centroid genes measured" in nine["why"]
+    assert "placeholder" in nine["why"]
+    assert omics.needed(50) == 25 and omics.needed(12) == 10  # half, or 10, the larger
+    lower = omics.centroid_call({g.lower(): v for g, v in NEAR_BETA.items()}, SYNTHETIC_CENTROIDS)
+    assert lower["call"] == "Beta"  # gene names matched in any case
+    flat = omics.centroid_call(dict.fromkeys(GENES, 1.0), SYNTHETIC_CENTROIDS)
+    assert flat["call"] is None and "do not vary" in flat["why"]
+    nan = omics.centroid_call({**NEAR_BETA, "G1": float("nan")}, SYNTHETIC_CENTROIDS)
+    assert nan["genes"] == 11
+    for bad in ("x", None):
         assert omics.centroid_call(bad, SYNTHETIC_CENTROIDS) is None
     assert omics.centroid_call(x, {"Alpha": SYNTHETIC_CENTROIDS["Alpha"]}) is None
     assert omics.centroid_call(x, {"Alpha": "x", "Beta": None}) is None
 
 
 def test_a_subtype_needs_z_scores_against_a_stated_cohort(monkeypatch):
-    monkeypatch.setitem(omics.CENTROIDS, "breast", {"synthetic-4": {
+    monkeypatch.setitem(omics.CENTROIDS, "breast", {"synthetic-12": {
         "centroids": SYNTHETIC_CENTROIDS, "source": "made up for this test"}})
-    tpm = make(om("rna", "tpm", {"G1": 1, "G2": 2, "G3": 3, "G4": 4}))
+    tpm = make(om("rna", "tpm", {g: i + 1.0 for i, g in enumerate(GENES)}))
     assert "z-scores against a stated reference" in omics.subtypes(tpm)[0]["why"]
-    assert "omics:subtype:synthetic-4" not in keys(tpm)
-    z = make(om("rna", "z-score", {"G1": -1.9, "G2": -1.2, "G3": 0.8, "G4": 2.1}, reference=REF))
-    (f,) = [x for x in omics.findings(z) if x.key == "omics:subtype:synthetic-4"]
+    assert "omics:subtype:synthetic-12" not in keys(tpm)
+    z = make(om("rna", "z-score", {k: v for k, v in NEAR_BETA.items() if k != "G1"},
+                reference=REF))
+    (f,) = [x for x in omics.findings(z) if x.key == "omics:subtype:synthetic-12"]
     assert f.evidence == INFERENCE and f.detail["call"] == "Beta" and "uncertainty_note" in f.detail
-    near = make(om("rna", "z-score", {"G1": 0.1, "G2": 0.9, "G3": -0.5, "G4": 0.4},
-                   reference=REF))  # Alpha and Beta tie in rank correlation
-    (a,) = omics.alerts(near)
-    assert a.key == "omics:subtype:synthetic-4:borderline" and a.threshold.kind == "placeholder"
+    assert (f.detail["genes"], f.detail["of"], f.detail["missing"]) == (11, 12, 1)
+    assert "11 of 12 centroid genes; 1 not measured (G1)" in f.text
     assert omics.subtypes(make(om("protein", "log2", {"P": 1})))[0]["why"] == \
         "no RNA layer in this file"
+
+
+def test_a_borderline_subtype_is_a_line_not_an_alert(monkeypatch):
+    two = {k: SYNTHETIC_CENTROIDS[k] for k in ("Alpha", "Beta")}
+    monkeypatch.setitem(omics.CENTROIDS, "breast", {"synthetic-12": {
+        "centroids": two, "source": "made up for this test"}})
+    near = make(om("rna", "z-score", {g: (i - 5.5) ** 2 for i, g in enumerate(GENES)},
+                   reference=REF))  # symmetric: Alpha and Beta tie at 0
+    (s,) = omics.subtypes(near)
+    assert s["borderline"] and "borderline: under 0.1, a placeholder cutoff" in \
+        omics.subtype_text(s)
+    assert omics.alerts(near) == []  # no alert rests on a placeholder cutoff
 
 
 def test_a_marker_without_a_reference_is_shown_as_measured_and_not_compared():
@@ -140,9 +175,11 @@ def test_a_marker_without_a_reference_is_shown_as_measured_and_not_compared():
     assert [x["layer"] for x in er] == ["rna", "protein"]
     assert all(x["status"] == omics.NO_COMPARISON and x["evidence"] == OBSERVED for x in lines)
     assert "no reference cohort is stated, so no percentile or cutoff" in er[0]["text"]
-    assert "ER-alpha protein 1.2" in er[1]["text"]  # the array's own name, matched loosely
+    assert "ER recorded positive in the profile, set in version 1" in er[0]["text"]
+    assert "ESR1 RNA (sample of 2026-02-01) 48.2" in er[0]["text"]
+    assert "ER-alpha protein (sample of 2026-02-01) 1.2" in er[1]["text"]  # matched loosely
     her2 = next(x for x in lines if x["marker"] == "HER2" and x["layer"] == "rna")
-    assert "ERBB2 RNA not measured" in her2["text"]
+    assert "ERBB2 RNA (sample of 2026-02-01) not measured" in her2["text"]
     assert omics.alerts(f) == []
 
 
@@ -154,19 +191,24 @@ def test_a_marker_against_z_scores_agrees_or_disagrees_and_the_newest_report_win
     f = make(rna, report, biomarkers={"ER": "positive", "PR": "positive", "HER2": "equivocal"})
     by = {x["marker"]: x for x in omics.marker_lines(f)}
     assert by["ER"]["status"] == omics.DISAGREE and by["ER"]["evidence"] == INFERENCE
-    assert by["PR"]["status"] == omics.DISAGREE and "Biopsy report" in by["PR"]["text"]
+    assert "PR recorded negative in Biopsy report (2026-01-20)" in by["PR"]["text"]
+    assert by["PR"]["status"] == omics.DISAGREE and by["PR"]["recorded_date"] == "2026-01-20"
+    assert "they disagree, for clinician review" in by["ER"]["text"]
+    assert "a placeholder cutoff" in by["ER"]["text"]
     assert by["HER2"]["status"] == omics.NO_COMPARISON
     assert "not a positive or negative status" in by["HER2"]["text"]  # equivocal
-    alert = next(a for a in omics.alerts(f) if a.key == "omics:marker:ER:rna:disagree")
-    assert alert.evidence == INFERENCE and alert.trust == "weak"
-    assert alert.threshold.kind == "placeholder" and alert.opens == ("omics", rna_id(f))
-    assert "recommend" not in alert.what.lower()
+    assert omics.alerts(f) == []  # a disagreement on a placeholder cutoff raises no alert
     agree = make(rna, biomarkers={"ER": "negative"})
     assert omics.marker_lines(agree)[0]["status"] == omics.AGREE
 
 
-def rna_id(f):
-    return omics.layers(f)["rna"].id
+def test_gene_symbols_are_looked_up_in_any_case():
+    f = make(om("rna", "tpm", {"esr1": 40.0, "gzma": 3.99, "prf1": 15.99}),
+             om("methylation", "beta", {"brca1": 0.5}), biomarkers={"ER": "positive"})
+    assert "ESR1 RNA (sample of 2026-02-01) 40" in omics.marker_lines(f)[0]["text"]
+    assert omics.immune(f)["score"] == pytest.approx(8.0)
+    brca1 = next(x for x in omics.methylation_lines(f) if x["gene"] == "BRCA1")
+    assert brca1["beta"] == 0.5 and brca1["methylated"]
 
 
 def test_markers_are_breast_data_only():
@@ -182,6 +224,7 @@ def test_methylation_lines_call_at_the_placeholder_and_read_rna_beside_them():
     by = {x["gene"]: x for x in omics.methylation_lines(make(meth, rna))}
     assert by["ESR1"]["status"] == omics.CONSISTENT and by["ESR1"]["evidence"] == HYPOTHESIS
     assert "does not prove" in by["ESR1"]["text"]
+    assert "(low at 1 SD, a placeholder)" in by["ESR1"]["text"]
     assert by["GSTP1"]["status"] == omics.NOT_CONSISTENT
     assert by["BRCA1"]["status"] == omics.UNMETHYLATED and by["BRCA1"]["evidence"] == OBSERVED
     assert by["RASSF1"]["status"] == omics.NO_COMPARISON and "RASSF1A" in by["RASSF1"]["text"]
@@ -238,6 +281,18 @@ def test_findings_keys_are_unique_labeled_and_the_summary_counts_entries():
     assert s["count"] == 2 and s["headline"] == "RNA, methylation (2 layers)"
     assert all(m["source"].cite for m in omics.methods())
     assert any(m["source"].kind == "placeholder" for m in omics.methods())
+    z_row = next(m for m in omics.methods() if m["source"] is omics.Z_CUT_SOURCE)
+    assert "beside a methylated promoter" in z_row["rule"]
+    assert "reference cohort: none stated" in found[0].text
+
+
+def test_a_reference_on_values_that_are_not_z_scores_is_said_but_not_used():
+    e = om("rna", "tpm", {"ESR1": 3.0}, reference=REF)
+    assert omics.reference(e) is None and omics.stated_reference(e) == REF["name"]
+    assert "is stated, but the values are on the tpm scale, so no cutoff is applied" in \
+        omics.reference_text(e)
+    z = om("rna", "z-score", {"ESR1": 3.0}, reference=REF)
+    assert omics.reference_text(z) == f"z-scores relative to {REF['name']}"
 
 
 def test_project_sets_score_on_the_rna_layer(monkeypatch):
@@ -245,7 +300,8 @@ def test_project_sets_score_on_the_rna_layer(monkeypatch):
         "genes": ("A", "B", "C"), "source": "made up for this test"}})
     f = make(om("rna", "z-score", {"A": 1.0, "B": 2.0}, reference=REF))
     (s,) = [x for x in omics.findings(f) if x.key == "omics:set:Synthetic set"]
-    assert s.detail == {"value": 1.5, "measured": 2, "of": 3} and "2 of 3" in s.text
+    assert s.detail == {"value": round(3 / 2 ** 0.5, 3), "measured": 2, "of": 3}
+    assert "2 of 3" in s.text
     assert any(m["rule"] == "gene set Synthetic set" for m in omics.methods())
 
 

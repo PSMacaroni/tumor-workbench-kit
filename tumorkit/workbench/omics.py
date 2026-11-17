@@ -45,7 +45,9 @@ NO_REFERENCE = "no reference cohort is stated, so no percentile or cutoff can be
 # Subtype centroids a project supplies: cancer -> scheme -> {"centroids": {subtype: {gene:
 # value}}, "source": citation}. None ship (PAM50's genefu table may not be copied: D3).
 CENTROIDS: dict[str, dict] = {}
-MIN_GENES = 3  # a rank correlation over fewer genes says nothing
+MIN_GENES, MIN_SHARE = 10, 0.5
+MIN_GENES_SOURCE = Source(PLACEHOLDER, "half of the centroids' genes or 10 genes, whichever is "
+                                       "larger: a placeholder, not a validated minimum")
 
 Z_CUT = 1.0
 Z_CUT_SOURCE = Source(PLACEHOLDER, "high or low at one standard deviation from the mean of the "
@@ -57,7 +59,8 @@ LOW_MARGIN_SOURCE = Source(PLACEHOLDER, "a subtype call whose correlation beats 
 METHYLATED = 0.3
 METHYLATED_SOURCE = Source(PLACEHOLDER, "a gene-level beta of 0.3 or more is called methylated "
                                         "(MuFFLe++ METHYLATED)")
-ZSCORE_SOURCE = Source(LITERATURE, "z-score averaging: " + data.cite("lee2008"))
+ZSCORE_SOURCE = Source(LITERATURE, "combined z-score, sum over the square root of the number "
+                                   "of genes: " + data.cite("lee2008"))
 RANK_SOURCE = Source(LITERATURE, "a simplified within-sample mean rank, after singscore: "
                                  + data.cite("foroutan2018"))
 CENTROID_SOURCE = Source(LITERATURE, "nearest centroid by Spearman correlation, the method of "
@@ -72,12 +75,36 @@ def _details(e) -> dict:
     return e.details if isinstance(e.details, dict) else {}
 
 
-def values_of(e) -> dict:
-    """The entry's values that are finite numbers under text names."""
+_READ: dict[int, tuple] = {}  # id(entry) -> (entry, values, lower-case name -> name)
+
+
+def _read(e) -> tuple:
+    hit = _READ.get(id(e))
+    if hit is not None and hit[0] is e:
+        return hit
     v = _details(e).get("values")
-    if not isinstance(v, dict):
-        return {}
-    return {k: x for k, x in v.items() if isinstance(k, str) and finite(x)}
+    vals = ({k: x for k, x in v.items() if isinstance(k, str) and finite(x)}
+            if isinstance(v, dict) else {})
+    lower = {}
+    for k in vals:
+        lower.setdefault(k.lower(), k)
+    if len(_READ) >= 16:  # ponytail: a few entries per render; clear rather than track age
+        _READ.clear()
+    _READ[id(e)] = hit = (e, vals, lower)
+    return hit
+
+
+def values_of(e) -> dict:
+    """The entry's values that are finite numbers under text names, read once per entry (the
+    same dict is returned each time: do not change it)."""
+    return _read(e)[1]
+
+
+def value_of(e, name: str):
+    """The value of a gene or feature, its name matched in any case; None when not measured."""
+    _, vals, lower = _read(e)
+    key = lower.get(name.lower())
+    return None if key is None else vals[key]
 
 
 def scale_of(e) -> str:
@@ -85,13 +112,28 @@ def scale_of(e) -> str:
     return s if isinstance(s, str) else ""
 
 
-def reference(e) -> str | None:
-    """The cohort a z-score entry is relative to, or None (not z-scores, or no cohort named)."""
+def stated_reference(e) -> str | None:
+    """The reference cohort the entry names, on any scale; None when it names none."""
     ref = _details(e).get("reference")
     name = ref.get("name") if isinstance(ref, dict) else None
-    if scale_of(e) == "z-score" and isinstance(name, str) and name.strip():
-        return name.strip()
-    return None
+    return name.strip() if isinstance(name, str) and name.strip() else None
+
+
+def reference(e) -> str | None:
+    """The cohort a z-score entry is relative to, or None (not z-scores, or no cohort named): the
+    only reference a cutoff is ever applied against."""
+    return stated_reference(e) if scale_of(e) == "z-score" else None
+
+
+def reference_text(e) -> str:
+    """What the entry says about its reference cohort, as the page shows it."""
+    ref, stated = reference(e), stated_reference(e)
+    if ref:
+        return f"z-scores relative to {ref}"
+    if stated:
+        return (f"{stated} is stated, but the values are on the {scale_of(e) or 'unstated'} "
+                "scale, so no cutoff is applied")
+    return "none stated"
 
 
 def layers(file: PatientFile) -> dict:
@@ -106,13 +148,13 @@ def layers(file: PatientFile) -> dict:
 
 
 def _describe(file, e) -> str:
-    d, ref = _details(e), reference(e)
+    d = _details(e)
     bits = [x for x in (d.get("assay"), d.get("sample") and f"sample {d['sample']}")
             if isinstance(x, str) and x]
     where = f" ({', '.join(bits)})" if bits else ""
     return (f"{len(values_of(e)):,} {LAYER_NAMES.get(d.get('layer'), 'omics')} features on the "
-            f"{scale_of(e) or 'unstated'} scale{where}, {show_date(file, e.date)}; "
-            + (f"relative to {ref}" if ref else "no reference cohort stated"))
+            f"{scale_of(e) or 'unstated'} scale{where}, {show_date(file, e.date)}; reference "
+            f"cohort: {reference_text(e)}")
 
 
 # --------------------------------------------------------------------------- scores
@@ -146,37 +188,49 @@ def _members(spec, signed: bool) -> dict | None:
     return {g: 1 for g in genes if isinstance(g, str)}
 
 
+# scales a set is scored on: within-sample ranks of counts follow gene length, and "other",
+# beta or M-values say nothing about a gene's expression
+SCORED_SCALES = ("tpm", "fpkm", "log2(tpm+1)", "log2", "z-score")
+
+
 def _scores(entry, sets, signed: bool) -> dict:
-    vals, ref, ranks = values_of(entry), reference(entry), None
+    vals, ref, scale, ranks = values_of(entry), reference(entry), scale_of(entry), None
+    lower = _read(entry)[2]
     out = {}
     for name, spec in (sets.items() if isinstance(sets, dict) else ()):
         members = _members(spec, signed)
         if not members:
             continue
-        got = [k for k in members if k in vals]
-        if ref:
-            parts = [members[k] * vals[k] for k in got]
-            method = (f"mean of the measured members' z-scores against {ref}"
-                      + (", a negative member's subtracted" if signed else "")
-                      + " (z-score averaging)")
+        got = {k: lower[k.lower()] for k in members if k.lower() in lower}  # member -> stored
+        if scale not in SCORED_SCALES:
+            score, method = None, f"not scored: scale {scale or 'not stated'}"
+        elif ref:
+            parts = [members[k] * vals[s] for k, s in got.items()]
+            score = sum(parts) / math.sqrt(len(parts)) if parts else None
+            method = (f"combined z-score of the measured members against {ref}: their sum over "
+                      "the square root of their number" + (
+                          ", a negative member's subtracted" if signed else ""))
         else:
             ranks = ranks if ranks is not None else _ranks(vals)
-            parts = [ranks[k] if members[k] > 0 else 100 - ranks[k] for k in got]
+            parts = [ranks[s] if members[k] > 0 else 100 - ranks[s] for k, s in got.items()]
+            score = sum(parts) / len(parts) if parts else None
             method = (f"mean within-sample percentile rank of the measured members among this "
-                      f"sample's {len(vals):,} features (0 to 100, 50 is the middle"
+                      f"sample's {len(vals):,} {scale} values (0 to 100, 50 is the middle"
                       + ("; a negative member counts from the top" if signed else "")
                       + "); no reference cohort")
-        out[str(name)] = {"score": round(sum(parts) / len(parts), 3) if parts else None,
+        out[str(name)] = {"score": None if score is None else round(score, 3),
                           "measured": len(got), "of": len(members), "method": method,
                           "evidence": OBSERVED}
     return out
 
 
 def set_scores(entry, sets) -> dict:
-    """Per set ({name: genes} or {name: {"genes": genes}}): the mean of its measured genes'
-    z-scores when the entry is z-scores against a stated cohort (Lee et al. 2008), else their
-    mean within-sample percentile rank. Says how many of the set's genes were measured; a set
-    with none measured has score None. Plain arithmetic on measured values: observed."""
+    """Per set ({name: genes} or {name: {"genes": genes}}), on the scales in ``SCORED_SCALES``:
+    the combined z-score of its measured genes (sum over the square root of their number, Lee et
+    al. 2008) when the entry is z-scores against a stated cohort, else their mean within-sample
+    percentile rank. Says how many of the set's genes were measured (names matched in any case);
+    a set with none measured, or on another scale, has score None. Plain arithmetic on measured
+    values: observed."""
     return _scores(entry, sets, signed=False)
 
 
@@ -200,26 +254,43 @@ def centroid_call(values, centroids) -> dict | None:
     """The nearest centroid by Spearman correlation (the method of Parker et al. 2009) over the
     genes measured in ``values`` and present in every centroid (``centroids``: {name: {gene:
     value}}). Returns the call, every correlation (best first), the margin from the best to the
-    runner-up and the number of genes; None with fewer than ``MIN_GENES`` genes, fewer than two
-    usable centroids, or input of the wrong shape. Valid only on median-centred values."""
+    runner-up, the genes used (``genes``) of the centroids' genes (``of``) and those not
+    measured (``missing``). With too few genes measured (``needed``) the call is None and ``why``
+    says so. None for fewer than two usable centroids or input of the wrong shape. Valid only on
+    median-centred values; gene names are matched in any case."""
     if not isinstance(values, dict) or not isinstance(centroids, dict):
         return None
-    x = {k: v for k, v in values.items() if isinstance(k, str) and finite(v)}
-    cents = {str(s): {g: v for g, v in c.items() if isinstance(g, str) and finite(v)}
+    x = {}
+    for k, v in values.items():
+        if isinstance(k, str) and finite(v):
+            x.setdefault(k.lower(), v)
+    cents = {str(s): {g.lower(): v for g, v in c.items() if isinstance(g, str) and finite(v)}
              for s, c in centroids.items() if isinstance(c, dict)}
     if len(cents) < 2:
         return None
-    genes = sorted(set(x).intersection(*cents.values()))
-    if len(genes) < MIN_GENES:
-        return None
+    spell = {g.lower(): g for c in centroids.values() if isinstance(c, dict)
+             for g in c if isinstance(g, str)}
+    pool = sorted(set.intersection(*(set(c) for c in cents.values())))
+    genes = [g for g in pool if g in x]
+    need = needed(len(pool))
+    out = {"call": None, "genes": len(genes), "of": len(pool),
+           "missing": [spell[g] for g in pool if g not in x], "needed": need}
+    if len(genes) < need:
+        return {**out, "why": f"{len(genes)} of {len(pool)} centroid genes measured; a call needs "
+                              f"at least {need} ({MIN_GENES_SOURCE.cite})"}
     xs = [x[g] for g in genes]
     cor = {s: r for s, c in cents.items()
            if (r := _spearman(xs, [c[g] for g in genes])) is not None}
     if len(cor) < 2:
-        return None
+        return {**out, "why": "the measured values or the centroids do not vary"}
     order = sorted(cor, key=lambda s: -cor[s])
-    return {"call": order[0], "cor": {s: round(cor[s], 3) for s in order},
-            "margin": round(cor[order[0]] - cor[order[1]], 3), "genes": len(genes)}
+    return {**out, "call": order[0], "cor": {s: round(cor[s], 3) for s in order},
+            "margin": round(cor[order[0]] - cor[order[1]], 3)}
+
+
+def needed(of: int) -> int:
+    """The genes a subtype call needs: half the centroids' genes or ``MIN_GENES``, the larger."""
+    return max(MIN_GENES, math.ceil(MIN_SHARE * of))
 
 
 def subtypes(file: PatientFile) -> list[dict]:
@@ -239,10 +310,10 @@ def subtypes(file: PatientFile) -> list[dict]:
                           "z-scores against a stated reference cohort")
         else:
             call = centroid_call(values_of(rna), s.get("centroids"))
-            row.update(call or {"why": f"fewer than {MIN_GENES} of the centroids' genes measured, "
-                                       "or the centroids are not usable"})
-            if call:
-                row["borderline"] = call["margin"] < LOW_MARGIN
+            row.update(call or {"why": "the centroids are not usable (fewer than two, or not "
+                                       "gene: value tables)"})
+            if row.get("call"):
+                row["borderline"] = row["margin"] < LOW_MARGIN
         out.append(row)
     return out
 
@@ -257,22 +328,26 @@ def _positive(value: str) -> bool | None:
 
 
 def recorded(file: PatientFile) -> dict:
-    """Marker -> (value, where it is recorded, entry id or None): the profile's biomarkers, then
-    each report's facts in date order (the newest report wins)."""
+    """Marker -> (value, where it is recorded, entry id or None, its date or None): the profile's
+    biomarkers (dated by the version that set them), then each report's facts in date order (the
+    newest report wins)."""
     names = {m.lower(): m for m in data.MARKERS.get(file.cancer, {})}
     out = {}
     markers = file.profile.get("biomarkers")
+    set_in = next((v for v in reversed(file.versions) if "biomarkers" in v.profile), None)
+    # the profile's date is when it was typed in, not a date in the patient's course
+    where = (f"the profile, set in version {set_in.n} on {str(set_in.created)[:10]}" if set_in
+             else "the profile")
     for k, v in (markers.items() if isinstance(markers, dict) else ()):
         if isinstance(k, str) and k.strip().lower() in names and isinstance(v, str) and v.strip():
-            out[names[k.strip().lower()]] = (v.strip()[:40], "the profile", None)
+            out[names[k.strip().lower()]] = (v.strip()[:40], where, None, None)
     for e in by_date(x for x in file.active if x.kind in ("document", "pathology")):
         facts = _details(e).get("facts")
         for f in facts if isinstance(facts, (list, tuple)) else ():
             name = f.get("name") if isinstance(f, dict) else None
             value = f.get("value") if isinstance(f, dict) else None
             if isinstance(name, str) and name.lower() in names and isinstance(value, str):
-                out[names[name.lower()]] = (value.strip()[:40],
-                                            f"{e.name[:40]} ({show_date(file, e.date)})", e.id)
+                out[names[name.lower()]] = (value.strip()[:40], e.name[:40], e.id, e.date)
     return out
 
 
@@ -293,18 +368,22 @@ def marker_lines(file: PatientFile) -> list[dict]:
     found, out = layers(file), []
     rec = recorded(file)
     for marker, spec in data.MARKERS.get(file.cancer, {}).items():
-        value, where, _ = rec.get(marker, ("", "", None))
-        said = f"{marker} recorded {value} in {where}" if where else f"{marker} not recorded"
+        value, where, report_id, rec_date = rec.get(marker, ("", "", None, None))
+        on = f" ({show_date(file, rec_date)})" if report_id else ""  # a report's own date
+        said = f"{marker} recorded {value} in {where}{on}" if where else f"{marker} not recorded"
         for layer in ("rna", "protein"):
             e = found.get(layer)
             if e is None:
                 continue
             vals = values_of(e)
-            feature = spec["rna"] if layer == "rna" else _protein_feature(vals, spec["protein"])
+            feature = (_read(e)[2].get(spec["rna"].lower()) if layer == "rna" else
+                       _protein_feature(vals, spec["protein"]))
             name = (f"{spec['rna']} RNA" if layer == "rna" else
                     f"{feature or spec['protein'][0]} protein")
+            name += f" (sample of {show_date(file, e.date)})"
             line = {"marker": marker, "layer": layer, "compare": f"recorded vs {layer}",
-                    "entry_id": e.id, "date": e.date, "value": None, "call": None,
+                    "entry_id": e.id, "date": e.date, "recorded_date": rec_date,
+                    "value": None, "call": None,
                     "check": ("the specimen and its tumour content; RNA is not protein"
                               if layer == "rna" else "an array reads the whole sample's "
                               "lysate, immunohistochemistry the tumour cells"),
@@ -328,13 +407,13 @@ def marker_lines(file: PatientFile) -> list[dict]:
                 elif pos == (level == "high"):
                     status, tail = AGREE, "they agree"
                 else:
-                    status, tail = DISAGREE, "they disagree, worth a second look"
+                    status, tail = DISAGREE, "they disagree, for clinician review"
                 line.update(value=z, call=level, status=status, evidence=INFERENCE,
                             uncertainty="a placeholder cutoff of one standard deviation; the "
                                         "reference cohort's own spread and the sample's tumour "
                                         "content are not known here",
                             text=f"{said}; {name} z-score {z:+.2f} against {ref}: {level} (at "
-                                 f"{Z_CUT:g} SD, placeholder); {tail}.")
+                                 f"{Z_CUT:g} SD, a placeholder cutoff); {tail}.")
             out.append(line)
     return out
 
@@ -343,12 +422,15 @@ def marker_lines(file: PatientFile) -> list[dict]:
 
 def _beta(e) -> dict | None:
     """The methylation entry's values as betas, or None when its scale is not beta or M-value."""
-    vals, scale = values_of(e), scale_of(e)
-    if scale == "beta":
-        return vals
-    if scale == "m-value":
-        return {k: 1 / (1 + 2 ** -m) if m > -1000 else 0.0 for k, m in vals.items()}
-    return None
+    _, vals, lower = _read(e)
+    scale = scale_of(e)
+    if scale not in ("beta", "m-value"):
+        return None
+    out = {}
+    for low, k in lower.items():  # keyed by the lower-case name, for a lookup in any case
+        m = vals[k]
+        out[low] = m if scale == "beta" else (1 / (1 + 2 ** -m) if m > -1000 else 0.0)
+    return out
 
 
 def methylation_lines(file: PatientFile) -> list[dict]:
@@ -362,26 +444,26 @@ def methylation_lines(file: PatientFile) -> list[dict]:
     if e is None or not genes:
         return []
     betas, rna = _beta(e), found.get("rna")
-    rvals, rref = (values_of(rna), reference(rna)) if rna else ({}, None)
+    rref = reference(rna) if rna else None
     out = []
     for gene, spec in genes.items():
+        r = value_of(rna, gene) if rna else None
         line = {"gene": gene, "entry_id": e.id, "date": e.date, "beta": None,
-                "methylated": None, "rna": rvals.get(gene), "status": NO_COMPARISON,
+                "methylated": None, "rna": r, "status": NO_COMPARISON,
                 "why": spec["why"], "source": data.cite(spec["source"]), "evidence": OBSERVED}
         if betas is None:
             line["text"] = (f"{gene}: the methylation layer is on the {scale_of(e) or 'unstated'} "
                             "scale, not beta or M-value; not read.")
             out.append(line)
             continue
-        if gene not in betas:
+        if gene.lower() not in betas:
             line["text"] = f"{gene} promoter not measured in the methylation layer."
             out.append(line)
             continue
-        beta = betas[gene]
+        beta = betas[gene.lower()]
         meth = beta >= METHYLATED
         head = (f"{gene} {'methylated' if meth else 'unmethylated'} (beta {beta:.2f}; the "
                 f"cutoff, a placeholder, is {METHYLATED:g})")
-        r = rvals.get(gene)
         if r is None:
             status, tail = NO_COMPARISON, "RNA not measured"
         elif not rref:
@@ -393,7 +475,8 @@ def methylation_lines(file: PatientFile) -> list[dict]:
         elif meth:
             low = _level(r) == "low"
             status = CONSISTENT if low else NOT_CONSISTENT
-            tail = (f"RNA z-score {r:+.2f} against {rref}: " + (
+            tail = (f"RNA z-score {r:+.2f} against {rref} (low at {Z_CUT:g} SD, a "
+                    "placeholder): " + (
                 "consistent with silencing, which it does not prove" if low else
                 "not consistent with silencing (part of the sample unmethylated, another "
                 "promoter in use, or the call itself)"))
@@ -420,14 +503,17 @@ def immune(file: PatientFile) -> dict:
                           "immune cells", "why": ""}
     if rna is None:
         return {**out, "why": "no RNA layer in this file"}
-    vals, scale = values_of(rna), scale_of(rna)
-    if scale == "tpm":
-        tpm = vals
-    elif scale == "log2(tpm+1)":
-        tpm = {k: 2 ** v - 1 for k, v in vals.items() if k in genes and 0 <= v < 1000}
-    else:
+    scale = scale_of(rna)
+    if scale not in ("tpm", "log2(tpm+1)"):
         return {**out, "why": f"defined on TPM; this RNA layer is on the {scale or 'unstated'} "
                               "scale"}
+    tpm = {}
+    for g in genes:
+        v = value_of(rna, g)
+        if v is not None and scale == "log2(tpm+1)":
+            v = 2 ** v - 1 if 0 <= v < 1000 else None
+        if v is not None:
+            tpm[g] = v
     got = [g for g in genes if g in tpm and tpm[g] >= 0]
     out["measured"] = len(got)
     if len(got) < len(genes):
@@ -500,9 +586,13 @@ def subtype_text(s: dict) -> str:
     if not s.get("call"):
         return f"{s['scheme']}: no call ({s['why']})."
     others = ", ".join(f"{k} {v:+.2f}" for k, v in s["cor"].items())
-    return (f"{s['scheme']}: nearest centroid {s['call']} over {s['genes']} genes "
-            f"(Spearman {others}; margin {s['margin']:.2f}"
-            + (", borderline" if s.get("borderline") else "") + ").")
+    missing = s.get("missing") or []
+    gone = (f"; {len(missing)} not measured ({', '.join(missing[:5])}"
+            + (", ..." if len(missing) > 5 else "") + ")") if missing else ""
+    return (f"{s['scheme']}: nearest centroid {s['call']} over {s['genes']} of {s['of']} "
+            f"centroid genes{gone} (Spearman {others}; margin {s['margin']:.2f}"
+            + (f", borderline: under {LOW_MARGIN:g}, a placeholder cutoff"
+               if s.get("borderline") else "") + ").")
 
 
 def findings(file: PatientFile) -> list[Finding]:
@@ -536,32 +626,18 @@ def findings(file: PatientFile) -> list[Finding]:
             out.append(Finding(f"omics:subtype:{s['scheme']}", subtype_text(s), INFERENCE,
                                "omics", (s["entry_id"],),
                                {"call": s["call"], "margin": s["margin"], "genes": s["genes"],
+                                "of": s["of"], "missing": len(s["missing"]),
                                 "uncertainty_note": "a rank correlation to each centroid; the "
                                                     "margin is the distance to the runner-up"}))
     return out
 
 
 def alerts(file: PatientFile) -> list[Alert]:
-    """A recorded marker that disagrees with its gene's measured level; a borderline subtype."""
-    out = []
-    for x in marker_lines(file):
-        if x["status"] == DISAGREE:
-            out.append(Alert(
-                x["text"].rstrip("."), INFERENCE,
-                f"recorded status against the measured z-score at {Z_CUT:g} SD of the stated "
-                "reference cohort", Z_CUT_SOURCE, x["date"], "weak",
-                "the cutoff is a placeholder; " + x["check"], 2, ("omics", x["entry_id"]),
-                f"omics:marker:{x['marker']}:{x['layer']}:disagree"))
-    for s in subtypes(file):
-        if s.get("borderline"):
-            e = file.entry(s["entry_id"])
-            out.append(Alert(
-                f"{s['scheme']} call {s['call']} beats the runner-up by only {s['margin']:.2f} "
-                "in correlation: a borderline call", INFERENCE,
-                "margin from the nearest centroid to the next", LOW_MARGIN_SOURCE,
-                e.date if e else None, "weak", "the margin cutoff is a placeholder", 1,
-                ("omics", s["entry_id"]), f"omics:subtype:{s['scheme']}:borderline"))
-    return out
+    """None. Every call this workbench makes rests on a placeholder cutoff (the marker's 1 SD, the
+    subtype's margin), and no alert rests on a placeholder (lead ruling, wave 2 fix round 1):
+    a marker disagreement or a borderline subtype stays a line for clinician review. An alert
+    comes back with a calibrated or published cutoff."""
+    return []
 
 
 def summary(file: PatientFile) -> dict:
@@ -576,15 +652,21 @@ def summary(file: PatientFile) -> dict:
 
 def methods() -> list[dict]:
     every = "every cancer"
-    rows = [("set score: mean z-score of the measured genes (z-scores against a stated cohort)",
-             ZSCORE_SOURCE, every),
-            ("set score: mean within-sample percentile rank (no reference cohort)", RANK_SOURCE,
-             every),
+    scales = ", ".join(SCORED_SCALES)
+    rows = [("set score: combined z-score of the measured genes, their sum over the square root "
+             "of their number (z-scores against a stated cohort)", ZSCORE_SOURCE, every),
+            (f"set score: mean within-sample percentile rank (no reference cohort; scales "
+             f"{scales} only)", RANK_SOURCE, every),
             ("subtype: nearest centroid, on centroids a project supplies", CENTROID_SOURCE,
              "the cancers a project supplies centroids for"),
-            ("subtype call borderline under a margin of 0.1", LOW_MARGIN_SOURCE, every),
-            ("marker high or low at one standard deviation of the reference cohort",
-             Z_CUT_SOURCE, "cancers with marker data: " + ", ".join(data.MARKERS)),
+            (f"subtype: no call below half the centroids' genes or {MIN_GENES} genes",
+             MIN_GENES_SOURCE, every),
+            ("subtype call borderline under a margin of 0.1 (a line, never an alert)",
+             LOW_MARGIN_SOURCE, every),
+            ("marker high or low, and RNA low beside a methylated promoter, at one standard "
+             "deviation of the reference cohort (a line, never an alert)", Z_CUT_SOURCE,
+             "cancers with marker or methylation data: "
+             + ", ".join(sorted(set(data.MARKERS) | set(data.METHYLATION)))),
             ("promoter methylated from a beta of 0.3", METHYLATED_SOURCE,
              ", ".join(data.METHYLATION)),
             ("M-value to beta", M_TO_BETA, every),

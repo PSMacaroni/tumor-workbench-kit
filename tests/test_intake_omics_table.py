@@ -15,7 +15,8 @@ STAR = (STAR_HEAD
         + b"SYN-1\tESR1\tprotein_coding\t100\t50\t50\t48.2\t20.1\t25.3\n"
         + b"SYN-2\tPGR\tprotein_coding\t10\t5\t5\t1.234\t0.5\t0.6\n"
         + b"SYN-3\t\tlncRNA\t1\t1\t1\t0.1\t0.1\t0.1\n"          # no symbol
-        + b"SYN-4\tESR1\tprotein_coding\t1\t1\t1\t9\t1\t1\n"     # a second ESR1
+        + b"SYN-4\tESR1\tprotein_coding\t1\t1\t1\t9\t1\t1\n"     # a second ESR1: a note
+        + b"SYN-7_PAR_Y\tPGR\tprotein_coding\t0\t0\t0\t0\t0\t0\n"  # a Y copy: skipped
         + b"SYN-5\tERBB2\tprotein_coding\t1\t1\t1\t-3\t1\t1\n"   # TPM below 0
         + b"SYN-6\tGZMA\tprotein_coding\t1\t1\t1\tinf\t1\t1\n")  # not finite
 RPPA = (b"AGID\tlab_id\tcatalog_number\tset_id\tpeptide_target\tprotein_expression\n"
@@ -30,11 +31,12 @@ def test_star_counts_keep_tpm_by_symbol_and_refuse_bad_rows_by_line():
     d = e.details
     assert (e.kind, d["layer"], d["scale"], e.workbench) == ("omics", "rna", "tpm", "omics")
     assert d["values"] == {"ESR1": 48.2, "PGR": 1.234}  # 1.234 is a decimal, not a thousand
-    assert d["reference"] is None and d["rejected"] == 4
-    assert [x.what for x in r.rejected] == ["line 6", "line 7", "line 8", "line 9"]
+    assert d["reference"] is None and d["rejected"] == 3
+    assert [x.what for x in r.rejected] == ["line 6", "line 9", "line 10"]
     reasons = " | ".join(x.reason for x in r.rejected)
-    for said in ("no gene symbol", "the first is kept", "below 0", "finite"):
+    for said in ("no gene symbol", "below 0", "finite"):
         assert said in reasons, said
+    assert any("1 rows repeat a gene name" in n for n in r.notes)  # one note, not a refusal
     assert any("no reference cohort" in n for n in r.notes)
     assert e.source == "omics_table: sample.rna_seq.augmented_star_gene_counts.tsv"
 
@@ -57,7 +59,33 @@ def test_a_two_column_table_needs_its_layer_and_scale():
     (e,) = r.entries
     assert e.details["reference"] == {"name": "TCGA-BRCA primary tumors", "n": None}
     assert (e.details["sample"], e.date) == ("S1", "2026-03-01")
+    assert any("z-scores relative to the cohort" in n for n in r.notes)
     assert omics_table.read(data, filename="z.csv", layer="dna", scale="tpm").rejected
+    tpm = omics_table.read(data.replace(b"-0.5", b"0.5"), filename="t.csv", layer="rna",
+                           scale="tpm", reference="Some cohort")
+    assert tpm.entries[0].details["reference"] == {"name": "Some cohort", "n": None}
+    assert any("used for no cutoff" in n for n in tpm.notes)
+
+
+def test_two_rows_that_differ_only_by_case_keep_the_first_spelling():
+    r = omics_table.read(b"gene,value\nesr1,1\nESR1,2\n", filename="c.csv", layer="rna",
+                         scale="log2")
+    assert r.entries[0].details["values"] == {"esr1": 1.0}
+    assert "differs only by case" in r.rejected[0].reason
+
+
+def test_a_long_first_cell_is_refused_fast():
+    for cell in (b"cg" + b"1" * 130_000, b"1" * 130_000):
+        t = time.perf_counter()
+        r = omics_table.read(b"gene\tbeta\n" + cell + b"\t0.5\n", filename="long.tsv")
+        assert time.perf_counter() - t < 2
+        assert not r.entries and r.rejected
+
+
+def test_a_genes_option_that_is_not_a_list_is_refused():
+    for genes in (5, "ESR1"):
+        r = omics_table.read(STAR, filename="s", genes=genes)
+        assert not r.entries and "list of gene symbols" in r.rejected[0].reason
 
 
 def test_methylation_betas_and_their_bounds():

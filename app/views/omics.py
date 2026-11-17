@@ -24,7 +24,7 @@ def _layers(file, found: dict) -> None:
                      "Features": f"{len(omics.values_of(e)):,}",
                      "Assay": ui.esc(d.get("assay") or ""), "Sample": ui.esc(d.get("sample") or ""),
                      "Date": ui.code(show_date(file, e.date)),
-                     "Reference cohort": ui.esc(omics.reference(e) or "none stated"),
+                     "Reference cohort": ui.esc(omics.reference_text(e)),
                      "Entry": ui.code(e.id)})
     ui.table(rows)
 
@@ -45,10 +45,14 @@ def render(file, store) -> None:
                "Line": ui.esc(x["text"]), "Status": ui.chip(x["status"]),
                "Evidence": ui.evidence(x["evidence"]), "Check": ui.esc(x["check"])}
               for x in omics.marker_lines(file)],
-             empty=f"No marker data for {file.cancer} cancer, or no RNA or protein layer.")
+             empty=ui.esc(f"No marker data for {file.cancer} cancer, or no RNA or protein "
+                          "layer."))
 
     st.markdown("#### Promoter methylation")
     ui.table([{"Gene": ui.code(x["gene"]), "Line": ui.esc(x["text"]),
+               "Call": "" if x["methylated"] is None else ui.chip(
+                   ("methylated" if x["methylated"] else "unmethylated")
+                   + " · placeholder cutoff", "orange"),
                "Status": ui.chip(x["status"]), "Evidence": ui.evidence(x["evidence"]),
                "Why this gene": ui.esc(f"{x['why']} ({x['source']})")}
               for x in omics.methylation_lines(file)],
@@ -63,9 +67,11 @@ def render(file, store) -> None:
     st.markdown("#### Gene sets")
     rna = found.get("rna")
     sets = omics.sets_for(file)
-    if rna is None or not sets:
+    if not sets:
         st.caption("No gene sets supplied for this file: none ship with the kit (docs/omics.md "
                    "says why); a project passes its own.")
+    elif rna is None:
+        st.caption("Gene sets are scored on the RNA layer, and this file has none.")
     else:
         ui.table([{"Set": ui.esc(name), "Line": ui.esc(omics.set_text(name, s)),
                    "Evidence": ui.evidence(s["evidence"])}

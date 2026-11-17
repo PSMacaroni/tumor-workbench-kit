@@ -11,6 +11,7 @@ from tests.test_workbench_omics import REF, make, om  # noqa: E402
 from tumorkit.intake import omics_table  # noqa: E402
 from tumorkit.store import Store  # noqa: E402
 from tumorkit.synthetic import EXAMPLES  # noqa: E402
+from tumorkit.workbench import omics_sets  # noqa: E402
 
 SCRIPT = """
 import os
@@ -57,11 +58,24 @@ def test_the_example_layers_markers_immune_and_search(tmp_path, monkeypatch):
     assert "is not in this file's omics layers" in text(at)
 
 
-def test_a_disagreement_is_looked_at_first(tmp_path, monkeypatch):
-    f = make(om("rna", "z-score", {"ESR1": -2.1}, reference=REF), biomarkers={"ER": "positive"})
+def test_a_disagreement_is_a_line_for_clinician_review_not_an_alert(tmp_path, monkeypatch):
+    f = make(om("rna", "z-score", {"ESR1": -2.1}, reference=REF),
+             om("methylation", "beta", {"ESR1": 0.6}), biomarkers={"ER": "positive"})
     at = run(tmp_path, monkeypatch, f)
-    assert not at.exception and "they disagree, worth a second look" in text(at)
-    assert "trust: weak" in text(at)
+    page = text(at)
+    assert not at.exception and "they disagree, for clinician review" in page
+    assert "Nothing here needs attention." in page and "trust: weak" not in page
+    assert "methylated · placeholder cutoff" in page  # the call's chip, not only the line
+
+
+def test_a_stated_reference_on_tpm_and_no_rna_for_the_sets(tmp_path, monkeypatch):
+    monkeypatch.setitem(omics_sets.SETS, "general", {"Synthetic set": {"genes": ("A",)}})
+    f = make(om("protein", "log2", {"A": 1.0}, reference=REF), cancer="a_b*c")
+    at = run(tmp_path, monkeypatch, f)
+    page = text(at)
+    assert "is stated, but the values are on the log2 scale, so no cutoff is applied" in page
+    assert "this file has none" in page and "No gene sets supplied" not in page
+    assert r"No marker data for a\_b\*c cancer" in shown(at)  # escaped Markdown
 
 
 def test_a_file_without_omics(tmp_path, monkeypatch):
