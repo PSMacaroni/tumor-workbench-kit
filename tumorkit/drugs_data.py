@@ -23,15 +23,19 @@ _CYTOTOXIC = (
     "cytarabine", "azacitidine", "decitabine", "fludarabine", "cladribine", "clofarabine",
     "nelarabine", "mercaptopurine", "thioguanine", "hydroxyurea", "trifluridine", "tipiracil",
     "arsenic trioxide", "tretinoin", "pegaspargase",
+    # liposomal products are drugs of their own, never read as the plain drug
+    "pegylated liposomal doxorubicin", "liposomal irinotecan",
 )
-# supportive drugs: named on their own they are read apart from the anticancer agents (a
-# premedication never starts a line of therapy); a regimen acronym that names one (the FOL of
-# FOLFOX, the P of CHOP, the d of VRd) counts it as an agent. See docs/drugs.md.
-SUPPORTIVE = (
+# drugs given alongside the anticancer agents. This is how the kit counts them, not what they
+# do: a corticosteroid is part of the treatment in myeloma and lymphoma regimens, and the kit
+# still never counts one as an agent, whether it is written out or named by a regimen acronym
+# (the FOL of FOLFOX, the P of CHOP, the d of VRd), so a regimen written two ways reads the same
+# and a premedication never starts a line of therapy. See docs/drugs.md.
+ALONGSIDE = (
     "leucovorin", "levoleucovorin", "prednisone", "prednisolone", "dexamethasone",
-    "ondansetron", "granisetron", "palonosetron", "aprepitant", "fosaprepitant", "filgrastim",
-    "pegfilgrastim", "mesna", "dexrazoxane", "rasburicase", "allopurinol", "diphenhydramine",
-    "famotidine", "folic acid", "cyanocobalamin",
+    "methylprednisolone", "ondansetron", "granisetron", "palonosetron", "aprepitant",
+    "fosaprepitant", "filgrastim", "pegfilgrastim", "mesna", "dexrazoxane", "rasburicase",
+    "allopurinol", "diphenhydramine", "famotidine", "folic acid", "cyanocobalamin",
 )
 _ENDOCRINE = (
     "letrozole", "anastrozole", "exemestane", "tamoxifen", "toremifene", "fulvestrant",
@@ -81,7 +85,7 @@ _CELLULAR_AND_RADIOLIGAND = (
 )
 _OTHER = ("zoledronic acid",)  # bone-modifying, held before v0.2
 
-GENERIC = (_CYTOTOXIC + SUPPORTIVE + _ENDOCRINE + _SMALL_MOLECULE + _ANTIBODY + _CONJUGATE
+GENERIC = (_CYTOTOXIC + ALONGSIDE + _ENDOCRINE + _SMALL_MOLECULE + _ANTIBODY + _CONJUGATE
            + _CELLULAR_AND_RADIOLIGAND + _OTHER)
 
 # alias (lower case) -> the generic name it is read as. Brand names are for recognition only;
@@ -94,12 +98,28 @@ ALIASES = {
     "6-tg": "thioguanine", "vp-16": "etoposide", "cpt-11": "irinotecan", "mtx": "methotrexate",
     "atra": "tretinoin", "cddp": "cisplatin", "ccnu": "lomustine", "bcnu": "carmustine",
     "dtic": "dacarbazine", "tmz": "temozolomide", "carbo": "carboplatin", "oxali": "oxaliplatin",
-    "pembro": "pembrolizumab", "nivo": "nivolumab", "ipi": "ipilimumab", "atezo": "atezolizumab",
-    "durva": "durvalumab", "folinic acid": "leucovorin", "zoledronate": "zoledronic acid",
-    "radium-223": "radium ra 223 dichloride", "protein-bound paclitaxel": "nab-paclitaxel",
-    # the FDA's prefixed names (a four-letter suffix after a biologic is read by drugs.py)
+    "pembro": "pembrolizumab", "nivo": "nivolumab", "atezo": "atezolizumab",
+    "durva": "durvalumab", "folinic acid": "leucovorin", "calcium folinate": "leucovorin",
+    "zoledronate": "zoledronic acid", "radium-223": "radium ra 223 dichloride",
+    "tdm1": "trastuzumab emtansine", "tdxd": "trastuzumab deruxtecan",
+    "mitomycin c": "mitomycin",
+    # other spellings (British and international names)
+    "leuprorelin": "leuprolide", "busulphan": "busulfan", "tioguanine": "thioguanine",
+    # nab-paclitaxel written out (a space for its hyphen is read by drugs.py)
+    "protein-bound paclitaxel": "nab-paclitaxel", "albumin-bound paclitaxel": "nab-paclitaxel",
+    "paclitaxel protein-bound": "nab-paclitaxel",
+    "paclitaxel protein-bound particles": "nab-paclitaxel",
+    "paclitaxel albumin-bound": "nab-paclitaxel",
+    # the liposomal products
+    "doxil": "pegylated liposomal doxorubicin", "caelyx": "pegylated liposomal doxorubicin",
+    "doxorubicin hydrochloride liposome": "pegylated liposomal doxorubicin",
+    "onivyde": "liposomal irinotecan", "irinotecan liposome": "liposomal irinotecan",
+    "nal-iri": "liposomal irinotecan",
+    # the FDA's prefixed names, whole and short (a four-letter suffix after a biologic is read by
+    # drugs.py)
     "ado-trastuzumab emtansine": "trastuzumab emtansine",
     "fam-trastuzumab deruxtecan": "trastuzumab deruxtecan", "ziv-aflibercept": "aflibercept",
+    "ado-trastuzumab": "trastuzumab emtansine", "fam-trastuzumab": "trastuzumab deruxtecan",
     # brand names: cytotoxics and drugs given in regimens
     "adriamycin": "doxorubicin", "ellence": "epirubicin", "cytoxan": "cyclophosphamide",
     "taxol": "paclitaxel", "abraxane": "nab-paclitaxel", "taxotere": "docetaxel",
@@ -193,7 +213,9 @@ ALIASES = {
 # CVP, EPOCH, BEACOPP, ABVD, BEP, MVAC, PCV, VAC, ICE, R-ICE. The rest are not rechecked there.
 REGIMENS = {
     "FOLFOX": ("leucovorin", "fluorouracil", "oxaliplatin"),
+    "mFOLFOX": ("leucovorin", "fluorouracil", "oxaliplatin"),
     "mFOLFOX6": ("leucovorin", "fluorouracil", "oxaliplatin"),
+    "NALIRIFOX": ("liposomal irinotecan", "fluorouracil", "leucovorin", "oxaliplatin"),
     "FU-LV": ("fluorouracil", "leucovorin"),
     "5-FU/LV": ("fluorouracil", "leucovorin"),
     "FOLFIRI": ("leucovorin", "fluorouracil", "irinotecan"),
@@ -216,6 +238,7 @@ REGIMENS = {
     "EC": ("epirubicin", "cyclophosphamide"),
     "CMF": ("cyclophosphamide", "methotrexate", "fluorouracil"),
     "FEC": ("fluorouracil", "epirubicin", "cyclophosphamide"),
+    "FEC100": ("fluorouracil", "epirubicin", "cyclophosphamide"),
     "FAC": ("fluorouracil", "doxorubicin", "cyclophosphamide"),
     "CAF": ("cyclophosphamide", "doxorubicin", "fluorouracil"),
     "TAC": ("docetaxel", "doxorubicin", "cyclophosphamide"),
@@ -228,6 +251,21 @@ REGIMENS = {
     "EPOCH": ("etoposide", "prednisone", "vincristine", "cyclophosphamide", "doxorubicin"),
     "R-EPOCH": ("rituximab", "etoposide", "prednisone", "vincristine", "cyclophosphamide",
                 "doxorubicin"),
+    "EPOCH-R": ("etoposide", "prednisone", "vincristine", "cyclophosphamide", "doxorubicin",
+                "rituximab"),
+    "DA-EPOCH": ("etoposide", "prednisone", "vincristine", "cyclophosphamide", "doxorubicin"),
+    "DA-EPOCH-R": ("etoposide", "prednisone", "vincristine", "cyclophosphamide",
+                   "doxorubicin", "rituximab"),
+    "DA-R-EPOCH": ("rituximab", "etoposide", "prednisone", "vincristine", "cyclophosphamide",
+                   "doxorubicin"),
+    "CHOEP": ("cyclophosphamide", "doxorubicin", "vincristine", "etoposide", "prednisone"),
+    "BR": ("bendamustine", "rituximab"),
+    "GDP": ("gemcitabine", "dexamethasone", "cisplatin"),
+    "ESHAP": ("etoposide", "methylprednisolone", "cytarabine", "cisplatin"),
+    "BEAM": ("carmustine", "etoposide", "cytarabine", "melphalan"),
+    "FLAG-IDA": ("fludarabine", "cytarabine", "filgrastim", "idarubicin"),
+    "TPF": ("docetaxel", "cisplatin", "fluorouracil"),
+    "VCD": ("bortezomib", "cyclophosphamide", "dexamethasone"),
     "ABVD": ("doxorubicin", "bleomycin", "vinblastine", "dacarbazine"),
     "BEACOPP": ("bleomycin", "etoposide", "doxorubicin", "cyclophosphamide", "vincristine",
                 "procarbazine", "prednisone"),
@@ -250,7 +288,11 @@ REGIMENS = {
 }
 # acronyms that are also ordinary words; with every acronym of three letters or fewer they are
 # read only where nothing else in their stretch of text is left unread (see drugs.py)
-WORD_REGIMENS = ("chop", "epoch")
+WORD_REGIMENS = ("chop", "epoch", "beam")
+# what stands before a regimen acronym for a drug added to it: R-DHAP, RCHOP, D-VRd, Dara-VRd
+# (drugs.py reads "R" written straight onto the acronym only before acronyms of four letters
+# or more, so "rice" and "rec" stay words)
+REGIMEN_PREFIXES = {"r": "rituximab", "d": "daratumumab", "dara": "daratumumab"}
 # names that may carry the FDA's four-letter suffix (trastuzumab-dkst, bevacizumab-awwb)
 BIOLOGIC = _ANTIBODY + _CONJUGATE + ("filgrastim", "pegfilgrastim")
 
@@ -303,8 +345,6 @@ DEFINITIONS = {
     "topoisomerase I inhibitor": "a camptothecin that blocks topoisomerase I",
     "reduced folate": "a folate (folinic acid) that needs no dihydrofolate reductase to act",
     "corticosteroid": "a glucocorticoid",
-    "supportive": "read apart from the anticancer agents when named on its own; an agent when a "
-                  "regimen acronym names it (FOLFOX, CHOP, VRd)",
     # held back: see HELD
     "anthracycline": "an anthracycline antibiotic that binds DNA and blocks topoisomerase II",
     "taxane": "binds microtubules and keeps them from coming apart",
@@ -347,7 +387,7 @@ CLASSES = {
     "FLT3 inhibitor": ("midostaurin", "gilteritinib", "quizartinib"),
     "BCR-ABL inhibitor": ("imatinib", "dasatinib", "nilotinib", "bosutinib", "ponatinib",
                           "asciminib"),
-    "KIT/PDGFRA inhibitor": ("imatinib", "avapritinib", "ripretinib"),
+    "KIT/PDGFRA inhibitor": ("imatinib", "sunitinib", "regorafenib", "avapritinib", "ripretinib"),
     "BTK inhibitor": ("ibrutinib", "acalabrutinib", "zanubrutinib", "pirtobrutinib"),
     "BCL-2 inhibitor": ("venetoclax",),
     "VEGFR tyrosine kinase inhibitor": ("sorafenib", "sunitinib", "pazopanib", "axitinib",
@@ -375,16 +415,16 @@ CLASSES = {
     "somatostatin analogue": ("octreotide", "lanreotide"),
     "hypomethylating agent": ("azacitidine", "decitabine"),
     "hedgehog inhibitor": ("vismodegib", "sonidegib"),
-    "topoisomerase I inhibitor": ("irinotecan", "topotecan"),
+    "topoisomerase I inhibitor": ("irinotecan", "topotecan", "liposomal irinotecan"),
     "reduced folate": ("leucovorin", "levoleucovorin"),
-    "corticosteroid": ("prednisone", "prednisolone", "dexamethasone"),
-    "supportive": SUPPORTIVE,
+    "corticosteroid": ("prednisone", "prednisolone", "dexamethasone", "methylprednisolone"),
 }
 # classes held back: each has a member the list held before v0.2, whose classes() result the
 # evolution workbench relies on staying as it was (doxorubicin, paclitaxel and pembrolizumab
 # had no class). The lead moves a row into CLASSES once that is agreed; nothing reads HELD.
 HELD = {
-    "anthracycline": ("doxorubicin", "epirubicin", "daunorubicin", "idarubicin"),
+    "anthracycline": ("doxorubicin", "epirubicin", "daunorubicin", "idarubicin",
+                      "pegylated liposomal doxorubicin"),
     "taxane": ("paclitaxel", "nab-paclitaxel", "docetaxel", "cabazitaxel"),
     "vinca alkaloid": ("vincristine", "vinblastine", "vinorelbine"),
     "alkylating agent": ("cyclophosphamide", "ifosfamide", "bendamustine", "chlorambucil",
@@ -416,11 +456,22 @@ _ROUTE = "a route of administration"
 _JOIN = "a joining word"
 _SALT = "a salt written after a drug's base name"
 _SETTING = "a word for the setting or line of a course"
+_TRIAL = "a trial label (control arm, arm A)"
+# the reasons that let a word stand beside a short regimen acronym ("AC x4", "Adjuvant AC",
+# "Control arm AC q3w"); a number, a unit, a dose or a route beside one does not ("MAP 65",
+# "500 mg PO AC")
+BESIDE_A_REGIMEN = (_SCHEDULE, _SETTING, _COURSE, _TRIAL)
 NOT_DRUG_WORDS = {
     **dict.fromkeys(("weekly", "daily", "every", "biweekly", "monthly", "cycle", "cycles", "day",
                      "days", "week", "weeks", "maintenance", "induction", "consolidation",
-                     "twice", "once", "bid", "tid", "qid", "bd", "tds", "od", "dose", "doses",
-                     "dose-dense", "high-dose", "low-dose", "wk", "wks"), _SCHEDULE),
+                     "twice", "once", "bid", "tid", "qid", "bd", "tds", "od", "dose-dense", "wk",
+                     "wks"), _SCHEDULE),
+    **dict.fromkeys(("dose", "doses", "high-dose", "low-dose"), "a dose word"),
+    # a prescription's timing: AC is "before meals" wherever it does not stand alone as the
+    # regimen AC (names are read first, so this applies only where the regimen guard refused it)
+    **dict.fromkeys(("ac", "pc", "hs", "prn"),
+                    _SCHEDULE + " (a prescription's timing: before or after meals, at bedtime, "
+                                "as needed)"),
     **dict.fromkeys(("chemotherapy", "chemo", "radiotherapy", "radiation", "surgery",
                      "immunotherapy", "therapy", "treatment", "regimen"), _COURSE),
     **dict.fromkeys(("mg", "g", "mcg", "ug", "kg", "m2", "ml", "iu", "unit", "units", "auc"),
@@ -430,13 +481,13 @@ NOT_DRUG_WORDS = {
                      "intramuscular", "infusion", "injection", "ivpb"), _ROUTE),
     **dict.fromkeys(("tablet", "tablets", "capsule", "capsules"), "a dosage form"),
     **dict.fromkeys(("premedication", "premed", "rescue"), "a word for a supportive use"),
-    **dict.fromkeys(("arm", "control", "experimental"), "a trial label (control arm, arm A)"),
+    **dict.fromkeys(("arm", "control", "experimental"), _TRIAL),
     **dict.fromkeys(("and", "plus", "with", "then", "followed", "by", "on", "in", "of", "for",
                      "at"), _JOIN),
     **dict.fromkeys(("saline", "dextrose"), "a diluent"),
     **dict.fromkeys(("hydrochloride", "acetate", "mesylate", "disodium", "sodium", "calcium",
                      "citrate", "tosylate", "ditosylate", "malate", "maleate", "dimaleate",
-                     "tartrate", "besylate", "sulfate", "phosphate"), _SALT),
+                     "tartrate", "besylate", "sulfate", "sulphate", "phosphate"), _SALT),
     **dict.fromkeys(("adjuvant", "neoadjuvant", "perioperative", "palliative", "salvage", "line",
                      "first-line", "second-line", "third-line"), _SETTING),
     "hyaluronidase": "an enzyme co-formulated for subcutaneous delivery "
@@ -461,3 +512,12 @@ NOT_DRUG_SHAPES = (
 # Arm 2b); "arm" before two letters (arm AC) labels nothing
 BEFORE_A_NUMBER = ("c", "d", "q", "x")
 ARM_LABEL = r"[a-z]|[0-9]{1,2}[a-z]?"
+# two words that together are not a drug name, with the reason
+NOT_DRUG_PAIRS = {("hyaluronidase", "human"): "the enzyme's full name (rituximab and "
+                                              "hyaluronidase human)"}
+# shapes that start with a digit but are kept unread, never dropped as a dose, with the reason
+KEPT_SHAPES = (
+    (r"[0-9]{1,2}-[a-z]{1,3}", "a drug code (9-ab), unless its letters are a unit (10-mg)"),
+    (r"[0-9]{1,2}\+[0-9]{1,2}", "a regimen written in numbers (7+3), which the list does not "
+                                "read: its drugs vary"),
+)

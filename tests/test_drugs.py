@@ -119,24 +119,82 @@ def test_an_alias_reads_as_its_generic_name():
 @pytest.mark.parametrize("alias, generic", sorted(drugs_data.ALIASES.items()))
 def test_each_alias(alias, generic):
     r = drugs.read(alias.upper())
-    assert r["agents"] + r["supportive"] == [generic] and r["rest"] == []
+    assert r["agents"] + r["alongside"] == [generic] and r["rest"] == []
     assert r["aliases"] == {alias: generic}
     assert drugs.alias_of(alias.title()) == generic and drugs.known(alias)
+
+
+def _agents(acronym: str) -> list[str]:
+    """A regimen's components that are agents, in order."""
+    return [p for p in drugs_data.REGIMENS[acronym] if p not in drugs_data.ALONGSIDE]
 
 
 @pytest.mark.parametrize("acronym, parts", sorted(drugs_data.REGIMENS.items()))
 def test_each_regimen_reads_as_its_components_in_order(acronym, parts):
     r = drugs.read(acronym)
-    assert r["agents"] == list(dict.fromkeys(parts)) and r["regimens"] == [acronym]
+    assert r["agents"] == _agents(acronym) and r["regimens"] == [acronym]
+    assert r["alongside"] == [p for p in parts if p in drugs_data.ALONGSIDE]
     assert r["rest"] == [] and drugs.regimen(acronym.lower()) == parts
-    assert drugs.agents(f"{acronym} x6") == list(parts)  # a schedule word beside it
+    assert drugs.agents(f"{acronym} x6") == _agents(acronym)  # a schedule word beside it
 
 
 def test_folfox_and_leucovorin():
-    assert drugs.agents("FOLFOX") == ["leucovorin", "fluorouracil", "oxaliplatin"]
-    assert drugs.agents("mFOLFOX6 + bevacizumab") == [
-        "leucovorin", "fluorouracil", "oxaliplatin", "bevacizumab"]
-    assert drugs.classes("FOLFOX") == {"reduced folate", "supportive", "platinum"}
+    r = drugs.read("FOLFOX")
+    assert (r["agents"], r["alongside"]) == (["fluorouracil", "oxaliplatin"], ["leucovorin"])
+    assert drugs.agents("mFOLFOX6 + bevacizumab") == ["fluorouracil", "oxaliplatin",
+                                                     "bevacizumab"]
+    assert drugs.classes("FOLFOX") == {"platinum"}
+    r = drugs.read("VRd")
+    assert (r["agents"], r["alongside"]) == (["bortezomib", "lenalidomide"], ["dexamethasone"])
+    r = drugs.read("R-CHOP")
+    assert r["agents"] == ["rituximab", "cyclophosphamide", "doxorubicin", "vincristine"]
+    assert r["alongside"] == ["prednisone"]
+
+
+@pytest.mark.parametrize("written_out, acronym", [
+    ("Oxaliplatin + 5-FU + leucovorin", "FOLFOX"),
+    ("Bortezomib + lenalidomide + dexamethasone", "VRd"),
+    ("Rituximab, cyclophosphamide, doxorubicin, vincristine, prednisone", "R-CHOP"),
+    ("Fluorouracil and leucovorin", "5-FU/LV")])
+def test_a_regimen_written_out_reads_the_same_drugs_as_its_acronym(written_out, acronym):
+    a, b = drugs.read(written_out), drugs.read(acronym)
+    assert set(a["agents"]) == set(b["agents"]) and set(a["alongside"]) == set(b["alongside"])
+    assert a["rest"] == b["rest"] == []
+
+
+@pytest.mark.parametrize("text", [
+    "MAP 65", "Vitals: MAP 65", "BP 120/80, MAP 65", "PCV 13", "PCV 20", "VAC 125", "EC 50",
+    "Epoch 2", "500 mg PO AC", "Ondansetron 8 mg PO AC", "IPI score 3", "R-IPI high"])
+def test_a_short_acronym_beside_a_number_a_dose_or_a_drug_is_not_a_regimen(text):
+    r = drugs.read(text)
+    assert r["agents"] == [] and r["regimens"] == []
+
+
+def test_ac_on_a_prescription_is_before_meals():
+    r = drugs.read("Ondansetron 8 mg PO AC")
+    assert (r["agents"], r["alongside"], r["rest"]) == ([], ["ondansetron"], [])
+    assert drugs.read("She received AC")["rest"] == ["She received"]
+
+
+@pytest.mark.parametrize("text, acronym", [
+    ("AC x4", "AC"), ("AC q3w", "AC"), ("EC x 4 cycles", "EC"), ("PCV", "PCV"),
+    ("Control arm AC x4", "AC"), ("Adjuvant AC", "AC"), ("AC chemotherapy", "AC")])
+def test_a_short_acronym_alone_or_beside_schedule_words_is_a_regimen(text, acronym):
+    assert drugs.read(text)["regimens"] == [acronym]
+    assert drugs.read(text)["agents"] == _agents(acronym)
+
+
+@pytest.mark.parametrize("variant, plain", [
+    ("FOLFOX6", "FOLFOX"), ("FOLFOX4", "FOLFOX"), ("mFOLFOX-6", "FOLFOX"), ("mFOLFOX 6", "FOLFOX"),
+    ("RCHOP", "R-CHOP"), ("R CHOP", "R-CHOP"), ("R-CHOP21", "R-CHOP"), ("R-CHOP-14", "R-CHOP"),
+    ("DA-EPOCH-R", "R-EPOCH"), ("Dara-VRd", "Daratumumab + VRd"), ("FEC100", "FEC"),
+    ("TDM1", "T-DM1"), ("5 FU", "5-FU"), ("R-DHAP", "Rituximab + DHAP"),
+    ("R DHAP", "Rituximab + DHAP"), ("D-VRd", "Daratumumab + VRd"),
+    ("R-CHOEP", "Rituximab + CHOEP"), ("R-GDP", "Rituximab + GDP")])
+def test_a_variant_spelling_reads_the_same_drugs(variant, plain):
+    a, b = drugs.read(variant), drugs.read(plain)
+    assert set(a["agents"]) == set(b["agents"]) and a["rest"] == [], variant
+    assert set(a["alongside"]) == set(b["alongside"])
 
 
 @pytest.mark.parametrize("text", [
@@ -156,7 +214,9 @@ def test_short_acronyms_standing_alone_are_read():
     assert drugs.agents("Adjuvant AC, then paclitaxel") == [
         "doxorubicin", "cyclophosphamide", "paclitaxel"]
     assert drugs.read("She received AC")["regimens"] == []  # in a sentence: not read
-    assert drugs.read("Rituximab-CHOP")["agents"] == list(drugs.regimen("R-CHOP"))
+    assert drugs.read("Rituximab-CHOP")["agents"] == _agents("R-CHOP")
+    assert drugs.agents("AC followed by paclitaxel") == [
+        "doxorubicin", "cyclophosphamide", "paclitaxel"]
     assert drugs.read("R-CHOP x6")["regimens"] == ["R-CHOP"]
 
 
@@ -165,7 +225,27 @@ def test_longest_name_first():
     assert drugs.agents("trastuzumab deruxtecan") == ["trastuzumab deruxtecan"]
     assert drugs.agents("ado-trastuzumab emtansine") == ["trastuzumab emtansine"]
     assert drugs.agents("R-CHOP") == ["rituximab", "cyclophosphamide", "doxorubicin",
-                                      "vincristine", "prednisone"]
+                                      "vincristine"]
+
+
+@pytest.mark.parametrize("text, drug", [
+    ("Trastuzumab-deruxtecan", "trastuzumab deruxtecan"),
+    ("Trastuzumab-emtansine", "trastuzumab emtansine"),
+    ("ado-trastuzumab", "trastuzumab emtansine"), ("fam-trastuzumab", "trastuzumab deruxtecan"),
+    ("nab paclitaxel", "nab-paclitaxel"), ("albumin-bound paclitaxel", "nab-paclitaxel"),
+    ("paclitaxel protein-bound particles", "nab-paclitaxel"),
+    ("Sacituzumab-govitecan", "sacituzumab govitecan"),
+    ("pegylated liposomal doxorubicin", "pegylated liposomal doxorubicin"),
+    ("Doxil", "pegylated liposomal doxorubicin"), ("Caelyx", "pegylated liposomal doxorubicin"),
+    ("liposomal irinotecan", "liposomal irinotecan"), ("Onivyde", "liposomal irinotecan"),
+    ("calcium folinate", None), ("Leuprorelin", "leuprolide"), ("Busulphan", "busulfan"),
+    ("Tioguanine", "thioguanine"), ("Mitomycin C", "mitomycin"),
+    ("Vincristine sulphate", "vincristine")])
+def test_a_longer_name_is_never_read_as_the_shorter_drug(text, drug):
+    r = drugs.read(text)
+    assert r["agents"] == ([drug] if drug else []) and r["rest"] == [], text
+    if drug is None:
+        assert r["alongside"] == ["leucovorin"]
 
 
 @pytest.mark.parametrize("text", ["Carboplatin-Paclitaxel", "carboplatin/paclitaxel",
@@ -173,14 +253,14 @@ def test_longest_name_first():
                                   "carboplatin,paclitaxel"])
 def test_a_hyphen_slash_or_plus_between_names_reads_both(text):
     assert drugs.read(text) == {"agents": ["carboplatin", "paclitaxel"], "regimens": [],
-                                "aliases": {}, "rest": [], "supportive": []}
+                                "aliases": {}, "rest": [], "alongside": []}
 
 
 def test_a_biologics_four_letter_suffix_is_part_of_its_name():
     assert drugs.agents("fam-trastuzumab deruxtecan-nxki") == ["trastuzumab deruxtecan"]
     assert drugs.read("Trastuzumab-dkst")["rest"] == []
     assert drugs.read("bevacizumab-awwb + FOLFIRI")["agents"] == [
-        "bevacizumab", "leucovorin", "fluorouracil", "irinotecan"]
+        "bevacizumab", "fluorouracil", "irinotecan"]
     assert drugs.known("rituximab-abbs") and drugs.alias_of("rituximab-abbs") is None
     # a small molecule has no such suffix; a name the list holds is never taken for one
     assert drugs.read("Erlotinib-abcd")["rest"] == ["abcd"]
@@ -212,8 +292,7 @@ def test_rest_says_what_was_not_read():
     ("Cycle 3 Pemetrexed", ["pemetrexed"]), ("Pemetrexed C3D1", ["pemetrexed"]),
     ("Pemetrexed (Alimta)", ["pemetrexed"]), ("3-weekly pemetrexed", ["pemetrexed"]),
     ("Docetaxel Ramucirumab", ["docetaxel", "ramucirumab"]),
-    ("R-CHOP x6", list(drugs_data.REGIMENS["R-CHOP"])),
-    ("FOLFOX", list(drugs_data.REGIMENS["FOLFOX"])),
+    ("R-CHOP x6", _agents("R-CHOP")), ("FOLFOX", _agents("FOLFOX")),
     ("Paclitaxel weekly x12", ["paclitaxel"]), ("Docetaxel cycle 3", ["docetaxel"]),
     ("Trastuzumab (Herceptin)", ["trastuzumab"]), ("Pemetrexed q3w D1", ["pemetrexed"]),
     ("5-FU", ["fluorouracil"]), ("10-mg", []), ("Radiotherapy", []), ("Chemotherapy", []),
@@ -242,7 +321,7 @@ def test_the_treatment_workbenchs_course_names(name, agents):
 def test_an_unknown_name_beside_a_known_one_is_the_rest():
     assert drugs.read("Drugx-Paclitaxel") == {"agents": ["paclitaxel"], "regimens": [],
                                               "aliases": {}, "rest": ["Drugx"],
-                                              "supportive": []}
+                                              "alongside": []}
 
 
 # a reviewer's probes of drugs.read as the one reader of course names
@@ -250,11 +329,10 @@ def test_an_unknown_name_beside_a_known_one_is_the_rest():
     ("Trastuzumab-dkst", ["trastuzumab"]), ("Bevacizumab-awwb", ["bevacizumab"]),
     ("ado-trastuzumab emtansine", ["trastuzumab emtansine"]),
     ("fam-trastuzumab deruxtecan-nxki", ["trastuzumab deruxtecan"]),
-    ("Herceptin", ["trastuzumab"]), ("FOLFOX", ["leucovorin", "fluorouracil", "oxaliplatin"]),
-    ("FOLFOX-6", ["leucovorin", "fluorouracil", "oxaliplatin"]),
-    ("mFOLFOX6", ["leucovorin", "fluorouracil", "oxaliplatin"]),
+    ("Herceptin", ["trastuzumab"]), ("FOLFOX", ["fluorouracil", "oxaliplatin"]),
+    ("FOLFOX-6", ["fluorouracil", "oxaliplatin"]), ("mFOLFOX6", ["fluorouracil", "oxaliplatin"]),
     ("T-DM1", ["trastuzumab emtansine"]), ("T-DXd", ["trastuzumab deruxtecan"]),
-    ("Abraxane", ["nab-paclitaxel"]), ("5-FU/LV", ["fluorouracil", "leucovorin"]),
+    ("Abraxane", ["nab-paclitaxel"]), ("5-FU/LV", ["fluorouracil"]),
     ("Docetaxel every 3 wks", ["docetaxel"]), ("Docetaxel q3", ["docetaxel"]),
     ("Docetaxel q3wk", ["docetaxel"]), ("Docetaxel q3 weeks", ["docetaxel"]),
     ("Docetaxel C1-6", ["docetaxel"]), ("Docetaxel D 1, 8", ["docetaxel"]),
@@ -275,7 +353,7 @@ def test_what_a_reviewer_probed(text, agents):
 
 def test_a_lone_letter_is_left_unread_unless_a_number_or_an_arm_explains_it():
     assert drugs.read("AC then T") == {"agents": ["doxorubicin", "cyclophosphamide"],
-                                       "supportive": [], "regimens": ["AC"], "aliases": {},
+                                       "alongside": [], "regimens": ["AC"], "aliases": {},
                                        "rest": ["T"]}  # T is not an alias: it stays unread
     assert drugs.read("Docetaxel x")["rest"] == ["x"]
     assert drugs.read("Arm AB Docetaxel")["rest"] == ["AB"]  # two letters label no arm
@@ -290,17 +368,28 @@ def test_rest_is_one_part_per_unknown_name():
     assert drugs.read("Drugx Drugy")["rest"] == ["Drugx Drugy"]  # the limit: no separator
 
 
-def test_a_supportive_drug_is_read_apart():
+def test_a_drug_given_alongside_is_read_apart():
     r = drugs.read("Docetaxel with dexamethasone premedication")
-    assert (r["agents"], r["supportive"], r["rest"]) == (["docetaxel"], ["dexamethasone"], [])
+    assert (r["agents"], r["alongside"], r["rest"]) == (["docetaxel"], ["dexamethasone"], [])
     r = drugs.read("Pemetrexed + folic acid + vitamin B12; Zofran")
     assert r["agents"] == ["pemetrexed"]
-    assert r["supportive"] == ["folic acid", "cyanocobalamin", "ondansetron"]
+    assert r["alongside"] == ["folic acid", "cyanocobalamin", "ondansetron"]
     assert drugs.agents("Leucovorin rescue") == [] and drugs.classes("Dexamethasone") == set()
-    # a regimen acronym that names a supportive drug counts it as an agent
-    assert "prednisone" in drugs.agents("CHOP") and "dexamethasone" in drugs.agents("VRd")
-    assert drugs.read("FOLFOX + leucovorin")["supportive"] == []
-    assert drugs.read("Pegfilgrastim-jmdb")["supportive"] == ["pegfilgrastim"]
+    # a regimen acronym that names one does not make it an agent
+    assert "prednisone" not in drugs.agents("CHOP") and drugs.read("CHOP")["alongside"] == [
+        "prednisone"]
+    assert drugs.read("FOLFOX + leucovorin")["alongside"] == ["leucovorin"]
+    assert drugs.read("Pegfilgrastim-jmdb")["alongside"] == ["pegfilgrastim"]
+    assert "supportive" not in drugs_data.CLASSES and "supportive" not in drugs_data.DEFINITIONS
+
+
+def test_the_small_gaps():
+    assert drugs.read("Ipi/nivo")["agents"] == ["nivolumab"]  # ipi is no alias (IPI score)
+    assert drugs.read("Ipi/nivo")["rest"] == ["Ipi"]
+    assert drugs.read("7+3")["rest"] == ["7+3"] and drugs.read("100 mg")["rest"] == []
+    assert drugs.read("Rituximab and hyaluronidase human")["rest"] == []
+    assert drugs.read("Cytarabine 7+3")["rest"] == ["7+3"]
+    assert drugs.classes("Sunitinib") >= {"KIT/PDGFRA inhibitor"}
 
 
 def test_new_lookups():
@@ -310,7 +399,7 @@ def test_new_lookups():
     assert drugs.regimen("folfox") == ("leucovorin", "fluorouracil", "oxaliplatin")
     assert drugs.regimen("FOLFUN") is None and drugs.regimen(3) is None
     for bad in (None, 5, b"AC", ["FOLFOX"]):
-        assert drugs.read(bad) == {"agents": [], "supportive": [], "regimens": [], "aliases": {},
+        assert drugs.read(bad) == {"agents": [], "alongside": [], "regimens": [], "aliases": {},
                                    "rest": []}
 
 
@@ -324,6 +413,9 @@ def test_the_data_holds_together():
     names = set(generics) | set(drugs_data.ALIASES)
     regimens = {k.lower() for k in drugs_data.REGIMENS}
     assert len(regimens) == len(drugs_data.REGIMENS) and not regimens & names
+    compared = [drugs._canon(n) for n in names | regimens]  # a space or hyphen tells none apart
+    assert len(set(compared)) == len(compared)
+    assert set(drugs_data.ALONGSIDE) <= set(generics) and "ipi" not in drugs_data.ALIASES
     for parts in drugs_data.REGIMENS.values():
         assert set(parts) <= set(generics)
     for table in (drugs_data.CLASSES, drugs_data.HELD):
@@ -331,7 +423,8 @@ def test_the_data_holds_together():
             assert set(members) <= set(generics) and drugs_data.DEFINITIONS[cls]
     assert set(drugs_data.DEFINITIONS) == set(drugs_data.CLASSES) | set(drugs_data.HELD)
     assert not set(drugs_data.CLASSES) & set(drugs_data.HELD)
-    assert not set(drugs_data.NOT_DRUG_WORDS) & (names | regimens)
+    # only AC is both: a prescription's "before meals" where the regimen guard refuses it
+    assert set(drugs_data.NOT_DRUG_WORDS) & (names | regimens) == {"ac"}
     # no shape of a non-drug word swallows a name the list holds
     for p, _ in drugs_data.NOT_DRUG_SHAPES:
         assert not [n for n in names | regimens if re.fullmatch(p, n) and not n[0].isdigit()]
@@ -348,3 +441,11 @@ def test_reading_a_long_text_with_every_kind_of_name_is_fast():
     r = drugs.read(text[:200_000])
     assert time.perf_counter() - started < 2
     assert r["regimens"] == ["FOLFOX", "AC"] and r["rest"][0] == "notes"
+
+
+@pytest.mark.parametrize("token", ["x ", "AC ", "Drugx ", "R-CHOP ", "and ", "7+3 "])
+def test_reading_a_long_repeated_token_is_fast(token):
+    text = (token * (200_000 // len(token) + 1))[:200_000]
+    started = time.perf_counter()
+    drugs.read(text)
+    assert time.perf_counter() - started < 2, token
