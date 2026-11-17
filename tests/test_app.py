@@ -56,7 +56,7 @@ def test_the_list_shows_both_synthetic_patients(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "view", ["file", "labs", "sequencing", "ctdna", "omics", "documents", "imaging", "response",
-             "treatment",
+             "treatment", "evolution",
              "evidence", "crosstest", "note", "timeline", "import", "cohort", "review",
              "outcomes"])
 @pytest.mark.parametrize("patient", ["SYN-BREAST-001", "SYN-CRC-001"])
