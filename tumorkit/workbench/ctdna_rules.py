@@ -13,6 +13,10 @@ from tumorkit.model import LITERATURE, PLACEHOLDER, Source
 DEFAULT_LIMIT = 0.001  # a fraction: 0.1% allele fraction
 LIMIT_SOURCE = Source(PLACEHOLDER, "0.1% allele fraction, used when the assay states no "
                                    "detection limit; not an assay's validated limit")
+# "not detected" needs reads enough to exclude the variant at the limit: the upper end of the
+# Wilson interval of 0 alt reads at the tracked depth must not be above the stated limit
+READS_SOURCE = Source(LITERATURE, "Wilson EB, J Am Stat Assoc 1927;22:209-212: the 95% score "
+                                  "interval of 0 variant reads at the stated depth")
 RISE_FACTOR, FALL_FACTOR = 2.0, 0.5
 RISE_SOURCE = Source(PLACEHOLDER, "at least twice the previous detected allele fraction "
                                   "(MuFFLe++'s rule, no published source)")
@@ -46,30 +50,37 @@ CH_SOURCE = Source(LITERATURE, f"{JAISWAL_2014}; {RAZAVI_2019}")
 
 PADA_1 = ("Bidard et al., Lancet Oncol 2022 (PADA-1), doi 10.1016/S1470-2045(22)00555-1: "
           "studied patients on a first-line aromatase inhibitor with palbociclib whose ctDNA "
-          "showed a newly present or increased ESR1 mutation without synchronous progression; "
-          "median progression-free survival 11.9 vs 5.7 months between its two arms")
+          "showed a newly present or increased ESR1 mutation without synchronous progression, "
+          "randomised to fulvestrant with palbociclib or to continuing the aromatase inhibitor "
+          "with palbociclib; median progression-free survival 11.9 vs 5.7 months")
 SERENA_6 = ("Bidard et al., N Engl J Med 2025 (SERENA-6), doi 10.1056/NEJMoa2502929: studied an "
             "ESR1 mutation emerging in ctDNA tested every 2 to 3 months during a first-line "
-            "aromatase inhibitor with a CDK4/6 inhibitor; median progression-free survival 16.0 "
-            "vs 9.2 months between its two arms")
-SCHIAVON_2015 = ("Schiavon et al., Sci Transl Med 2015, doi 10.1126/scitranslmed.aac7551: ESR1 "
-                 "mutations were rarely acquired during adjuvant aromatase inhibitor therapy "
-                 "(3 of 52) and commonly during aromatase inhibitor therapy for metastatic "
-                 "disease (16 of 44)")
+            "aromatase inhibitor with a CDK4/6 inhibitor, randomised to camizestrant with the "
+            "CDK4/6 inhibitor or to continuing the aromatase inhibitor with it; median "
+            "progression-free survival 16.0 vs 9.2 months")
+SCHIAVON_2015 = ("Schiavon et al., Sci Transl Med 2015, doi 10.1126/scitranslmed.aac7551: in "
+                 "ctDNA from patients with advanced disease, ESR1 mutations were found in 3 of 52 "
+                 "whose first aromatase inhibitor exposure was adjuvant and in 16 of 44 whose "
+                 "first exposure was for metastatic disease")
 
 # what a published trial studied, by cancer: a hypothesis for clinician review, never an
 # instruction. ``studied`` rows are (aspect, what the trial studied, which record fact to set
 # beside it): on (treatments given that day), intent (their stated intent), progression (imaging
-# or an event at or before the draw), next (the next treatment recorded).
+# or an event at or before the draw), next (the next treatment recorded). A row matches on
+# ``under_class``; the trials' situation also needs ``with_class`` given with it and no stated
+# intent in ``not_intent``: only then is an alert raised, otherwise it is a finding.
 TRIGGERS = {"breast": (
     {"gene": "ESR1", "calls": ("new", "rising"), "under_class": "aromatase inhibitor",
+     "with_class": "CDK4/6 inhibitor", "not_intent": ("adjuvant",),
      "what": "a new or rising ESR1 mutation in plasma while on an aromatase inhibitor",
+     "situation": "the trials studied first-line advanced disease on an aromatase inhibitor "
+                  "with a CDK4/6 inhibitor, without progression",
      "studied": (
          ("Treatment", "first-line therapy for advanced disease: an aromatase inhibitor with "
                        "palbociclib (PADA-1) or a CDK4/6 inhibitor (SERENA-6)", "on"),
-         ("Setting", "metastatic; ESR1 is acquired mostly under an aromatase inhibitor for "
-                     "metastatic disease, rarely in the adjuvant setting (Schiavon 2015)",
-          "intent"),
+         ("Setting", "metastatic; ESR1 mutations were found mostly when the first aromatase "
+                     "inhibitor exposure was for metastatic disease, rarely when it was "
+                     "adjuvant (Schiavon 2015)", "intent"),
          ("Progression", "no synchronous progression (PADA-1 enrolled only those)",
           "progression"),
          ("Monitoring", "serial ctDNA, every 2 to 3 months in SERENA-6", "monitoring"),

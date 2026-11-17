@@ -6,13 +6,16 @@ published trial studied when a variant like this one appeared.
 
 It reads only sequencing entries whose ``sample_type`` is plasma, and only dated ones. "Not
 detected" is said only where the sample states it looked for the variant (``tracked``, a found
-variant, or a ``panel`` that lists the gene). Every call is a rule on observed allele fractions;
+variant, or a ``panel`` that lists the gene), states its detection limit, and, when the tracked
+item gives its depth, had reads enough to exclude the variant at that limit. A variant the assay
+reported with no stated limit is detected. Every call is a rule on observed allele fractions;
 the rising, falling, cleared and flat thresholds are placeholders (``ctdna_rules``). Nothing here
 says to change treatment. Adapted from MuFFLe++ ``workbench/ctdna.py``.
 """
 
 from __future__ import annotations
 
+import math
 from datetime import date
 
 from tumorkit import dna, drugs, genesets
@@ -29,23 +32,34 @@ from tumorkit.model import (
     count,
     finite,
     show_date,
+    whole,
 )
 from tumorkit.workbench import Workbench, register
 from tumorkit.workbench import ctdna_rules as rules
 
-DETECTED, NOT_DETECTED, NEW, RISING, FALLING, STABLE, CLEARED = (
-    "detected", "not detected", "new", "rising", "falling", "stable", "cleared")
+DETECTED, NOT_DETECTED, NEW, REDETECTED, RISING, FALLING, STABLE, CLEARED = (
+    "detected", "not detected", "new", "re-detected", "rising", "falling", "stable", "cleared")
 NOT_ON_ASSAY, NOT_STATED = "not on the assay", "coverage not stated"
-FLAGGED = (NEW, RISING, FALLING, CLEARED)  # calls that get a pointer C1..Cn
+NOT_FOUND = "not found (no detection limit stated)"
+FEW_READS = "not found: too few reads to exclude it"
+FLAGGED = (NEW, REDETECTED, RISING, FALLING, CLEARED)  # calls that get a pointer C1..Cn
 TUMOR_MATCHED, POSSIBLE_CH, NOT_IN_TUMOR = (
     "tumor-matched", "possible clonal hematopoiesis", "not in the tumor sequencing")
 NOT_COMPUTABLE = "not computable"
+MOLECULAR, CHANGE = "molecular response", "change between draws"
 PROGRESSION_EVENTS = ("progression", "recurrence")
+LAG_RESTS_ON = "the dates of this draw, the imaging read and the marker in this one record"
 
 
 def pct(x) -> str:
     """A fraction as the page writes it: 0.004 -> "0.4%"."""
     return f"{100 * x:.3g}%" if finite(x) else ""
+
+
+def at_least(x: float, limit: float) -> bool:
+    """``x >= limit``, with a value at the limit by rounding (0.7 / 100 against 0.007) counted
+    as at it."""
+    return x >= limit or math.isclose(x, limit, rel_tol=1e-9, abs_tol=1e-15)
 
 
 def _pairs(items) -> list[dict]:
@@ -61,31 +75,41 @@ def draws(file: PatientFile) -> list:
     return [e for e in dna.samples(file, "plasma") if e.date]
 
 
-def _limit(entry) -> tuple[float, str]:
-    """(the detection limit, "assay" when the sample states it, else "placeholder")."""
+def _limit(entry) -> float | None:
+    """The detection limit the sample states, or None."""
     x = entry.details.get("detection_limit")
-    return (x, "assay") if finite(x) and 0 < x < 1 else (rules.DEFAULT_LIMIT, "placeholder")
+    return x if finite(x) and 0 < x < 1 else None
 
 
 def _cell(entry, gene: str, change: str) -> dict:
     """What one sample says about one variant: whether it looked (True, False, or None when it
-    does not state what it looked for), the found variant (or None) and its allele fraction."""
+    does not state what it looked for), whether it reported it, its allele fraction, and the
+    depth the tracked item or the found variant gives."""
     d = entry.details
     found = next((v for v in _pairs(d.get("variants"))
                   if v["gene"] == gene and v["change"] == change), None)
-    tracked = {(t["gene"], t["change"]) for t in _pairs(d.get("tracked"))}
+    item = next((t for t in _pairs(d.get("tracked"))
+                 if t["gene"] == gene and t["change"] == change), None)
+    tracked = _pairs(d.get("tracked"))
     panel = d.get("panel")
     genes = ({g for g in panel if isinstance(g, str)} if isinstance(panel, (list, tuple))
              else set())
-    if found is not None or (gene, change) in tracked or gene in genes:
+    if found is not None or item is not None or gene in genes:
         covered = True
     else:
         covered = False if tracked or genes else None
     vaf = found.get("vaf") if found is not None else None
     vaf = vaf if finite(vaf) and 0 <= vaf <= 1 else None
     reads = (found.get("alt"), found.get("depth")) if found is not None else (None, None)
-    return {"covered": covered, "found": found is not None, "vaf": vaf,
+    depth = next((x.get("depth") for x in (found, item) if x is not None
+                  and whole(x.get("depth"))), None)
+    return {"covered": covered, "found": found is not None, "vaf": vaf, "depth": depth,
             "interval": dna.wilson(*reads)}
+
+
+def _reported(c: dict, limit) -> bool:
+    """Detected: reported, and at or above the stated limit (no stated limit: reported)."""
+    return c["found"] and (limit is None or c["vaf"] is None or at_least(c["vaf"], limit))
 
 
 def _variants(samples) -> list[tuple]:
@@ -97,10 +121,27 @@ def _variants(samples) -> list[tuple]:
     return list(out)
 
 
+def _uninformative(c: dict, limit) -> tuple[str, str] | None:
+    """(call, rule) when a covered, unreported variant cannot be called "not detected"."""
+    if c["found"]:
+        return None
+    if limit is None:
+        return NOT_FOUND, ("looked for and not reported, but the sample states no detection "
+                           "limit, so it cannot be called not detected")
+    if c["depth"] is not None:
+        hi = dna.wilson(0, c["depth"])[1]
+        if hi > limit:
+            return (f"{FEW_READS} (0 of {c['depth']})",
+                    f"0 of {c['depth']} reads: the 95% upper bound {pct(hi)} is above the "
+                    f"detection limit of {pct(limit)} (Wilson interval)")
+    return None
+
+
 def series(file: PatientFile) -> list[dict]:
     """One row per variant per plasma draw, in date order: the allele fraction against the
-    detection limit, the call with its rule, the treatments given that day and the variant's
-    origin. Pointers C1..Cn on every new, rising, falling or cleared call."""
+    detection limit, the call with its rule, whether the draw informs the calls, the treatments
+    given that day and the variant's origin. Pointers C1..Cn on every new, re-detected, rising,
+    falling or cleared call."""
     samples = draws(file)
     where = {(o["gene"], o["change"]): o for o in origins(file)}
     rows = []
@@ -108,47 +149,64 @@ def series(file: PatientFile) -> list[dict]:
         prev, seen, below, earlier = None, False, 0, False
         for e in samples:
             c = _cell(e, gene, change)
-            limit, limit_source = _limit(e)
-            ratio = None
-            detected = c["covered"] is True and c["found"] and (
-                c["vaf"] is None or c["vaf"] >= limit)
+            limit = _limit(e)
+            ratio, detected, informative = None, False, True
+            odd = _uninformative(c, limit) if c["covered"] is True else None
             if c["covered"] is not True:
+                informative = False
                 call = NOT_ON_ASSAY if c["covered"] is False else NOT_STATED
                 rule = ("the sample lists what its assay looked for, and not this variant or its "
                         "gene" if call == NOT_ON_ASSAY else
                         "the sample does not state what its assay looked for, so an absence here "
                         "is not a \"not detected\"")
-            elif not detected:
+            elif odd:
+                informative = False
+                call, rule = odd
+            elif _reported(c, limit):
+                detected = True
+                if not seen:
+                    call = NEW if earlier else DETECTED
+                    rule = ("detected after earlier covered draws below the limit" if earlier
+                            else "detected at the first covered draw")
+                elif below:
+                    call = REDETECTED
+                    rule = f"detected again after {below} covered draw(s) below the limit"
+                elif prev is None or c["vaf"] is None:
+                    call, rule = DETECTED, "detected; no allele fraction to compare with the last"
+                else:
+                    ratio = c["vaf"] / prev
+                    call = (RISING if ratio >= rules.RISE_FACTOR else
+                            FALLING if ratio <= rules.FALL_FACTOR else STABLE)
+                    rule = (f"{ratio:.2g}x the previous detected value (rising at "
+                            f"{rules.RISE_FACTOR:g}x or more, falling at {rules.FALL_FACTOR:g}x "
+                            "or less: placeholders)")
+                if limit is None and c["vaf"] is not None and c["vaf"] < rules.DEFAULT_LIMIT:
+                    rule += (f"; reported by the assay at {pct(c['vaf'])}; below "
+                             f"{pct(rules.DEFAULT_LIMIT)}, the kit's placeholder limit (the "
+                             "sample states none)")
+            else:
                 below += seen
                 call = CLEARED if seen and below >= rules.CLEAR_SAMPLES else NOT_DETECTED
-                rule = (f"reported at {pct(c['vaf'])}, below the detection limit of {pct(limit)}"
-                        if c["found"] else f"below the detection limit of {pct(limit)}")
-                if seen:
-                    rule += (f"; {below} consecutive covered draws after detection "
-                             f"({rules.CLEAR_SAMPLES} needed to call it cleared)")
-            elif not seen or below:
-                call = NEW if earlier else DETECTED
-                rule = (f"detected after {below} covered draw(s) below the limit" if below else
-                        "detected after earlier covered draws below the limit" if earlier else
-                        "detected at the first covered draw")
-            elif prev is None or c["vaf"] is None:
-                call, rule = DETECTED, "detected; no allele fraction to compare with the last one"
-            else:
-                ratio = c["vaf"] / prev
-                call = (RISING if ratio >= rules.RISE_FACTOR else
-                        FALLING if ratio <= rules.FALL_FACTOR else STABLE)
-                rule = (f"{ratio:.2g}x the previous detected value (rising at "
-                        f"{rules.RISE_FACTOR:g}x or more, falling at {rules.FALL_FACTOR:g}x or "
-                        "less: placeholders)")
+                rule = (f"reported at {pct(c['vaf'])}, below the stated detection limit of "
+                        f"{pct(limit)}" if c["found"] else
+                        f"below the stated detection limit of {pct(limit)}")
+                if call == CLEARED:
+                    rule += (f"; below the limit at {below} consecutive covered draws after "
+                             "detection")
+                elif seen:
+                    rule += (f"; {below} of {rules.CLEAR_SAMPLES} consecutive covered draws below "
+                             "the limit needed to call it cleared")
             if detected:
                 prev, seen, below = c["vaf"], True, 0
-            earlier = earlier or c["covered"] is True
+            earlier = earlier or informative
             o = where.get((gene, change), {})
             rows.append({
                 "entry_id": e.id, "date": e.date, "gene": gene, "change": change,
                 "vaf": c["vaf"], "interval": c["interval"], "detected": detected,
-                "limit": limit, "limit_source": limit_source, "call": call, "rule": rule,
-                "ratio": ratio, "therapy": [t.name for t in drugs.on(file, e.date)],
+                "informative": informative, "limit": limit,
+                "limit_source": "assay" if limit is not None else "not stated",
+                "call": call, "rule": rule, "ratio": ratio,
+                "therapy": [t.name for t in drugs.on(file, e.date)],
                 "origin": o.get("origin", NOT_IN_TUMOR), "in_picture": o.get("in_picture", True),
                 "pointer": ""})
     rows.sort(key=lambda r: (r["date"], r["gene"], r["change"]))
@@ -167,9 +225,9 @@ def _ch_genes(cancer: str) -> tuple:
 def origins(file: PatientFile) -> list[dict]:
     """Where each plasma variant may come from, as far as this record can say: found in the
     tumor's sequencing (tissue, or a sample whose type is not stated); not found there and in a
-    gene most often mutated in clonal hematopoiesis (kept out of the tumor picture until matched
-    white-cell sequencing); or neither (kept, origin unconfirmed). Also whether its allele
-    fraction stayed flat across draws (a placeholder ratio)."""
+    gene most often mutated in clonal hematopoiesis (kept out of the tumor picture); or neither
+    (kept, origin unconfirmed). Also whether its allele fraction stayed flat across draws (a
+    placeholder ratio). A hypothesis: only matched white-cell sequencing settles origin."""
     samples = draws(file)
     tissue = [e for e in dna.samples(file, ("tissue", "")) if not dna.is_copy_number(e)]
     ch = _ch_genes(file.cancer)
@@ -177,12 +235,11 @@ def origins(file: PatientFile) -> list[dict]:
     for gene, change in _variants(samples):
         hits = [e for e in tissue if any(v["gene"] == gene and v["change"] == change
                                          for v in _pairs(e.details.get("variants")))]
-        found = [c["vaf"] for e in samples
-                 for c in (_cell(e, gene, change),) if c["covered"] and c["found"]
-                 and c["vaf"] is not None and c["vaf"] >= _limit(e)[0]]
+        found = [c["vaf"] for e in samples for c in (_cell(e, gene, change),)
+                 if c["covered"] and _reported(c, _limit(e)) and c["vaf"] is not None]
         flat = (len(found) >= rules.STABLE_MIN and min(found) > 0
                 and max(found) / min(found) < rules.STABLE_RATIO)
-        row = {"gene": gene, "change": change, "flat": flat,
+        row = {"gene": gene, "change": change, "flat": flat, "evidence": HYPOTHESIS,
                "pattern": (f"flat across {len(found)} draws ({pct(min(found))} to "
                            f"{pct(max(found))}; ratio under {rules.STABLE_RATIO:g}, a "
                            "placeholder)" if flat else "")}
@@ -191,8 +248,8 @@ def origins(file: PatientFile) -> list[dict]:
                                                         " (sample type not stated)")
                              for e in hits)
             row.update(origin=TUMOR_MATCHED, in_picture=True, source=rules.CH_SOURCE,
-                       why=f"found in the tumor's sequencing ({when}); in blood it is still not "
-                           "proven tumor-derived without matched white-cell sequencing")
+                       why=f"found in the tumor's sequencing ({when}); in blood, matched "
+                           "white-cell sequencing would be needed to prove it tumor-derived")
         else:
             panels = [e.details.get("panel") for e in tissue]
             tested = ("the record holds no tumor sequencing" if not tissue else
@@ -204,8 +261,8 @@ def origins(file: PatientFile) -> list[dict]:
             if gene in ch:
                 row.update(origin=POSSIBLE_CH, in_picture=False, source=rules.CH_SOURCE,
                            why=f"{tested}; {gene} is among the genes most often mutated in "
-                               "clonal hematopoiesis: kept out of the tumor picture until "
-                               "matched white-cell sequencing")
+                               "clonal hematopoiesis: kept out of the tumor picture; matched "
+                               "white-cell sequencing would be needed to settle it")
             else:
                 row.update(origin=NOT_IN_TUMOR, in_picture=True, source=rules.CH_SOURCE,
                            why=f"{tested}: it may have arisen after the biopsy, sit in another "
@@ -216,75 +273,112 @@ def origins(file: PatientFile) -> list[dict]:
 
 
 def _baseline(file: PatientFile, samples: list, on) -> tuple:
-    """(the baseline draw for an on-treatment draw, how it was chosen): the last draw on or
-    before the start of the latest treatment given that day, else the first draw."""
+    """(the baseline draw, how it was chosen, whether a treatment is recorded at the later
+    draw): the last draw on or before the start of the latest treatment given that day; with no
+    treatment that day, the first draw."""
     given = drugs.on(file, on.date)
     if not given:
         first = samples[0]
-        return (first if first is not on else None,
-                "the first plasma draw (no treatment recorded at the later draw)")
+        return first if first is not on else None, "the first plasma draw", False
     start = max(given, key=lambda t: t.date)
     before = [d for d in samples if d.date <= start.date and d is not on]
     return (before[-1] if before else None,
             f"the last draw on or before the start of {start.name} "
-            f"({show_date(file, start.date)})")
+            f"({show_date(file, start.date)})", True)
 
 
-def _met(before, after, clearance) -> tuple[dict, str]:
+def _bands(before: float, after: float, clearance) -> dict:
+    """MR50 and MR90 met or not; MR100 as given (True, False, or the reason it cannot be
+    read)."""
     fall = round((before - after) / before, 9)
     met = {name: fall >= share for name, share in rules.MR_BANDS if name != "MR100"}
     met["MR100"] = clearance
-    words = [f"{k} {'met' if v else 'not met' if v is False else 'not applicable'}"
+    return met
+
+
+def band_text(met: dict) -> str:
+    words = [f"{k} {'met' if v is True else 'not met' if v is False else v}"
              for k, v in met.items()]
-    return met, ", ".join(words) + " (no consensus definition)"
+    return ", ".join(words) + " (no consensus definition)"
 
 
 def response(file: PatientFile) -> list[dict]:
-    """Molecular response (ctDNA), draw by draw: the percent change from a baseline draw in the
-    maximum allele fraction of the tumor-picture variants covered at both draws, and in the
-    tumor fraction when both draws state one, with the MR50, MR90 and MR100 (clearance)
-    definitions side by side. Not the RECIST response of the response workbench; no consensus
-    definition exists."""
+    """Molecular response (ctDNA), draw by draw: the percent change from a pre-treatment
+    baseline draw in the maximum allele fraction of the tumor-picture variants informative at
+    both draws, and in the tumor fraction when both draws state one, with the MR50, MR90 and
+    MR100 (clearance) definitions side by side. With no treatment recorded at the later draw,
+    the row is a plain change between draws with no bands. Not the RECIST response of the
+    response workbench; no consensus definition exists."""
     samples = draws(file)
-    picture = {(o["gene"], o["change"]) for o in origins(file) if o["in_picture"]}
+    by = {(r["entry_id"], r["gene"], r["change"]): r for r in series(file)}
+    picture = sorted({(o["gene"], o["change"]) for o in origins(file) if o["in_picture"]})
     out = []
     for on in samples[1:]:
-        base, basis = _baseline(file, samples, on)
+        base, basis, treated = _baseline(file, samples, on)
         if base is None:
             continue
+        kind = MOLECULAR if treated else CHANGE
         common = {"baseline_id": base.id, "on_id": on.id, "baseline_date": base.date,
-                  "on_date": on.date, "basis": basis, "source": rules.MR_SOURCE}
-        cells = [(_cell(base, g, c), _cell(on, g, c)) for g, c in sorted(picture)]
-        both = [(b, a) for b, a in cells if b["covered"] and a["covered"]]
+                  "on_date": on.date, "basis": basis, "kind": kind, "source": rules.MR_SOURCE}
+        untreated = (f"{CHANGE}; no treatment is recorded at the later draw, so no molecular "
+                     "response is read")
+        pairs = [(g, c, by[base.id, g, c], by[on.id, g, c]) for g, c in picture
+                 if (base.id, g, c) in by and (on.id, g, c) in by]
+        both = [p for p in pairs if p[2]["informative"] and p[3]["informative"]]
+        left_out = sum(1 for p in pairs if p not in both and p[2]["call"] not in (
+            NOT_ON_ASSAY, NOT_STATED) and p[3]["call"] not in (NOT_ON_ASSAY, NOT_STATED))
 
-        def level(cell, entry):
-            ok = cell["found"] and (cell["vaf"] is None or cell["vaf"] >= _limit(entry)[0])
-            return None if ok and cell["vaf"] is None else cell["vaf"] if ok else 0.0
+        def level(r):
+            return (None if r["vaf"] is None else r["vaf"]) if r["detected"] else 0.0
 
-        before = [level(b, base) for b, _ in both]
-        after = [level(a, on) for _, a in both]
+        before = [level(p[2]) for p in both]
+        after = [level(p[3]) for p in both]
         row = {**common, "metric": "maximum allele fraction", "before": None, "after": None,
-               "change_pct": None, "met": {}, "variants": len(both)}
+               "change_pct": None, "met": {}, "variants": len(both), "notes": []}
         if not both:
-            row["band"] = f"{NOT_COMPUTABLE}: no tumor-picture variant covered at both draws"
+            row["band"] = f"{NOT_COMPUTABLE}: no tumor-picture variant informative at both draws"
         elif None in before or None in after:
             row["band"] = f"{NOT_COMPUTABLE}: a detected variant has no allele fraction"
         elif max(before) == 0:
             row["band"] = f"{NOT_COMPUTABLE}: nothing detected at the baseline draw"
         else:
-            row.update(before=max(before), after=max(after),
-                       change_pct=100 * (max(after) - max(before)) / max(before))
-            row["met"], row["band"] = _met(max(before), max(after), max(after) == 0)
+            hi, lo = max(before), max(after)
+            row.update(before=hi, after=lo, change_pct=100 * (lo - hi) / hi)
+            other = [f"{g} {c}" for (g, c, _, _), b, a in zip(both, before, after, strict=True)
+                     if (a > b if lo < hi else a < b if lo > hi else False)]
+            if other:
+                row["notes"].append("variants moving the other way: " + ", ".join(other))
+            at_base = [a for b, a in zip(before, after, strict=True) if b > 0]
+            row["notes"].append(f"clearance of {sum(a == 0 for a in at_base)} of "
+                                f"{count(len(at_base), 'covered variant', 'covered variants')} "
+                                "detected at baseline")
+            if left_out:
+                row["notes"].append(f"{count(left_out, 'variant', 'variants')} left out: not "
+                                    "informative at one of the draws")
+            if treated:
+                clear = (lo == 0) if not left_out else f"{NOT_COMPUTABLE} (a variant left out)"
+                row["met"] = _bands(hi, lo, clear)
+                row["band"] = band_text(row["met"])
+            else:
+                row["band"] = untreated
         out.append(row)
         tf = (base.details.get("tumor_fraction"), on.details.get("tumor_fraction"))
         if all(finite(x) and 0 <= x <= 1 for x in tf):
             row = {**common, "metric": "tumor fraction", "before": tf[0], "after": tf[1],
-                   "change_pct": None, "met": {}, "variants": None}
+                   "change_pct": None, "met": {}, "variants": None, "notes": []}
             if tf[0] == 0:
-                row["band"] = f"{NOT_COMPUTABLE}: the assay estimated no tumor fraction at baseline"
+                row["band"] = (f"{NOT_COMPUTABLE}: the assay estimated no tumor fraction at "
+                               "baseline")
+            elif tf[1] == 0:
+                row["band"] = ("none estimated at the later draw: MR50, MR90 and MR100 "
+                               f"{NOT_COMPUTABLE} (the assay estimated none)")
             else:
                 row["change_pct"] = 100 * (tf[1] - tf[0]) / tf[0]
-                row["met"], row["band"] = _met(tf[0], tf[1], None)  # 0 is "none estimated"
+                if treated:
+                    row["met"] = _bands(tf[0], tf[1], "not applicable to a tumor fraction")
+                    row["band"] = band_text(row["met"])
+                else:
+                    row["band"] = untreated
             out.append(row)
     return out
 
@@ -304,10 +398,22 @@ def _progressions(file: PatientFile) -> list[tuple]:
     return sorted(out)
 
 
+def _classes(file: PatientFile, given) -> set:
+    out = set()
+    for g in given:
+        listed = g.details.get("drugs")
+        listed = [x for x in listed if isinstance(x, str)] if isinstance(listed, (list, tuple)) \
+            else []
+        out |= drugs.classes(" ".join([g.name, *listed]), file.cancer)
+    return out
+
+
 def triggers(file: PatientFile) -> list[dict]:
     """Each call that matches a trial trigger of this file's cancer (``ctdna_rules.TRIGGERS``),
-    with what the trial studied beside what this record shows. A hypothesis for clinician review:
-    it never says to change treatment. Another cancer has none."""
+    with what matched and what did not, and what the trial studied beside what this record shows.
+    ``applies`` only when the drug class, the class given with it and the stated intent all
+    match. A hypothesis for clinician review: it never says to change treatment. Another cancer
+    has none."""
     out = []
     rows = series(file)
     for t in rules.TRIGGERS.get(file.cancer, ()):
@@ -316,36 +422,49 @@ def triggers(file: PatientFile) -> list[dict]:
                 continue
             given = drugs.on(file, r["date"])
             names = [g.name for g in given]
-            classes = set()
-            for g in given:
-                listed = [x for x in g.details.get("drugs", []) if isinstance(x, str)] if (
-                    isinstance(g.details.get("drugs"), (list, tuple))) else []
-                classes |= drugs.classes(" ".join([g.name, *listed]), file.cancer)
-            applies = t["under_class"] in classes
+            classes = _classes(file, given)
+            intents = sorted({g.details["intent"] for g in given
+                              if isinstance(g.details.get("intent"), str) and g.details["intent"]})
+            class_match = t["under_class"] in classes
+            checks = [(t["with_class"] in classes,
+                       f"a {t['with_class']} given with it",
+                       f"no {t['with_class']} recorded with it")]
+            bad = [i for i in intents if i in t["not_intent"]]
+            checks.append((not bad, "stated intent " + (", ".join(intents) or "not stated"),
+                           f"stated intent {', '.join(bad)}"))
+            applies = class_match and all(ok for ok, _, _ in checks)
+            when = show_date(file, r["date"])
+            head = f"{r['gene']} {r['change']} {r['call']} on {when}"
+            if not class_match:
+                what = (f"{head}, not on an {t['under_class']}: the situation the trials studied "
+                        "does not apply")
+            else:
+                matched = "; ".join(m for ok, m, _ in checks if ok)
+                missed = "; ".join(m for ok, _, m in checks if not ok)
+                what = (f"{head} while on {', '.join(names)}: matches the trials' drug class (an "
+                        f"{t['under_class']}); {t['situation']}"
+                        + (f"; also matched: {matched}" if matched else "")
+                        + (f"; not matched: {missed}" if missed else ""))
             prior = [p for p in _progressions(file) if p[0] <= r["date"]]
             later = by_date(e for e in file.active if e.kind == "treatment" and e.date
                             and e.date > r["date"])
             earlier = [e for e in draws(file) if e.date < r["date"]]
-            intents = sorted({g.details["intent"] for g in given
-                              if isinstance(g.details.get("intent"), str) and g.details["intent"]})
+            limit = (f"detection limit {pct(r['limit'])}" if r["limit"] is not None else
+                     "no detection limit stated")
             record = {
                 "on": ", ".join(names) or "no treatment recorded that day",
                 "intent": ", ".join(intents) or "intent not stated",
                 "progression": (f"{prior[-1][1]} on {show_date(file, prior[-1][0])}" if prior
                                 else "no progression recorded at or before this draw"),
                 "monitoring": (count(len(earlier), "earlier plasma draw", "earlier plasma draws")
-                               + f"; detection limit {pct(r['limit'])} ({r['limit_source']})"),
+                               + f"; {limit}"),
                 "next": (f"{show_date(file, later[0].date)}: {later[0].name}" if later else
                          "no later treatment recorded")}
-            when = show_date(file, r["date"])
-            what = (f"{r['gene']} {r['change']} {r['call']} on {when} while on {', '.join(names)}: "
-                    f"{t['what']}, the situation these trials studied" if applies else
-                    f"{r['gene']} {r['change']} {r['call']} on {when}, not on an "
-                    f"{t['under_class']}: the situation these trials studied does not apply")
             out.append({
                 "pointer": r["pointer"], "gene": r["gene"], "change": r["change"],
                 "date": r["date"], "entry_id": r["entry_id"], "call": r["call"],
-                "vaf": r["vaf"], "on": names, "applies": applies, "what": what,
+                "vaf": r["vaf"], "on": names, "class_match": class_match, "applies": applies,
+                "what": what,
                 "compare": [(aspect, studied, record[k]) for aspect, studied, k in t["studied"]],
                 "sources": list(t["sources"]), "evidence": HYPOTHESIS,
                 "use": "evidence for clinician review"})
@@ -353,14 +472,15 @@ def triggers(file: PatientFile) -> list[dict]:
 
 
 def low_shedding(file: PatientFile) -> list[dict]:
-    """Draws in which no tumor-matched variant the assay looked for was detected: there, the
-    absence of every other variant says little (low tumor shedding gives false negatives)."""
+    """Draws in which no tumor-matched variant the assay looked for was detected (informative
+    draws only): there, the absence of every other variant says little (low tumor shedding gives
+    false negatives)."""
     matched = {(o["gene"], o["change"]) for o in origins(file) if o["origin"] == TUMOR_MATCHED}
     out = []
     rows = series(file)
     for e in draws(file):
         here = [r for r in rows if r["entry_id"] == e.id and (r["gene"], r["change"]) in matched
-                and r["call"] not in (NOT_ON_ASSAY, NOT_STATED)]
+                and r["informative"]]
         if here and not any(r["detected"] for r in here):
             names = ", ".join(f"{r['gene']} {r['change']}" for r in here)
             out.append({"entry_id": e.id, "date": e.date, "evidence": OBSERVED,
@@ -376,8 +496,9 @@ def _marker_key(name) -> str:
 
 def lead_lag(file: PatientFile) -> list[dict]:
     """Each new or rising call against the next stated progression and the next value of the
-    cancer's tumor marker above its reference limit, in days: the observed order of events in
-    this record, not a validated lead time."""
+    cancer's tumor marker above its reference limit, in days. The dates are observed; setting
+    them side by side is a reading of this one record (a hypothesis), not a validated lead
+    time."""
     markers = {_marker_key(m) for m in rules.MARKERS.get(file.cancer, ())}
     flags = sorted((e.date, e.details.get("analyte"), e.details.get("value"))
                    for e in file.active
@@ -392,15 +513,16 @@ def lead_lag(file: PatientFile) -> list[dict]:
             continue
         prog = next((p for p in progressions if p[0] >= r["date"]), None)
         mark = next((m for m in flags if m[0] >= r["date"]), None)
-        bits = [f"{_gap(file, r['date'], prog[0])} the {prog[1]} on {show_date(file, prog[0])}"
+        bits = [f"{_gap(r['date'], prog[0])} the {prog[1]} on {show_date(file, prog[0])}"
                 ] if prog else []
         if mark:
-            bits.append(f"{_gap(file, r['date'], mark[0])} {mark[1]} {mark[2]:g} above its "
+            bits.append(f"{_gap(r['date'], mark[0])} {mark[1]} {mark[2]:g} above its "
                         f"reference limit on {show_date(file, mark[0])}")
         out.append({
             "pointer": r["pointer"], "gene": r["gene"], "change": r["change"],
             "date": r["date"], "call": r["call"], "progression_date": prog[0] if prog else None,
-            "marker_date": mark[0] if mark else None, "evidence": OBSERVED,
+            "marker_date": mark[0] if mark else None, "evidence": HYPOTHESIS,
+            "rests_on": LAG_RESTS_ON,
             "what": f"{r['gene']} {r['change']} {r['call']} on {show_date(file, r['date'])} came "
                     + (" and ".join(bits) if bits else "with no later stated progression and no "
                        "later tumor marker above its limit in the record"),
@@ -408,7 +530,7 @@ def lead_lag(file: PatientFile) -> list[dict]:
     return out
 
 
-def _gap(file: PatientFile, a: str, b: str) -> str:
+def _gap(a: str, b: str) -> str:
     days = (date.fromisoformat(b) - date.fromisoformat(a)).days
     return "on the same day as" if days == 0 else f"{count(days, 'day', 'days')} before"
 
@@ -417,21 +539,27 @@ def _gap(file: PatientFile, a: str, b: str) -> str:
 
 
 def _latest(rows: list[dict]) -> dict:
-    """(gene, change) -> its last covered row (else its last row)."""
+    """(gene, change) -> its last row from a draw that looked for it (else its last row)."""
     out: dict = {}
+
+    def looked(r):
+        return r["call"] not in (NOT_ON_ASSAY, NOT_STATED)
+
     for r in rows:
         k = (r["gene"], r["change"])
-        if r["call"] not in (NOT_ON_ASSAY, NOT_STATED) or k not in out:
+        if looked(r) or k not in out or not looked(out[k]):
             out[k] = r
     return out
 
 
-def _state(r: dict) -> str:
+def state(r: dict) -> str:
+    """A row's value as words: the allele fraction, the call that says nothing could be read,
+    or "not detected" against its stated limit."""
     if r["detected"]:
         return pct(r["vaf"]) or "detected, no allele fraction given"
-    if r["call"] in (NOT_ON_ASSAY, NOT_STATED):
+    if not r["informative"]:
         return r["call"]
-    return f"not detected (limit {pct(r['limit'])})"
+    return f"not detected (<{pct(r['limit'])})"
 
 
 def findings(file: PatientFile) -> list[Finding]:
@@ -439,16 +567,16 @@ def findings(file: PatientFile) -> list[Finding]:
     out = []
     for (gene, change), r in _latest(rows).items():
         mine = [x for x in rows if x["gene"] == gene and x["change"] == change]
-        covered = [x for x in mine if x["call"] not in (NOT_ON_ASSAY, NOT_STATED)]
-        hit = sum(x["detected"] for x in covered)
+        informative = [x for x in mine if x["informative"]]
+        hit = sum(x["detected"] for x in informative)
         detail = {"value": r["vaf"]} if r["detected"] and r["vaf"] is not None else {}
         if detail and r["interval"]:
             detail["uncertainty"] = list(r["interval"])
         out.append(Finding(
             f"ctdna:{gene}:{change}",
             f"{gene} {change} in plasma: {r['call']} on {show_date(file, r['date'])} "
-            f"({_state(r)}); detected in {hit} of "
-            f"{count(len(covered), 'covered draw', 'covered draws')}.",
+            f"({state(r)}); detected in {hit} of "
+            f"{count(len(informative), 'informative draw', 'informative draws')}.",
             OBSERVED, "ctdna", tuple(x["entry_id"] for x in mine), detail))
     for o in origins(file):
         mine = [r for r in rows if (r["gene"], r["change"]) == (o["gene"], o["change"])]
@@ -458,21 +586,24 @@ def findings(file: PatientFile) -> list[Finding]:
                 f"{o['gene']} {o['change']}: {POSSIBLE_CH} ({o['why']})"
                 + (f"; {o['pattern']}" if o["pattern"] else "") + ".",
                 HYPOTHESIS, "ctdna", (), {}))
-    out += [Finding(f"ctdna:shedding:{s['date']}", s["what"] + ".", OBSERVED, "ctdna",
+    out += [Finding(f"ctdna:shedding:{s['entry_id']}", s["what"] + ".", OBSERVED, "ctdna",
                     (s["entry_id"],), {}) for s in low_shedding(file)]
     for m in response(file):
-        if m["change_pct"] is None:
-            numbers = m["band"]
-        else:
-            numbers = (f"{pct(m['before'])} to {pct(m['after'])} ({m['change_pct']:+.0f}%); "
-                       f"{m['band']}")
+        numbers = m["band"] if m["before"] is None else (
+            f"{pct(m['before'])} to "
+            + ("none estimated" if m["metric"] == "tumor fraction" and m["after"] == 0
+               else pct(m["after"]))
+            + ("" if m["change_pct"] is None else f" ({m['change_pct']:+.0f}%)")
+            + f"; {m['band']}")
+        notes = "".join(f"; {n}" for n in m["notes"])
+        title = "Molecular response" if m["kind"] == MOLECULAR else "Change between draws"
         out.append(Finding(
-            f"ctdna:mr:{m['metric'].replace(' ', '-')}:{m['on_date']}",
-            f"Molecular response, {m['metric']}, from {show_date(file, m['baseline_date'])} to "
-            f"{show_date(file, m['on_date'])}: {numbers}.", OBSERVED, "ctdna",
+            f"ctdna:mr:{m['metric'].replace(' ', '-')}:{m['on_id']}",
+            f"{title}, {m['metric']}, from {show_date(file, m['baseline_date'])} to "
+            f"{show_date(file, m['on_date'])}: {numbers}{notes}.", OBSERVED, "ctdna",
             (m["baseline_id"], m["on_id"]),
             {"value": round(m["change_pct"], 1)} if m["change_pct"] is not None else {}))
-    out += [Finding(f"ctdna:trigger:{t['gene']}:{t['change']}:{t['date']}",
+    out += [Finding(f"ctdna:trigger:{t['gene']}:{t['change']}:{t['entry_id']}",
                     f"{t['what']}; for clinician review.", HYPOTHESIS, "ctdna", (t["entry_id"],),
                     {}) for t in triggers(file)]
     return out
@@ -488,12 +619,10 @@ def alerts(file: PatientFile) -> list[Alert]:
         if r["entry_id"] != last.id or r["call"] not in (NEW, RISING) or not r["in_picture"]:
             continue
         rising = r["call"] == RISING
-        threshold = (rules.RISE_SOURCE if rising else
-                     rules.LIMIT_SOURCE if r["limit_source"] == "placeholder" else None)
         out.append(Alert(
             f"{r['gene']} {r['change']} {r['call']} in plasma on "
-            f"{show_date(file, r['date'])} ({_state(r)})", OBSERVED, r["rule"], threshold,
-            r["date"], "weak",
+            f"{show_date(file, r['date'])} ({state(r)})", OBSERVED, r["rule"],
+            rules.RISE_SOURCE if rising else None, r["date"], "weak",
             "the rising threshold is a placeholder, and near the detection limit a doubling can "
             "be sampling noise" if rising else
             "a first detection near the detection limit can be sampling noise; one draw",
@@ -503,11 +632,12 @@ def alerts(file: PatientFile) -> list[Alert]:
             continue
         out.append(Alert(
             t["what"] + "; for clinician review", HYPOTHESIS,
-            "a call that matches what a published trial studied (ctDNA trigger rows for this "
-            "cancer)", Source(LITERATURE, "; ".join(t["sources"])), t["date"], "moderate",
+            "a call that matches what a published trial studied: the drug class, the class "
+            "given with it and the stated intent (ctDNA trigger rows for this cancer)",
+            Source(LITERATURE, "; ".join(t["sources"])), t["date"], "moderate",
             "the trials studied this situation; this record may differ from them (see the "
             "comparison on the ctDNA page)", 2, ("ctdna", t["entry_id"]),
-            f"ctdna:trigger:{t['gene']}"))
+            f"ctdna:trigger:{t['gene']}:{t['change']}"))
     return out
 
 
@@ -522,19 +652,24 @@ def summary(file: PatientFile) -> dict:
     return {"headline": f"{count(len(samples), 'plasma draw', 'plasma draws')}, latest "
                         f"{show_date(file, last.date)}: {hit} of {len(here)} covered variants "
                         "detected",
-            "lines": [f"{r['gene']} {r['change']}: {r['call']} ({_state(r)})" for r in here],
+            "lines": [f"{r['gene']} {r['change']}: {r['call']} ({state(r)})" for r in here],
             "count": len(samples)}
 
 
 def methods() -> list[dict]:
     out = [
         {"rule": "\"not detected\" only where the sample states it looked for the variant "
-                 "(tracked, found, or its gene on the panel); otherwise \"not on the assay\" or "
-                 "\"coverage not stated\"", "source": None, "status": IMPLEMENTED,
+                 "(tracked, found, or its gene on the panel) and states its detection limit; "
+                 "otherwise \"not on the assay\", \"coverage not stated\" or \"not found (no "
+                 "detection limit stated)\", which count toward no call", "source": None,
+         "status": IMPLEMENTED, "applies_to": "every cancer"},
+        {"rule": "\"not detected\" needs reads enough: 0 variant reads of the tracked depth whose "
+                 "95% upper bound is above the limit is \"not found: too few reads\"",
+         "source": rules.READS_SOURCE, "status": IMPLEMENTED, "applies_to": "every cancer"},
+        {"rule": "a variant the assay reported with no stated limit is detected; a value below "
+                 "0.1% is qualified against the kit's placeholder limit, never turned into "
+                 "\"not detected\"", "source": rules.LIMIT_SOURCE, "status": IMPLEMENTED,
          "applies_to": "every cancer"},
-        {"rule": "detected: reported at or above the detection limit; the sample's own limit "
-                 "when it states one", "source": rules.LIMIT_SOURCE, "status": IMPLEMENTED,
-         "applies_to": "every cancer, when the sample states no limit"},
         {"rule": f"rising: at least {rules.RISE_FACTOR:g}x the previous detected value",
          "source": rules.RISE_SOURCE, "status": IMPLEMENTED, "applies_to": "every cancer"},
         {"rule": f"falling: at most {rules.FALL_FACTOR:g}x the previous detected value",
@@ -550,13 +685,16 @@ def methods() -> list[dict]:
          "applies_to": "every cancer (not exhaustive: other genes, TP53 among them, are not "
                        "flagged)"},
         {"rule": "molecular response (ctDNA): MR50, MR90 and MR100 (clearance) on the maximum "
-                 "allele fraction or the tumor fraction, side by side; no consensus definition",
-         "source": rules.MR_SOURCE, "status": IMPLEMENTED,
+                 "allele fraction or the tumor fraction from a pre-treatment draw, side by side; "
+                 "no consensus definition; with no treatment recorded, only the change between "
+                 "draws", "source": rules.MR_SOURCE, "status": IMPLEMENTED,
          "applies_to": "every cancer as a description; the cut-offs were studied in advanced "
                        "non-small-cell lung cancer"},
     ]
     for cancer, rows in rules.TRIGGERS.items():
-        out += [{"rule": f"trial trigger: {t['what']} (a hypothesis for clinician review)",
+        out += [{"rule": f"trial trigger: {t['what']}, alerted only when given with a "
+                         f"{t['with_class']} and not with a stated intent of "
+                         f"{', '.join(t['not_intent'])} (a hypothesis for clinician review)",
                  "source": Source(LITERATURE, "; ".join(t["sources"])), "status": IMPLEMENTED,
                  "applies_to": cancer} for t in rows]
     return out

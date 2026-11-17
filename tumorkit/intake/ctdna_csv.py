@@ -50,6 +50,7 @@ COLUMNS = {"date": "date", "day": "day", "month": "month", "gene": "gene", "hugo
            "ctdna fraction": "tumor_fraction"}
 FRACTIONS = ("vaf", "detection_limit", "tumor_fraction")
 PERCENT_WORDS = ("%", "percent", "pct")
+PERCENT_HINT = 0.05  # a detection limit above 5% is noted: it may be in percent
 YES, NO = ("yes", "y", "true", "1", "detected"), ("no", "n", "false", "0", "not detected", "nd")
 _GENE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-]{0,29}")
 # the contract's change forms: short protein with one-letter amino acids, or a coding change
@@ -123,7 +124,7 @@ def _fraction(cell: str, pct: bool, sep: str, name: str) -> tuple[float, bool]:
     if pct:
         if x > 100:
             raise ValueError(f"{name} {cell[:40]!r} is above 100 percent")
-        return x / 100, below
+        return round(x / 100, 12), below
     if x > 1:
         raise ValueError(f"{name} {cell[:40]!r} is above 1: this column holds fractions (0.005 "
                          f"is 0.5%); if it holds percent, name it {name}_percent")
@@ -141,6 +142,32 @@ def _reads(cell: str, sep: str, name: str) -> int | None:
         raise ValueError(f"{name} {cell[:40]!r} is not a whole number of reads from 0 to "
                          f"{MAX_READS:,}")
     return int(t)
+
+
+def _at_least(x: float, limit: float) -> bool:
+    """``x >= limit``, with a value at the limit by rounding counted as at it."""
+    return x >= limit or math.isclose(x, limit, rel_tol=1e-9, abs_tol=1e-15)
+
+
+def _percent_column(rows: list, cols: list, head: list, sep: str) -> str | None:
+    """Why the file is refused when a fraction column holds a value above 1 (it is likely in
+    percent), else None."""
+    for i, (c, p) in enumerate(cols):
+        if c not in FRACTIONS or p:
+            continue
+        for n, raw in enumerate(rows[1:], start=2):
+            cell = raw[i].strip().lstrip("<≤=").strip() if i < len(raw) else ""
+            if not cell or cell.endswith("%"):
+                continue
+            try:
+                x = float(number(cell, sep))
+            except ValueError:
+                continue  # the row is refused with its own reason
+            if math.isfinite(x) and x > 1:
+                return (f"the column {head[i].strip()[:40]!r} holds fractions (0.005 is 0.5%), "
+                        f"but row {n} gives {cell[:40]!r}, above 1: if it holds percent, name it "
+                        f"{c}_percent")
+    return None
 
 
 def read(data, *, filename="", file=None, assay="", detection_limit=None, sample="") -> Result:
@@ -179,6 +206,9 @@ def read(data, *, filename="", file=None, assay="", detection_limit=None, sample
             return refused(filename, f"the column {c} is given twice")
     if len(rows) - 1 > MAX_ROWS:
         return refused(filename, f"more than {MAX_ROWS:,} rows: split the file")
+    why = _percent_column(rows, cols, head, sep)
+    if why:
+        return refused(filename, why)
     out = Result()
     unknown = [h.strip()[:40] for h, (c, _) in zip(head, cols, strict=True) if h.strip() and not c]
     if unknown:
@@ -194,7 +224,7 @@ def read(data, *, filename="", file=None, assay="", detection_limit=None, sample
         if not any(v for _, _, v in cells):
             continue
         seen_row = True
-        when, reason = _row(cells, n, sep, file, groups, assay, default)
+        when, reason = _row(cells, n, sep, file, groups, assay)
         if reason:
             out.rejected.append(Rejected(f"row {n}", reason))
             if when is not None:
@@ -202,28 +232,74 @@ def read(data, *, filename="", file=None, assay="", detection_limit=None, sample
     if not seen_row:
         return refused(filename, "the CSV has a header but no rows")
     source = f"{KEY}: {os.path.basename(filename)}" if filename else KEY
+    from_option = high = 0
     for when in sorted(groups):
         g = groups[when]
-        if not g["tracked"]:
+        if g["detection_limit"] is None and default is not None:
+            g["detection_limit"] = default
+            from_option += 1
+        limit = g["detection_limit"]
+        high += limit is not None and limit > PERCENT_HINT
+        tracked, found = [], []
+        for r in g["rows"]:
+            reason = _detected(r, limit)
+            if isinstance(reason, str):
+                out.rejected.append(Rejected(f"row {r['n']}", reason))
+                refused_on[when] = refused_on.get(when, 0) + 1
+                continue
+            tracked.append({"gene": r["gene"], "change": r["change"]}
+                           | ({"depth": r["depth"]} if r["depth"] is not None else {}))
+            if reason:
+                found.append({"gene": r["gene"], "change": r["change"], "consequence": "",
+                              "vaf": r["vaf"], "alt": r["alt"], "depth": r["depth"]})
+        if not tracked:
             continue  # every row of this date was refused
         name = g["assay"] or ""
         label = show_date(file, when) if file is not None else when
         out.entries.append(Entry(
             kind="sequencing", name="Plasma ctDNA" + (f" ({name})" if name else ""),
-            result=f"{len(g['variants'])} of {len(g['tracked'])} tracked variants detected",
+            result=f"{len(found)} of {len(tracked)} tracked variants detected",
             date=when, workbench="ctdna", source=source,
             details={"sample": f"{sample.strip() or 'plasma'} {label}", "assay": name,
-                     "panel": None, "sample_type": "plasma", "variants": g["variants"],
-                     "tracked": g["tracked"], "detection_limit": g["detection_limit"],
+                     "panel": None, "sample_type": "plasma", "variants": found,
+                     "tracked": tracked, "detection_limit": limit,
                      "tumor_fraction": g["tumor_fraction"],
                      "rejected": refused_on.get(when, 0)}))
+    out.rejected.sort(key=lambda r: int(r.what.split()[-1]) if r.what.startswith("row ") else 0)
+    if from_option:
+        out.notes.append(f"detection limit {default:g} came from the import option, for "
+                         f"{from_option} date(s); the entry cannot tell it from an assay's "
+                         "stated limit")
+    if high:
+        out.notes.append(f"a detection limit above {PERCENT_HINT:g} ({PERCENT_HINT:.0%}) on "
+                         f"{high} date(s): check it is a fraction, not percent")
     return out
 
 
-def _row(cells: list, n: int, sep: str, file, groups: dict, assay: str,
-         default) -> tuple[str | None, str | None]:
-    """Adds the row to its date's group. Returns (its date or None, why it is refused or
-    None)."""
+def _detected(r: dict, limit) -> bool | str:
+    """Whether a parsed row is a detected variant against its date's limit, or why the row is
+    refused."""
+    vaf, said = r["vaf"], r["said"]
+    if said in YES:
+        if r["below"] or vaf == 0:
+            return "detected yes, but the vaf says not detected"
+        if vaf is not None and limit is not None and not _at_least(vaf, limit):
+            return f"detected yes, but the vaf {vaf:g} is below the detection limit {limit:g}"
+        return True
+    if said:
+        if vaf and limit is not None and _at_least(vaf, limit):
+            return (f"detected no, but the vaf {vaf:g} is at or above the detection limit "
+                    f"{limit:g}")
+        return False
+    if r["below"] or not vaf:
+        return False
+    return limit is None or _at_least(vaf, limit)
+
+
+def _row(cells: list, n: int, sep: str, file, groups: dict,
+         assay: str) -> tuple[str | None, str | None]:
+    """Parses the row into its date's group. Returns (its date or None, why it is refused or
+    None). Whether it is detected is decided once the date's limit is known (``_detected``)."""
     plain = {c: v for c, p, v in cells if c not in FRACTIONS}
     try:
         when = resolve_when(file, date=plain.get("date"), day=plain.get("day"),
@@ -270,26 +346,10 @@ def _row(cells: list, n: int, sep: str, file, groups: dict, assay: str,
     said = plain.get("detected", "").lower()
     if said and said not in YES + NO:
         return when, f"detected {plain['detected'][:40]!r} is not yes or no"
-    limit = default if limit is None else limit
-    if said in YES:
-        if below or vaf == 0:
-            return when, "detected yes, but the vaf says not detected"
-        if vaf is not None and limit is not None and vaf < limit:
-            return when, f"detected yes, but the vaf {vaf:g} is below the detection limit {limit:g}"
-        detected = True
-    elif said:
-        if vaf and limit is not None and vaf >= limit:
-            return when, (f"detected no, but the vaf {vaf:g} is at or above the detection limit "
-                          f"{limit:g}")
-        detected = False
-    elif below or vaf == 0:
-        detected = False
-    elif vaf is not None:
-        detected = True
-    else:
+    if not said and vaf is None and not below:
         return when, "give a vaf (or <limit), or detected yes or no"
-    g = groups.setdefault(when, {"tracked": [], "variants": [], "rows": {},
-                                 "detection_limit": None, "tumor_fraction": None, "assay": None})
+    g = groups.setdefault(when, {"rows": [], "seen": {}, "detection_limit": None,
+                                 "tumor_fraction": None, "assay": None})
     row_assay = " ".join((plain.get("assay") or assay or "").split())
     for key, value in (("detection_limit", limit), ("tumor_fraction", tf), ("assay", row_assay)):
         if value in (None, ""):
@@ -297,17 +357,15 @@ def _row(cells: list, n: int, sep: str, file, groups: dict, assay: str,
         if g[key] not in (None, "") and g[key] != value:
             return when, (f"{key.replace('_', ' ')} {str(value)[:40]!r} differs from "
                           f"{str(g[key])[:40]!r} given earlier for this date")
-    if (gene, change) in g["rows"]:
-        first = g["rows"][gene, change]
+    if (gene, change) in g["seen"]:
+        first = g["seen"][gene, change]
         return when, f"{gene} {change} is already given for this date (row {first})"
     for key, value in (("detection_limit", limit), ("tumor_fraction", tf), ("assay", row_assay)):
         if value not in (None, ""):
             g[key] = value
-    g["rows"][gene, change] = n
-    g["tracked"].append({"gene": gene, "change": change})
-    if detected:
-        g["variants"].append({"gene": gene, "change": change, "consequence": "", "vaf": vaf,
-                              "alt": alt, "depth": depth})
+    g["seen"][gene, change] = n
+    g["rows"].append({"n": n, "gene": gene, "change": change, "vaf": vaf, "alt": alt,
+                      "depth": depth, "said": said, "below": below})
     return when, None
 
 

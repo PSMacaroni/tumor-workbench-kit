@@ -63,13 +63,47 @@ def test_percent_columns_are_divided_and_said_so_fractions_above_one_refused():
     v = r.entries[0].details["variants"]
     assert [x["vaf"] for x in v] == [0.015, 0.008]
     assert any("percent" in n and "vaf_percent" in n for n in r.notes)
-    bad = route.read(rows("2026-01-05,PIK3CA,H1047R,1.5", "2026-01-05,ESR1,D538G,0.4%",
-                          "2026-01-05,TP53,R175H,1"))
-    why = reasons(bad)
-    assert "vaf_percent" in why["row 2"] and "above 1" in why["row 2"]
-    assert [x["vaf"] for x in bad.entries[0].details["variants"]] == [0.004, 1.0]  # 1 is 100%
+    # one value above 1 in a fraction column: the column is likely percent, so the file is refused
+    bad = route.read(rows("2026-01-05,TP53,R175H,1", "2026-01-05,ESR1,D538G,0.4%",
+                          "2026-01-05,PIK3CA,H1047R,1.5"), filename="x.csv")
+    assert not bad.entries and len(bad.rejected) == 1
+    why = bad.rejected[0].reason
+    assert "row 4" in why and "above 1" in why and "vaf_percent" in why
     over = route.read(rows("2026-01-05,PIK3CA,H1047R,120", head=b"date,gene,change,vaf %\n"))
     assert "above 100 percent" in reasons(over)["row 2"]
+
+
+@pytest.mark.parametrize("percent", ["0.35", "0.41", "0.57", "0.7", "0.82"])
+def test_a_percent_value_at_its_own_limit_is_at_the_limit(percent):
+    head = b"date,gene,change,vaf_percent,detected,detection_limit\n"
+    limit = round(float(percent) / 100, 6)
+    for said in ("yes", ""):
+        r = route.read(rows(f"2026-01-05,PIK3CA,H1047R,{percent},{said},{limit}", head=head))
+        assert not r.rejected, r.rejected
+        [v] = r.entries[0].details["variants"]
+        assert v["vaf"] == limit
+
+
+def test_a_value_below_the_dates_limit_is_tracked_not_found():
+    r = route.read(rows("2026-01-05,PIK3CA,H1047R,0.0005", "2026-01-05,ESR1,D538G,0.002,,0.001",
+                        head=b"date,gene,change,vaf,detected,detection_limit\n"))
+    d = r.entries[0].details
+    assert [v["gene"] for v in d["variants"]] == ["ESR1"] and len(d["tracked"]) == 2
+    assert r.entries[0].result == "1 of 2 tracked variants detected"
+    opt = route.read(rows("2026-01-05,PIK3CA,H1047R,0.0005"), detection_limit=0.001)
+    assert opt.entries[0].details["variants"] == []
+    assert any("came from the import option, for 1 date" in n for n in opt.notes)
+    none = route.read(rows("2026-01-05,PIK3CA,H1047R,0.0005"))
+    assert none.entries[0].details["detection_limit"] is None
+    assert len(none.entries[0].details["variants"]) == 1  # no limit: the reported value stands
+
+
+def test_depth_is_kept_on_the_tracked_item_and_a_high_limit_is_noted():
+    r = route.read(rows("2026-01-05,PIK3CA,H1047R,0,0,40,0.08",
+                        head=b"date,gene,change,vaf,alt,depth,detection_limit\n"))
+    assert r.entries[0].details["tracked"] == [{"gene": "PIK3CA", "change": "p.H1047R",
+                                                "depth": 40}]
+    assert any("above 0.05" in n and "percent" in n for n in r.notes)
 
 
 def test_a_percent_and_a_fraction_column_that_disagree_refuse_the_row():
@@ -191,7 +225,14 @@ def test_importing_twice_adds_nothing_and_unknown_columns_are_noted():
 
 def test_a_long_input_is_read_quickly():
     t = time.perf_counter()
-    route.read(HEAD + b"2026-01-05,PIK3CA," + b"p." + b"A" * 200_000 + b",0.01\n")
-    route.read(HEAD + b"2026-01-05," + b"G" * 200_000 + b",H1047R,0.01\n")
-    route.read(HEAD + b"2026-01-05,PIK3CA,H1047R," + b"<" * 200_000 + b"\n")
+    # one cell under the csv module's field limit (131,072 characters), so each row is read
+    long_change = route.read(HEAD + b"2026-01-05,PIK3CA," + b"p." + b"A" * 100_000 + b",0.01\n")
+    long_gene = route.read(HEAD + b"2026-01-05," + b"G" * 100_000 + b",H1047R,0.01\n")
+    long_vaf = route.read(HEAD + b"2026-01-05,PIK3CA,H1047R," + b"<" * 100_000 + b"\n")
+    huge = route.read(HEAD + b"2026-01-05,PIK3CA,H1047R," + b"1" * 200_000 + b"\n")
     assert time.perf_counter() - t < 2
+    assert "not a readable CSV" in huge.rejected[0].reason and not huge.entries
+    for r, said in ((long_change, "is not a protein change"), (long_gene, "is not a gene symbol"),
+                    (long_vaf, "is not a number")):
+        assert not r.entries and said in r.rejected[0].reason
+        assert len(r.rejected[0].reason) < 300  # quotes at most 40 characters of the cell

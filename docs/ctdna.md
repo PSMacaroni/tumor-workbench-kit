@@ -18,33 +18,49 @@ and tumor fractions are fractions from 0 to 1 in the file; the page shows percen
 | `tracked` | what the assay looked for: a tracked variant that is not in `variants` is "not detected" |
 | `variants` | what was found, with `vaf`, `alt`, `depth` |
 | `panel` | a gene on the panel counts as looked for |
-| `detection_limit` | the assay's limit; without one, a placeholder of 0.1% |
+| `tracked[].depth` | the reads at the variant's position (added by the ctDNA route; the contract allows it) |
+| `detection_limit` | the limit the entry states |
 | `tumor_fraction` | for molecular response by tumor fraction; 0 means the assay estimated none |
 
-"Not detected" is said only where the sample covered the variant: it is tracked, found, or its
-gene is on the panel. A sample that lists what it looked for, and not this variant, says "not on
-the assay"; a sample that states nothing (a plasma VCF with no `tracked` and no panel) says
-"coverage not stated". Neither counts toward clearance or a first appearance.
+"Not detected" is said only where the sample covered the variant (it is tracked, found, or its
+gene is on the panel), states its detection limit, and, when the tracked item gives its depth,
+had reads enough: 0 variant reads of that depth whose 95% Wilson upper bound is above the limit
+is "not found: too few reads to exclude it (0 of 40)". A sample that lists what it looked for,
+and not this variant, says "not on the assay"; one that states nothing (a plasma VCF with no
+`tracked` and no panel) says "coverage not stated"; one that looked but states no limit says
+"not found (no detection limit stated)". None of these counts toward a first appearance,
+clearance, low shedding or MR100.
+
+With no stated limit, a variant the assay reported is detected. The kit's 0.1% placeholder only
+qualifies it ("reported by the assay at 0.08%; below 0.1%, the kit's placeholder limit"). An entry
+cannot tell an assay's stated limit from one given with the route's `detection_limit` option at
+import: the route says so in a note.
 
 ## Calls (rules on observed values; thresholds are placeholders)
 
-Each covered draw gets one call: detected (at the first covered draw), new (detected after covered
-draws below the limit), rising (at least 2x the previous detected value), falling (at most 0.5x),
-stable, not detected, cleared (below the limit at 2 consecutive covered draws after detection). A
-value exactly at the limit counts as detected. A variant reported below the sample's own limit is
-"not detected", with the reported value in the rule. The rising, falling, cleared and flat ratios
-have no published source: they are placeholders, and the page and the Methods page say so.
+Each informative draw gets one call: detected (at the first informative draw), new (a first
+appearance after informative draws below the limit), re-detected (detected again after one or more
+draws below the limit; never alerted as new), rising (at least 2x the previous detected value),
+falling (at most 0.5x), stable, not detected, cleared (below the limit at 2 consecutive covered
+draws after detection). A value at the limit, also by rounding (0.7% against 0.007), counts as
+detected. A variant reported below the sample's stated limit is "not detected", with the reported
+value in the rule. The rising, falling, cleared and flat ratios have no published source: they are
+placeholders, and the page and the Methods page say so.
 
 ## Molecular response (ctDNA), not RECIST
 
-`ctdna.response` is the change in circulating tumor DNA between a baseline draw and a later one,
-not the RECIST response of the Response workbench. For each later draw the baseline is the last
-draw on or before the start of the latest treatment given that day (no draw before it: no row);
-with no treatment that day, the first draw. Two metrics: the maximum allele fraction of the
-tumor-picture variants covered at both draws, and the tumor fraction when both draws state one.
-The three published cut-offs are shown side by side: MR50 (a fall of at least 50%), MR90 (at least
-90%) and MR100 (clearance: nothing detected at the later draw; not applicable to tumor fraction,
-where 0 means none estimated). There is no consensus definition: Friends of Cancer Research
+`ctdna.response` is the change in circulating tumor DNA between a pre-treatment draw and a draw
+on treatment, not the RECIST response of the Response workbench. For each later draw the
+baseline is the last draw on or before the start of the latest treatment given that day (no draw
+before it: no row). With no treatment recorded at the later draw, the row is a plain "change
+between draws" from the first draw, with no bands: no molecular response is read. Two metrics:
+the maximum allele fraction of the tumor-picture variants informative at both draws, and the
+tumor fraction when both draws state one. The three published cut-offs are shown side by side:
+MR50 (a fall of at least 50%), MR90 (at least 90%) and MR100 (clearance: nothing detected at the
+later draw; not computable when a variant was not informative at one draw; not applicable to a
+tumor fraction). The row also says which variants moved the other way from the maximum and the
+clearance count ("clearance of 1 of 2 covered variants detected at baseline"). A tumor fraction
+of 0 at the later draw is "none estimated": no percent, the bands not computable. There is no consensus definition: Friends of Cancer Research
 ctMoniTR; Vega DM et al., JCO Precis Oncol 2022;6:e2100372, doi 10.1200/PO.21.00372 (pooled
 advanced non-small-cell lung cancer on immune checkpoint inhibitors). The kit validates none of
 them for any cancer.
@@ -60,26 +76,32 @@ not exhaustive: only matched white-cell sequencing settles where a variant comes
 ## Trial triggers (a hypothesis for clinician review)
 
 `ctdna_rules.TRIGGERS` holds, by cancer, what a published trial studied when a variant appeared in
-plasma. Breast: a new or rising ESR1 mutation while on an aromatase inhibitor (PADA-1, SERENA-6;
-Schiavon 2015 on the adjuvant setting). Each match is set beside what the record shows (treatment
-that day, its stated intent, progression, how often plasma was drawn, the next treatment) and is
-labeled a hypothesis. Another cancer has no rows, so no trigger. Nothing here says to change
-treatment.
+plasma. Breast: a new or rising ESR1 mutation while on an aromatase inhibitor (PADA-1, SERENA-6,
+both first-line advanced disease on an aromatase inhibitor with a CDK4/6 inhibitor; Schiavon 2015
+on the setting of first exposure). A row matches on the drug class and always says what else
+matched and what did not. An alert is raised only when the record also shows a CDK4/6 inhibitor
+given with the aromatase inhibitor and no stated adjuvant intent; otherwise it is a finding. Each
+match is set beside what the record shows (treatment that day, its stated intent, progression,
+how often plasma was drawn, the next treatment) and is labeled a hypothesis. The trial rows state
+the arms each trial randomised to and the progression-free survival it observed. Another cancer
+has no rows, so no trigger. Nothing here says to change treatment.
 
 ## Also
 
 `low_shedding` lists draws where no tumor-matched variant was detected (a "not detected" there may
 be low shedding). `lead_lag` sets each new or rising call against the next stated progression
 (an imaging read, or a progression or recurrence event) and the next value of the cancer's tumor
-marker above its limit (`ctdna_rules.MARKERS`, breast: CA 15-3), in days: an observed order, not a
-lead time.
+marker above its limit (`ctdna_rules.MARKERS`, breast: CA 15-3), in days. The dates are observed;
+setting them side by side is a hypothesis resting on the dates in this one record, not a lead
+time.
 
 ## Keys
 
-Findings: `ctdna:<gene>:<change>` (the latest covered call), `ctdna:ch:<gene>:<change>`,
-`ctdna:shedding:<date>`, `ctdna:mr:<metric>:<date>`, `ctdna:trigger:<gene>:<change>:<date>`.
-Alerts, on the latest draw only: `ctdna:<gene>:<change>:<call>` (new or rising, observed, weak)
-and `ctdna:trigger:<gene>` (a hypothesis, when the trial's situation applies).
+Findings: `ctdna:<gene>:<change>` (the latest call of a draw that looked for it),
+`ctdna:ch:<gene>:<change>`, `ctdna:shedding:<entry id>`, `ctdna:mr:<metric>:<entry id>`,
+`ctdna:trigger:<gene>:<change>:<entry id>`. Alerts, on the latest draw only:
+`ctdna:<gene>:<change>:<call>` (new or rising, observed, weak) and
+`ctdna:trigger:<gene>:<change>` (a hypothesis, when the trials' situation applies).
 
 ## The CSV route
 
@@ -88,11 +110,14 @@ and `ctdna:trigger:<gene>` (a hypothesis, when the trial's situation applies).
 fraction) or a percent column (`vaf_percent`, `vaf %`, `vaf pct`), and optionally `alt`, `depth`,
 `detected`, `detection_limit`, `assay`, `tumor_fraction`. A change is stored in the contract's form
 (`H1047R` and `p.His1047Arg` become `p.H1047R`; a `c.` change is kept); one that cannot be brought
-to it is refused. A value above 1 in a fraction column is refused with the hint to name the column
-in percent; `<0.1%` is not detected below 0.001. A row is refused for two limits, tumor fractions or
-assays on one date, `alt` above `depth`, a percent and a fraction that disagree, or a `detected`
-that the value contradicts. At most 5,000 rows. Options: `assay`, `detection_limit` (the default
-for rows without one) and `sample`. Importing the same file twice with a different default limit
+to it is refused. A fraction column with any value above 1 refuses the file, with the hint to name
+the column in percent; a percent value is divided by 100 and rounded (0.7% is 0.007); `<0.1%` is
+not detected below 0.001. `variants` holds only the rows detected against the date's limit; a row
+below it is tracked, not found. `depth` is kept on the tracked item. A row is refused for two
+limits, tumor fractions or assays on one date, `alt` above `depth`, a percent and a fraction that
+disagree, or a `detected` that the value contradicts. At most 5,000 rows. Options: `assay`,
+`detection_limit` (the default for dates without one; a note says for how many dates it was
+used) and `sample`. A limit above 5% gets a note that it may be in percent. Importing the same file twice with a different default limit
 gives two entries per date (`ingest` compares whole details).
 
 ## What it cannot see

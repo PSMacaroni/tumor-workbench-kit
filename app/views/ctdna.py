@@ -12,20 +12,12 @@ from tumorkit.model import show_date
 from tumorkit.workbench import ctdna
 from tumorkit.workbench import ctdna_rules as rules
 
-CALL_COLOR = {"new": "red", "rising": "red", "falling": "green", "cleared": "green",
-              "stable": "blue", "detected": "blue"}
-
-
-def _value(r) -> str:
-    if r["detected"]:
-        return ctdna.pct(r["vaf"]) or "detected"
-    if r["call"] in (ctdna.NOT_ON_ASSAY, ctdna.NOT_STATED):
-        return r["call"]
-    return f"not detected (<{ctdna.pct(r['limit'])})"
+CALL_COLOR = {"new": "red", "rising": "red", "re-detected": "red", "falling": "green",
+              "cleared": "green", "stable": "blue", "detected": "blue"}
 
 
 def _met(v) -> str:
-    return {True: "met", False: "not met", None: "not applicable"}.get(v, "")
+    return "met" if v is True else "not met" if v is False else str(v or "")
 
 
 def render(file, store) -> None:
@@ -56,11 +48,13 @@ def render(file, store) -> None:
     else:
         st.caption("No detected allele fraction to draw.")
     st.markdown("#### Calls draw by draw")
-    st.caption("\"Not detected\" only where the sample states it looked for the variant; "
-               "otherwise \"not on the assay\" or \"coverage not stated\". Rising, falling, "
-               f"cleared: {ui.source(rules.RISE_SOURCE)}")
+    st.caption("\"Not detected\" only where the sample states it looked for the variant, states "
+               "its detection limit and had reads enough; otherwise \"not on the assay\", "
+               "\"coverage not stated\", \"not found (no detection limit stated)\" or \"not found: "
+               "too few reads\", which count toward no call. Rising, falling, cleared: "
+               f"{ui.source(rules.RISE_SOURCE)}")
     ui.table([{"": ui.esc(r["pointer"]), "Date": ui.code(show_date(file, r["date"])),
-               "Variant": ui.esc(f"{r['gene']} {r['change']}"), "Value": ui.esc(_value(r)),
+               "Variant": ui.esc(f"{r['gene']} {r['change']}"), "Value": ui.esc(ctdna.state(r)),
                "Call": ui.chip(r["call"], CALL_COLOR.get(r["call"], "gray")),
                "Rule": ui.esc(r["rule"]), "Limit from": ui.esc(r["limit_source"]),
                "Treatment that day": ui.esc(", ".join(r["therapy"])),
@@ -70,28 +64,45 @@ def render(file, store) -> None:
                "DNA between a baseline draw and a later one. The MR50, MR90 and MR100 (clearance) "
                f"definitions are side by side; {ui.esc(rules.NO_CONSENSUS)}.")
     found = ctdna.response(file)
-    ui.table([{"Metric": ui.esc(m["metric"]),
-               "Baseline": ui.code(show_date(file, m["baseline_date"])),
-               "Later draw": ui.code(show_date(file, m["on_date"])),
-               "Baseline chosen as": ui.esc(m["basis"]),
-               "Before": ctdna.pct(m["before"]), "After": ctdna.pct(m["after"]),
-               "Change": "" if m["change_pct"] is None else f"{m['change_pct']:+.0f}%",
-               "MR50": _met(m["met"].get("MR50", "")), "MR90": _met(m["met"].get("MR90", "")),
-               "MR100": _met(m["met"].get("MR100", "")), "Result": ui.esc(m["band"])}
-              for m in found], empty="Molecular response needs two draws, the first before the "
-                                     "later one's treatment began.")
+
+    def common(m) -> dict:
+        after = ("none estimated" if m["metric"] == "tumor fraction" and m["after"] == 0
+                 else ctdna.pct(m["after"]))
+        return {"Metric": ui.esc(m["metric"]),
+                "Baseline": ui.code(show_date(file, m["baseline_date"])),
+                "Later draw": ui.code(show_date(file, m["on_date"])),
+                "Baseline chosen as": ui.esc(m["basis"]),
+                "Before": ctdna.pct(m["before"]), "After": ui.esc(after),
+                "Change": "" if m["change_pct"] is None else f"{m['change_pct']:+.0f}%"}
+
+    def notes(m) -> str:
+        return ui.esc("; ".join([m["band"], *m["notes"]]))
+
+    ui.table([{**common(m), "MR50": _met(m["met"].get("MR50")),
+               "MR90": _met(m["met"].get("MR90")), "MR100": _met(m["met"].get("MR100")),
+               "Result": notes(m)} for m in found if m["kind"] == ctdna.MOLECULAR],
+             empty="Molecular response needs a draw before a treatment began and one while it "
+                   "is given.")
     st.caption(f"Molecular response cut-offs: {ui.source(rules.MR_SOURCE)}")
+    changes = [m for m in found if m["kind"] == ctdna.CHANGE]
+    if changes:
+        st.markdown("**Change between draws** (no treatment recorded at the later draw, so no "
+                    "molecular response is read)")
+        ui.table([{**common(m), "Result": notes(m)} for m in changes])
     st.markdown("#### Where each variant may come from")
     ui.table([{"Variant": ui.esc(f"{o['gene']} {o['change']}"), "Origin": ui.esc(o["origin"]),
                "In the tumor picture": "yes" if o["in_picture"] else "no",
                "Why": ui.esc(o["why"]), "Pattern": ui.esc(o["pattern"])}
               for o in ctdna.origins(file)])
-    st.caption(f"Clonal hematopoiesis: {ui.source(rules.CH_SOURCE)}")
+    st.caption(f"{ui.evidence('hypothesis')} where a variant comes from is read from this "
+               "record's tumor sequencing; matched white-cell sequencing would be needed to "
+               f"settle it. Clonal hematopoiesis: {ui.source(rules.CH_SOURCE)}")
     items = ctdna.triggers(file)
     if items:
         st.markdown("#### What a published trial studied")
-        st.caption(f"{ui.evidence('hypothesis')} a call that matches a trial's situation, set "
-                   "beside what this record shows, for clinician review.")
+        st.caption(f"{ui.evidence('hypothesis')} a call that matches a trial's drug class, with "
+                   "what else matched and what did not, set beside what this record shows, for "
+                   "clinician review.")
         for t in items:
             st.markdown(f"**{ui.esc(t['pointer'])}** {ui.esc(t['what'])}")
             ui.table([{"Aspect": ui.esc(a), "What the trial studied": ui.esc(s),
@@ -106,8 +117,10 @@ def render(file, store) -> None:
     st.markdown("#### Against progression and the tumor marker")
     lag = ctdna.lead_lag(file)
     if lag:
+        st.caption(f"{ui.evidence('hypothesis')} the dates are observed; setting a call beside a "
+                   f"later progression or marker is a reading that rests on "
+                   f"{ui.esc(ctdna.LAG_RESTS_ON)}, not a validated lead time.")
         st.markdown("\n".join(f"- {ui.esc(x['pointer'])} {ui.esc(x['what'])}" for x in lag))
-        st.caption("An observed order of events in this record, not a validated lead time.")
     else:
         st.caption("No new or rising call to set against them.")
     st.markdown("#### What ctDNA cannot see")

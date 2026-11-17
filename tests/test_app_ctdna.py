@@ -54,7 +54,12 @@ def test_the_page_shows_the_calls_the_response_the_origins_and_the_trial(tmp_pat
         assert words in page, words
     assert len(at.get("vega_lite_chart")) == 1
     lowered = page.lower().replace("never a recommendation", "")  # what ctDNA cannot see
-    assert "switch" not in lowered and "recommend" not in lowered
+    for bad in ("switch", "recommend", "should", "consider", "candidate", "eligible", "benefit"):
+        assert bad not in lowered, bad
+    for words in ("not matched: no CDK4/6 inhibitor recorded with it",
+                  "randomised to fulvestrant with palbociclib", "in this one record",
+                  "would be needed to settle it", "clearance of"):
+        assert words in page, words
 
 
 def test_a_file_without_plasma_says_so(tmp_path, monkeypatch):
