@@ -29,8 +29,23 @@ def _layers(file, found: dict) -> None:
     ui.table(rows)
 
 
+REVIEW_HEAD = "For clinician review (placeholder cutoffs, so no alert is raised)"
+NOT_ALERTED = ("No alert is raised here: the cutoffs behind these lines are placeholders. The "
+               "lines for clinician review are listed below.")
+
+
+def _status(status: str) -> str:
+    """A status chip; a disagreement is coloured like the other placeholder calls."""
+    return ui.chip(status, "orange" if status == omics.DISAGREE else "gray")
+
+
 def render(file, store) -> None:
-    wb = ui.top(file, "omics", ABOUT)
+    to_review = omics.review(file)
+    wb = ui.top(file, "omics", ABOUT, empty=NOT_ALERTED if to_review else ui.NO_ALERTS)
+    if to_review:
+        st.markdown(f"#### {REVIEW_HEAD}")
+        for x in to_review:
+            st.markdown(f"- {ui.evidence(x['evidence'])} {ui.esc(x['text'])}")
     found = omics.layers(file)
     if not found:
         st.info("No omics in this file. Import an omics table (GDC STAR gene counts, GDC RPPA, "
@@ -42,7 +57,7 @@ def render(file, store) -> None:
 
     st.markdown("#### Recorded markers beside their genes")
     ui.table([{"Marker": ui.esc(x["marker"]), "Layer": ui.esc(x["layer"]),
-               "Line": ui.esc(x["text"]), "Status": ui.chip(x["status"]),
+               "Line": ui.esc(x["text"]), "Status": _status(x["status"]),
                "Evidence": ui.evidence(x["evidence"]), "Check": ui.esc(x["check"])}
               for x in omics.marker_lines(file)],
              empty=ui.esc(f"No marker data for {file.cancer} cancer, or no RNA or protein "
@@ -84,6 +99,7 @@ def render(file, store) -> None:
                           "with the kit (PAM50's table may not be copied); a project supplies "
                           "its own."))
     ui.table([{"Scheme": ui.esc(s["scheme"]), "Line": ui.esc(omics.subtype_text(s)),
+               "Evidence": ui.evidence(omics.INFERENCE) if s.get("call") else ui.chip("no call"),
                "Source": ui.esc(s["source"])} for s in rows], empty="")
 
     st.markdown("#### Search")

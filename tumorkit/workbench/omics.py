@@ -53,6 +53,9 @@ Z_CUT = 1.0
 Z_CUT_SOURCE = Source(PLACEHOLDER, "high or low at one standard deviation from the mean of the "
                                    "entry's stated reference cohort; not calibrated on any "
                                    "recorded status")
+NO_CALL_SOURCE = Source(PLACEHOLDER, "the kit's own guard, not a published rule: no subtype is "
+                                     "called when the best correlation is 0 or below, or when "
+                                     "the top two are equal (to 3 decimals)")
 LOW_MARGIN = 0.1
 LOW_MARGIN_SOURCE = Source(PLACEHOLDER, "a subtype call whose correlation beats the runner-up "
                                         "by less than 0.1 is borderline (MuFFLe++ LOW_MARGIN)")
@@ -176,16 +179,24 @@ def _ranks(values: dict) -> dict:
 
 def _members(spec, signed: bool) -> dict | None:
     """A set as {feature: +1 or -1}: genes (a list, or {"genes": [...]}) or signed members ({
-    feature: sign}, or {"members": {...}}); None for a shape that is neither."""
+    feature: sign}, or {"members": {...}}); None for a shape that is neither. A member named
+    twice in different cases counts once (the first spelling)."""
     if signed:
         m = spec.get("members", spec) if isinstance(spec, dict) else None
         if not isinstance(m, dict):
             return None
-        return {k: int(s) for k, s in m.items() if isinstance(k, str) and s in (1, -1)}
-    genes = spec.get("genes") if isinstance(spec, dict) else spec
-    if isinstance(genes, (str, bytes)) or not isinstance(genes, (list, tuple, set, frozenset)):
-        return None
-    return {g: 1 for g in genes if isinstance(g, str)}
+        pairs = [(k, int(s)) for k, s in m.items() if isinstance(k, str) and s in (1, -1)]
+    else:
+        genes = spec.get("genes") if isinstance(spec, dict) else spec
+        if isinstance(genes, (str, bytes)) or not isinstance(genes, (list, tuple, set, frozenset)):
+            return None
+        pairs = [(g, 1) for g in genes if isinstance(g, str)]
+    out, seen = {}, set()
+    for k, s in pairs:
+        if k.lower() not in seen:
+            seen.add(k.lower())
+            out[k] = s
+    return out
 
 
 # scales a set is scored on: within-sample ranks of counts follow gene length, and "other",
@@ -284,8 +295,15 @@ def centroid_call(values, centroids) -> dict | None:
     if len(cor) < 2:
         return {**out, "why": "the measured values or the centroids do not vary"}
     order = sorted(cor, key=lambda s: -cor[s])
-    return {**out, "call": order[0], "cor": {s: round(cor[s], 3) for s in order},
-            "margin": round(cor[order[0]] - cor[order[1]], 3)}
+    shown = {s: round(cor[s], 3) for s in order}
+    best, second = shown[order[0]], shown[order[1]]
+    if best <= 0:  # the kit's own guard (NO_CALL_SOURCE), not a published rule
+        return {**out, "cor": shown, "why": "no call: the sample correlates with no centroid "
+                                            f"(best {best:+.2f})"}
+    if best == second:
+        return {**out, "cor": shown, "why": f"no call: a tie between {order[0]} and {order[1]} "
+                                            f"({best:+.2f})"}
+    return {**out, "call": order[0], "cor": shown, "margin": round(best - second, 3)}
 
 
 def needed(of: int) -> int:
@@ -595,41 +613,57 @@ def subtype_text(s: dict) -> str:
                if s.get("borderline") else "") + ").")
 
 
+def review(file: PatientFile) -> list[dict]:
+    """The lines a clinician should look at first, though no alert is raised (their cutoffs are
+    placeholders): each marker line that disagrees, then each borderline subtype call. Each is
+    {kind, key, text, evidence, entry_id}."""
+    out = [{"kind": "marker", "key": f"omics:marker:{x['marker']}:{x['layer']}",
+            "text": x["text"], "evidence": x["evidence"], "entry_id": x["entry_id"]}
+           for x in marker_lines(file) if x["status"] == DISAGREE]
+    out += [{"kind": "subtype", "key": f"omics:subtype:{s['scheme']}", "text": subtype_text(s),
+             "evidence": INFERENCE, "entry_id": s["entry_id"]}
+            for s in subtypes(file) if s.get("borderline")]
+    return out
+
+
 def findings(file: PatientFile) -> list[Finding]:
-    found, out = layers(file), []
-    for layer, e in found.items():
-        out.append(Finding(f"omics:layer:{layer}", f"{_describe(file, e).capitalize()}.",
-                           OBSERVED, "omics", (e.id,), {"features": len(values_of(e))}))
+    """In the order a clinician reads them, so the card and the summary carry the first: marker
+    lines that disagree, subtype calls, the other marker and methylation lines, then the layers,
+    set scores and cytolytic activity."""
+    found = layers(file)
+    markers = [Finding(f"omics:marker:{x['marker']}:{x['layer']}", x["text"], x["evidence"],
+                       "omics", (x["entry_id"],),
+                       {"value": x["value"], "status": x["status"],
+                        **({"uncertainty_note": x["uncertainty"]} if x.get("uncertainty")
+                           else {})})
+               for x in marker_lines(file)]
+    calls = [Finding(f"omics:subtype:{s['scheme']}", subtype_text(s), INFERENCE, "omics",
+                     (s["entry_id"],),
+                     {"call": s["call"], "margin": s["margin"], "genes": s["genes"],
+                      "of": s["of"], "missing": len(s["missing"]),
+                      "uncertainty_note": "a rank correlation to each centroid; the margin is "
+                                          "the distance to the runner-up"})
+             for s in subtypes(file) if s.get("call")]
+    meth = [Finding(f"omics:methylation:{x['gene']}", x["text"], x["evidence"], "omics",
+                    (x["entry_id"],), {"value": x["beta"], "status": x["status"],
+                                       "source": x["source"]})
+            for x in methylation_lines(file)]
+    rest = [Finding(f"omics:layer:{layer}", f"{_describe(file, e).capitalize()}.", OBSERVED,
+                    "omics", (e.id,), {"features": len(values_of(e))})
+            for layer, e in found.items()]
     rna = found.get("rna")
     if rna is not None:
-        for name, s in set_scores(rna, sets_for(file)).items():
-            out.append(Finding(f"omics:set:{name}", set_text(name, s), OBSERVED, "omics",
-                               (rna.id,), {"value": s["score"], "measured": s["measured"],
-                                           "of": s["of"]}))
-    for x in marker_lines(file):
-        detail = {"value": x["value"], "status": x["status"]}
-        if x.get("uncertainty"):
-            detail["uncertainty_note"] = x["uncertainty"]
-        out.append(Finding(f"omics:marker:{x['marker']}:{x['layer']}", x["text"], x["evidence"],
-                           "omics", (x["entry_id"],), detail))
-    for x in methylation_lines(file):
-        out.append(Finding(f"omics:methylation:{x['gene']}", x["text"], x["evidence"], "omics",
-                           (x["entry_id"],), {"value": x["beta"], "status": x["status"],
-                                              "source": x["source"]}))
+        rest += [Finding(f"omics:set:{name}", set_text(name, s), OBSERVED, "omics", (rna.id,),
+                         {"value": s["score"], "measured": s["measured"], "of": s["of"]})
+                 for name, s in set_scores(rna, sets_for(file)).items()]
     imm = immune(file)
     if imm["score"] is not None:
-        out.append(Finding("omics:immune:cytolytic", imm["text"], INFERENCE, "omics",
-                           (imm["entry_id"],), {"value": imm["score"],
-                                                "uncertainty_note": imm["uncertainty"]}))
-    for s in subtypes(file):
-        if s.get("call"):
-            out.append(Finding(f"omics:subtype:{s['scheme']}", subtype_text(s), INFERENCE,
-                               "omics", (s["entry_id"],),
-                               {"call": s["call"], "margin": s["margin"], "genes": s["genes"],
-                                "of": s["of"], "missing": len(s["missing"]),
-                                "uncertainty_note": "a rank correlation to each centroid; the "
-                                                    "margin is the distance to the runner-up"}))
-    return out
+        rest.append(Finding("omics:immune:cytolytic", imm["text"], INFERENCE, "omics",
+                            (imm["entry_id"],), {"value": imm["score"],
+                                                 "uncertainty_note": imm["uncertainty"]}))
+    disagree = [f for f in markers if f.detail["status"] == DISAGREE]
+    return (disagree + calls + [f for f in markers if f.detail["status"] != DISAGREE] + meth
+            + rest)
 
 
 def alerts(file: PatientFile) -> list[Alert]:
@@ -661,6 +695,8 @@ def methods() -> list[dict]:
              "the cancers a project supplies centroids for"),
             (f"subtype: no call below half the centroids' genes or {MIN_GENES} genes",
              MIN_GENES_SOURCE, every),
+            ("subtype: no call at a best correlation of 0 or below, or at a tie for the best "
+             "(the kit's own guard)", NO_CALL_SOURCE, every),
             ("subtype call borderline under a margin of 0.1 (a line, never an alert)",
              LOW_MARGIN_SOURCE, every),
             ("marker high or low, and RNA low beside a methylated promoter, at one standard "

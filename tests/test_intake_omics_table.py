@@ -82,6 +82,18 @@ def test_a_long_first_cell_is_refused_fast():
         assert not r.entries and r.rejected
 
 
+def test_a_genes_list_that_matches_nothing_is_refused_and_names_a_non_symbol():
+    r = omics_table.read(STAR, filename="s", genes=[5, None])
+    assert not r.entries
+    assert "none of the 2 genes given is in the table; '5' is not a gene symbol" in \
+        r.rejected[0].reason
+    absent = omics_table.read(STAR, filename="s", genes=["KRAS", "TP53"])
+    assert "none of the 2 genes given is in the table" in absent.rejected[0].reason
+    some = omics_table.read(STAR, filename="s", genes=["ESR1", 7])
+    assert some.entries[0].details["values"] == {"ESR1": 48.2}
+    assert any("'7' is not a gene symbol" in n for n in some.notes)
+
+
 def test_a_genes_option_that_is_not_a_list_is_refused():
     for genes in (5, "ESR1"):
         r = omics_table.read(STAR, filename="s", genes=genes)

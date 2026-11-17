@@ -92,6 +92,8 @@ def test_set_scores_without_a_reference_are_within_sample_ranks():
     assert z_no_ref["a"]["score"] == 100.0  # z-scores with no cohort named are ranked too
     lower = omics.set_scores(om("rna", "tpm", {"a": 1.0, "b": 2.0}), {"s": ["B"]})
     assert lower["s"]["measured"] == 1  # names matched in any case
+    twice = omics.set_scores(om("rna", "z-score", {"A": 1.0}, reference=REF), {"s": ["A", "a"]})
+    assert (twice["s"]["measured"], twice["s"]["of"], twice["s"]["score"]) == (1, 1, 1.0)
 
 
 def test_sets_are_not_scored_on_counts_other_or_beta():
@@ -154,16 +156,46 @@ def test_a_subtype_needs_z_scores_against_a_stated_cohort(monkeypatch):
         "no RNA layer in this file"
 
 
-def test_a_borderline_subtype_is_a_line_not_an_alert(monkeypatch):
-    two = {k: SYNTHETIC_CENTROIDS[k] for k in ("Alpha", "Beta")}
+def swapped(a, b):
+    """Beta with two genes' values exchanged: a synthetic centroid that nearly matches it."""
+    c = dict(SYNTHETIC_CENTROIDS["Beta"])
+    c[a], c[b] = c[b], c[a]
+    return c
+
+
+def test_a_borderline_subtype_is_a_line_for_review_not_an_alert(monkeypatch):
     monkeypatch.setitem(omics.CENTROIDS, "breast", {"synthetic-12": {
-        "centroids": two, "source": "made up for this test"}})
-    near = make(om("rna", "z-score", {g: (i - 5.5) ** 2 for i, g in enumerate(GENES)},
-                   reference=REF))  # symmetric: Alpha and Beta tie at 0
+        "centroids": {"Beta": SYNTHETIC_CENTROIDS["Beta"], "Delta": swapped("G1", "G2")},
+        "source": "made up for this test"}})
+    near = make(om("rna", "z-score", NEAR_BETA, reference=REF))  # Beta 1.00, Delta 0.99
     (s,) = omics.subtypes(near)
-    assert s["borderline"] and "borderline: under 0.1, a placeholder cutoff" in \
-        omics.subtype_text(s)
+    assert s["call"] == "Beta" and s["borderline"]
+    assert "borderline: under 0.1, a placeholder cutoff" in omics.subtype_text(s)
     assert omics.alerts(near) == []  # no alert rests on a placeholder cutoff
+    assert [x["key"] for x in omics.review(near)] == ["omics:subtype:synthetic-12"]
+
+
+def test_no_subtype_at_a_correlation_of_zero_or_at_a_tie():
+    two = {k: SYNTHETIC_CENTROIDS[k] for k in ("Alpha", "Beta")}
+    flat = omics.centroid_call({g: (i - 5.5) ** 2 for i, g in enumerate(GENES)}, two)
+    assert flat["call"] is None and "correlates with no centroid" in flat["why"]
+    tie = omics.centroid_call(NEAR_BETA, {"D1": swapped("G1", "G2"),
+                                          "D2": swapped("G11", "G12")})
+    assert tie["call"] is None and "a tie between D1 and D2" in tie["why"]
+    assert any(m["source"] is omics.NO_CALL_SOURCE and "own guard" in m["rule"]
+               for m in omics.methods())
+
+
+def test_disagreements_come_first_in_the_findings_the_card_and_the_summary():
+    f = make(om("rna", "z-score", {"ESR1": -2.1, "PGR": 1.5}, reference=REF),
+             om("protein", "log2", {"PR": 1.0}), om("methylation", "beta", {"ESR1": 0.6}),
+             biomarkers={"ER": "positive", "PR": "positive", "HER2": "negative"})
+    found = omics.findings(f)
+    assert found[0].key == "omics:marker:ER:rna" and found[0].detail["status"] == omics.DISAGREE
+    assert "omics:marker:ER:rna" in [x.key for x in found[:2]]  # the file overview's card
+    assert omics.summary(f)["lines"][0] == found[0].text
+    assert [x["key"] for x in omics.review(f)] == ["omics:marker:ER:rna"]
+    assert found[-1].key.startswith("omics:layer:")  # layer descriptions after the lines
 
 
 def test_a_marker_without_a_reference_is_shown_as_measured_and_not_compared():
@@ -283,7 +315,8 @@ def test_findings_keys_are_unique_labeled_and_the_summary_counts_entries():
     assert any(m["source"].kind == "placeholder" for m in omics.methods())
     z_row = next(m for m in omics.methods() if m["source"] is omics.Z_CUT_SOURCE)
     assert "beside a methylated promoter" in z_row["rule"]
-    assert "reference cohort: none stated" in found[0].text
+    layer = next(x for x in found if x.key == "omics:layer:rna")
+    assert "reference cohort: none stated" in layer.text
 
 
 def test_a_reference_on_values_that_are_not_z_scores_is_said_but_not_used():

@@ -139,9 +139,12 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
         return refused(filename, "probe ids, not genes: aggregate to one value per gene first")
     if genes is not None and not isinstance(genes, (list, tuple, set, frozenset)):
         return refused(filename, "the genes option must be a list of gene symbols")
-    keep = {str(g).strip().upper() for g in genes if str(g).strip()} if genes else None
+    keep = ({g.strip().upper() for g in genes if isinstance(g, str) and g.strip()} if genes
+            else None)
+    not_text = [g for g in genes or () if not isinstance(g, str)]
+    odd = f"; {str(not_text[0])[:40]!r} is not a gene symbol" if not_text else ""
     out, values, skipped, seen_row = Result(), {}, 0, False
-    folded, repeats = {}, 0  # lower-case name -> the name kept; STAR's repeated gene names
+    folded, repeats, matched = {}, 0, 0  # lower-case name -> the name kept; STAR repeats
     for n, raw in enumerate(rows[1:], start=2):
         if not any(c.strip() for c in raw):
             continue
@@ -161,6 +164,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
         if keep is not None and feature.upper() not in keep:
             skipped += 1
             continue
+        matched += 1
         reason = _feature(feature, lay["layer"], values)
         if reason is None and feature.lower() in folded:
             reason = (f"{feature[:40]!r} differs only by case from "
@@ -178,8 +182,12 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
     if len(values) > OMICS_MAX_FEATURES:
         return refused(filename, f"{len(values):,} features; an omics entry holds at most "
                                  f"{OMICS_MAX_FEATURES:,} (aggregate to one value per gene first)")
+    if keep is not None and not matched:
+        return refused(filename, f"none of the {len(genes)} genes given is in the table{odd}")
     if not values:
         return out
+    if odd:
+        out.notes.append(f"the genes option: {odd[2:]}")
     if lay["fixed"] and ((layer and layer != lay["layer"]) or (scale and scale != lay["scale"])):
         out.notes.append(f"the file's format sets layer {lay['layer']} and scale {lay['scale']}; "
                          "the layer and scale options were not used")
