@@ -259,6 +259,15 @@ def test_a_premedication_is_not_a_lines_drug():
     [line] = treatment.lines(g)
     assert line["drugs"] == ["docetaxel"]
     assert any("no anticancer drug name could be read" in r for r in line["reasons"])
+    # stated in details.drugs it is not a line's drug either: stating the d of VRd starts no line
+    h = make(tx("VRd", 0, 60),
+             tx("Course 2", 100, drugs=["Bortezomib", "Lenalidomide", "Dexamethasone"]))
+    [line] = treatment.lines(h)
+    assert line["drugs"] == ["bortezomib", "lenalidomide"]
+    assert treatment.courses(h)[1]["drugs_from"] == "stated"
+    # and a course that states only such a drug is read from its name, like an unstated one
+    [c] = treatment.courses(make(tx("Docetaxel", 0, drugs=["Dexamethasone"])))
+    assert (c["drugs"], c["drugs_from"]) == (["docetaxel"], "recognised in the name")
 
 
 def test_a_course_with_no_drug_name_is_never_placed_silently():
@@ -285,9 +294,9 @@ R, P, S = "recognised in the name", "partly recognised in the name", "split from
     ("3-weekly pemetrexed", ["pemetrexed"], R),
     ("Docetaxel Ramucirumab", ["docetaxel", "ramucirumab"], R),
     # a regimen acronym reads as its drugs, an abbreviation or a brand name as its generic name
-    ("R-CHOP x6", ["rituximab", "cyclophosphamide", "doxorubicin", "vincristine", "prednisone"],
-     R),
-    ("FOLFOX", ["leucovorin", "fluorouracil", "oxaliplatin"], R),
+    # a drug given alongside (prednisone, leucovorin) is not a line's drug, in an acronym either
+    ("R-CHOP x6", ["rituximab", "cyclophosphamide", "doxorubicin", "vincristine"], R),
+    ("FOLFOX", ["fluorouracil", "oxaliplatin"], R),
     ("5-FU", ["fluorouracil"], R),
     ("5FU", ["fluorouracil"], R),
     ("T-DM1", ["trastuzumab emtansine"], R),
@@ -358,6 +367,12 @@ def test_how_a_course_name_is_read(name, drugs, how):
     ("FOLFOX", "FOLFOX-6", "colorectal"),
     ("Trastuzumab", "Trastuzumab-dkst", "breast"),
     ("Abraxane", "nab-paclitaxel", "breast"),
+    # a regimen written out and then by its acronym (or the other way round) is one line
+    ("Oxaliplatin + 5-FU + leucovorin", "FOLFOX", "colorectal"),
+    ("FOLFOX", "Oxaliplatin + 5-FU + leucovorin", "colorectal"),
+    ("Bortezomib + lenalidomide + dexamethasone", "VRd", "myeloma"),
+    ("Rituximab + cyclophosphamide + doxorubicin + vincristine + prednisone", "R-CHOP",
+     "lymphoma"),
 ])
 def test_a_dose_or_schedule_change_is_not_a_new_line(first, second, cancer):
     f = make(tx(first, 0, 84), tx(second, 100), cancer=cancer)

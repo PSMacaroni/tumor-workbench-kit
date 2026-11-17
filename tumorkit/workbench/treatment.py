@@ -101,15 +101,19 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str]:
     course name is read by the kit's one reader of drug names (``tumorkit.drugs.read``): the
     anticancer agents it recognises (an alias as its generic name, a regimen as its drugs), and
     each part it could not read kept as one more drug name, so a drug the list does not hold is
-    kept. A drug the reader counts as given alongside (a premedication) is not a line's drug.
-    A stated name goes through the same reader, so a stated "Herceptin" and a course named
-    "Herceptin" are one drug; a stated name the reader does not know is kept as stated."""
+    kept. A drug the reader counts as given alongside (a premedication, a corticosteroid, folinic
+    acid) is not a line's drug, in a course name, inside a regimen acronym or stated, so a regimen
+    written three ways is one set of drugs. A stated name goes through the same reader, so a
+    stated "Herceptin" and a course named "Herceptin" are one drug; a stated name the reader does
+    not know is kept as stated."""
     from tumorkit.drugs import read  # doses, schedules, routes and joiners are its to drop
 
     stated = []
     for n in given if isinstance(given, (list, tuple)) else ():
         if isinstance(n, str) and n.strip():
-            stated += read(n, cancer)["agents"] or [" ".join(n.lower().split())]
+            got = read(n, cancer)
+            if got["agents"] or got["rest"] or not got["alongside"]:  # not only given alongside
+                stated += got["agents"] or [" ".join(n.lower().split())]
     if stated:
         return list(dict.fromkeys(stated)), DRUGS_STATED
     got = read(name, cancer)

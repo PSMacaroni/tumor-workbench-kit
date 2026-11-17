@@ -31,12 +31,16 @@ Otherwise the course name is read by the kit's one reader of drug names, `tumork
 - Doses, units, schedules, cycles, routes, joining words, diluents and a trial arm's label are
   the reader's to drop, so "Paclitaxel 80 mg/m2 weekly" then "Paclitaxel 175 mg/m2 q3w" is one
   drug and one line.
-- A drug the reader counts as given alongside (a premedication, a corticosteroid, folinic acid)
-  is not a line's drug. A course that names only such a drug is treated like a course with no
-  drug: it is placed by its dates, and its reason says no anticancer drug name could be read.
+- A drug the reader counts as given alongside (`alongside` in its result: a premedication, a
+  corticosteroid, folinic acid, a growth factor) is not a line's drug, however it is named: in
+  a course name, inside a regimen acronym, or stated in `details.drugs`. So "FOLFOX" reads as
+  fluorouracil and oxaliplatin, "R-CHOP" as four drugs without the prednisone, and a regimen
+  written out and then named by its acronym is one line. A course that names only such a drug is
+  treated like a course with no drug: it is placed by its dates, and its reason says no
+  anticancer drug name could be read.
 - A name stated in `details.drugs` goes through the same reader, so a stated "Herceptin" and a
   course named "Herceptin" are one drug. A stated name the reader does not know is kept as
-  stated.
+  stated. When every stated name is a drug given alongside, the course name is read instead.
 - Each part of the name the reader could not read is kept as one more drug name, so a drug the
   list does not hold is not lost.
 
@@ -54,6 +58,12 @@ does not hold, written with no separator between them ("Drugx Drugy"), are read 
 and a word the reader does not know that is not a drug ("ovarian suppression", the "T" of "AC
 then T") is kept as a drug name. Both show as "partly recognised" or "split from the name", and
 the line's reason says so.
+
+One limit that stating the drugs does not lift: a drug the kit counts as given alongside is
+never a line's drug, even where it is the treatment (a myeloma course recorded only as
+dexamethasone). Such a course is listed under its name with no drug and is placed by its dates.
+That is how the kit counts drugs so that one regimen written several ways reads the same; it
+says nothing about what the drug does.
 
 ## The functions
 
