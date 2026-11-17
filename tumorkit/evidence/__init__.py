@@ -58,7 +58,8 @@ _GPOS = r"[1-9]\d{0,8}"
 _DNA = rf"[cn]\.{_CPOS}(?:_{_CPOS})?{_EDIT}|g\.{_GPOS}(?:_{_GPOS})?{_EDIT}"
 _CHANGE = re.compile(f"{_PROTEIN}|{_DNA}")
 _CANCER = re.compile(r"[a-z][a-z' -]{0,59}")
-_SUBSTITUTION = re.compile(r"p\.([A-Z])(\d{1,5})([A-Z*])")
+_AA1 = "ACDEFGHIKLMNPQRSTVWY"  # the one-letter codes THREE holds: B, J, O, U, X and Z are none
+_SUBSTITUTION = re.compile(rf"p\.([{_AA1}])(\d{{1,5}})([{_AA1}*])")
 
 
 class BadAnswer(ValueError):

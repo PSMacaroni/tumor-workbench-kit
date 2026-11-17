@@ -350,6 +350,8 @@ def test_hgvs_names_a_substitution_only():
     assert evidence.hgvs("KRAS", "p.G12D") == "KRAS:p.Gly12Asp"
     assert evidence.hgvs("APC", "p.R1450*") == "APC:p.Arg1450Ter"
     assert evidence.hgvs("APC", "p.K103Nfs*5") is None
+    assert evidence.hgvs("X", "p.A1B") is None and evidence.hgvs("X", "p.X1A") is None  # no such
+    # amino acid: None, never a KeyError
 
 
 # collect, then ingest
