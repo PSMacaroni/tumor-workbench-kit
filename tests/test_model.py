@@ -390,6 +390,10 @@ BAD_WAVE_2 = [  # (kind, details, the key the refusal names)
     ("sequencing", {**SEQ, "tracked": None}, "details.tracked"),
     ("sequencing", {**SEQ, "tracked": [{"gene": "ESR1"}]}, "details.tracked[0]"),
     ("sequencing", {**SEQ, "tracked": ["ESR1 p.D538G"]}, "details.tracked[0]"),
+    ("sequencing", {**SEQ, "tracked": [{"gene": "ESR1", "change": "p.D538G", "depth": -1}]},
+     "details.tracked[0].depth"),
+    ("sequencing", {**SEQ, "tracked": [{"gene": "ESR1", "change": "p.D538G", "depth": 1.5}]},
+     "details.tracked[0].depth"),
     ("sequencing", {**SEQ, "copy_number": {"ERBB2": 8}}, "details.copy_number"),
     ("sequencing", {**SEQ, "copy_number": ["ERBB2"]}, "details.copy_number[0]"),
     ("sequencing", {**SEQ, "copy_number": [{"copies": 2.0}]}, "details.copy_number[0]"),
@@ -497,6 +501,9 @@ def test_read_counts_and_the_new_lists_have_caps():
     assert LIST_CAPS == {"copy_number": 50_000, "segments": 50_000, "tracked": 5_000,
                          "set_aside": 5_000}
     _check_details("sequencing", _variant(alt=MAX_READS, depth=MAX_READS))
+    _check_details("sequencing", {**SEQ, "tracked": [  # the reads that covered a tracked variant
+        {"gene": "ESR1", "change": "p.D538G", "depth": 40},
+        {"gene": "ESR1", "change": "p.Y537S", "depth": None}]})
     rows = {"copy_number": {"gene": "ERBB2", "copies": 2.0}, "tracked": SEQ["tracked"][0],
             "segments": {"chrom": "1", "start": 1, "end": 1, "copies": 2.0},
             "set_aside": DOC["set_aside"][0]}

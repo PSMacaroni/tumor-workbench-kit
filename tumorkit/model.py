@@ -16,7 +16,7 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
     lab          analyte, value, unit, low, high, ref_source, ref_cite, known, reported
     sequencing   sample, assay, panel, variants [{gene, change, consequence, vaf, alt, depth}],
                  rejected; optional: sample_type (tissue, plasma, other), site, genome_build,
-                 detection_limit, tracked [{gene, change}], purity, ploidy, tumor_fraction,
+                 detection_limit, tracked [{gene, change, depth}], purity, ploidy, tumor_fraction,
                  estimates_source, territory_mb, counts {records, passed, protein_altering},
                  copy_number [{gene, copies, call, chrom, start}],
                  segments [{chrom, start, end, log2, copies}]
@@ -32,7 +32,9 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
                  share of tumour cells in a tissue sample; tumor_fraction is the share of
                  cell-free DNA from the tumour, and a plasma sample fills tumor_fraction and
                  leaves purity out. detection_limit is the lowest variant allele fraction the
-                 assay reports, not a tumour-fraction limit. consequence is as the source file
+                 assay reports, not a tumour-fraction limit. A tracked item's depth, when
+                 given, is the reads that covered the position: with too few of them a variant
+                 that was not found cannot be called not detected. consequence is as the source file
                  states it: a Sequence Ontology term from a VCF (missense_variant; the most
                  severe when several are joined by &), a Variant_Classification from a MAF
                  (Missense_Mutation). counts: records is the variant records in the file, passed
@@ -526,6 +528,8 @@ def _check_details(kind: str, d: dict) -> None:
         for i, t in enumerate(_list(d, "tracked", need)):
             need(isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("gene", "change")),
                  f"tracked[{i}]", "an object with gene and change")
+            need(t.get("depth") is None or (_whole(t["depth"]) and t["depth"] <= MAX_READS),
+                 f"tracked[{i}].depth", f"a whole number of reads from 0 to {MAX_READS:,}, or null")
         for i, g in enumerate(_list(d, "copy_number", need)):
             need(isinstance(g, dict) and isinstance(g.get("gene"), str), f"copy_number[{i}]",
                  "an object with a gene")
