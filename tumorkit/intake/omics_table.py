@@ -183,7 +183,9 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, layer
         return refused(filename, f"{len(values):,} features; an omics entry holds at most "
                                  f"{OMICS_MAX_FEATURES:,} (aggregate to one value per gene first)")
     if keep is not None and not matched:
-        return refused(filename, f"none of the {len(genes)} genes given is in the table{odd}")
+        given = ("the 1 gene given is not" if len(genes) == 1 else
+                 f"none of the {len(genes)} genes given is")
+        return refused(filename, f"{given} in the table{odd}")
     if not values:
         return out
     if odd:

@@ -109,6 +109,10 @@ def test_signed_scores_subtract_negative_members_and_count_them_from_the_top():
     got = s["Synthetic signed set"]
     assert got["score"] == round(1 / 2 ** 0.5, 3) and (got["measured"], got["of"]) == (2, 3)
     assert "odd" not in s  # a sign other than 1 or -1 is not a member
+    both = omics.signed_scores(e, {"s": {"A": 1, "a": -1, "B": 1}})["s"]
+    assert (both["measured"], both["of"], both["left_out"]) == (1, 1, ["A"])
+    assert both["score"] == 1.0  # B alone
+    assert "A is listed with both signs and is left out" in omics.set_text("s", both)
     ranks = omics.signed_scores(om("protein", "log2", {"A": 1.0, "B": 2.0}), {"s": {"B": -1}})
     assert ranks["s"]["score"] == 0.0
 
@@ -178,12 +182,30 @@ def test_a_borderline_subtype_is_a_line_for_review_not_an_alert(monkeypatch):
 def test_no_subtype_at_a_correlation_of_zero_or_at_a_tie():
     two = {k: SYNTHETIC_CENTROIDS[k] for k in ("Alpha", "Beta")}
     flat = omics.centroid_call({g: (i - 5.5) ** 2 for i, g in enumerate(GENES)}, two)
-    assert flat["call"] is None and "correlates with no centroid" in flat["why"]
+    assert flat["call"] is None
+    assert flat["why"] == "the sample correlates with no centroid (best 0.00)"  # no -0.00
+    text = omics.subtype_text({"scheme": "s", **flat})
+    assert text.count("no call") == 1 and "-0.00" not in text
     tie = omics.centroid_call(NEAR_BETA, {"D1": swapped("G1", "G2"),
                                           "D2": swapped("G11", "G12")})
     assert tie["call"] is None and "a tie between D1 and D2" in tie["why"]
     assert any(m["source"] is omics.NO_CALL_SOURCE and "own guard" in m["rule"]
                for m in omics.methods())
+
+
+def test_a_subtype_no_call_is_a_finding_after_the_calls_not_a_review_line(monkeypatch):
+    monkeypatch.setitem(omics.CENTROIDS, "breast", {
+        "tied": {"centroids": {"D1": swapped("G1", "G2"), "D2": swapped("G11", "G12")}},
+        "called": {"centroids": SYNTHETIC_CENTROIDS}})
+    f = make(om("rna", "z-score", NEAR_BETA, reference=REF))
+    found = omics.findings(f)
+    keys_ = [x.key for x in found]
+    assert keys_[:2] == ["omics:subtype:called", "omics:subtype:tied"]
+    tied = found[1]
+    assert tied.evidence == INFERENCE and tied.detail["call"] is None
+    assert "no call (a tie between D1 and D2" in tied.text
+    assert omics.review(f) == []  # a no call is not a line for review
+    assert tied.text in omics.summary(f)["lines"]
 
 
 def test_disagreements_come_first_in_the_findings_the_card_and_the_summary():

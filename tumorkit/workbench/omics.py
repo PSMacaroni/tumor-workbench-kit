@@ -177,26 +177,31 @@ def _ranks(values: dict) -> dict:
     return out
 
 
-def _members(spec, signed: bool) -> dict | None:
-    """A set as {feature: +1 or -1}: genes (a list, or {"genes": [...]}) or signed members ({
-    feature: sign}, or {"members": {...}}); None for a shape that is neither. A member named
-    twice in different cases counts once (the first spelling)."""
+def _members(spec, signed: bool) -> tuple:
+    """A set as ({feature: +1 or -1}, [features left out]): genes (a list, or {"genes": [...]})
+    or signed members ({feature: sign}, or {"members": {...}}); (None, []) for a shape that is
+    neither. A member named twice in different cases counts once (the first spelling); one named
+    with both signs is left out, since its sign is not known."""
     if signed:
         m = spec.get("members", spec) if isinstance(spec, dict) else None
         if not isinstance(m, dict):
-            return None
+            return None, []
         pairs = [(k, int(s)) for k, s in m.items() if isinstance(k, str) and s in (1, -1)]
     else:
         genes = spec.get("genes") if isinstance(spec, dict) else spec
         if isinstance(genes, (str, bytes)) or not isinstance(genes, (list, tuple, set, frozenset)):
-            return None
+            return None, []
         pairs = [(g, 1) for g in genes if isinstance(g, str)]
-    out, seen = {}, set()
+    out, first = {}, {}  # lower-case name -> the spelling kept
+    both = []
     for k, s in pairs:
-        if k.lower() not in seen:
-            seen.add(k.lower())
+        kept = first.setdefault(k.lower(), k)
+        if kept == k and k not in out and kept not in both:
             out[k] = s
-    return out
+        elif kept in out and out[kept] != s:
+            both.append(kept)
+            del out[kept]
+    return out, both
 
 
 # scales a set is scored on: within-sample ranks of counts follow gene length, and "other",
@@ -209,8 +214,8 @@ def _scores(entry, sets, signed: bool) -> dict:
     lower = _read(entry)[2]
     out = {}
     for name, spec in (sets.items() if isinstance(sets, dict) else ()):
-        members = _members(spec, signed)
-        if not members:
+        members, both = _members(spec, signed)
+        if not members and not both:
             continue
         got = {k: lower[k.lower()] for k in members if k.lower() in lower}  # member -> stored
         if scale not in SCORED_SCALES:
@@ -231,7 +236,7 @@ def _scores(entry, sets, signed: bool) -> dict:
                       + "); no reference cohort")
         out[str(name)] = {"score": None if score is None else round(score, 3),
                           "measured": len(got), "of": len(members), "method": method,
-                          "evidence": OBSERVED}
+                          "left_out": both, "evidence": OBSERVED}
     return out
 
 
@@ -266,9 +271,12 @@ def centroid_call(values, centroids) -> dict | None:
     genes measured in ``values`` and present in every centroid (``centroids``: {name: {gene:
     value}}). Returns the call, every correlation (best first), the margin from the best to the
     runner-up, the genes used (``genes``) of the centroids' genes (``of``) and those not
-    measured (``missing``). With too few genes measured (``needed``) the call is None and ``why``
-    says so. None for fewer than two usable centroids or input of the wrong shape. Valid only on
-    median-centred values; gene names are matched in any case."""
+    measured (``missing``). The call is None, and ``why`` says which reason, when too few genes
+    are measured (``needed``), when the values or the centroids do not vary, when the best
+    correlation is 0 or below (the sample correlates with no centroid), or when the top two
+    correlations are equal to 3 decimals (a tie); the last two are the kit's own guard
+    (``NO_CALL_SOURCE``). None for fewer than two usable centroids or input of the wrong shape.
+    Valid only on median-centred values; gene names are matched in any case."""
     if not isinstance(values, dict) or not isinstance(centroids, dict):
         return None
     x = {}
@@ -295,15 +303,20 @@ def centroid_call(values, centroids) -> dict | None:
     if len(cor) < 2:
         return {**out, "why": "the measured values or the centroids do not vary"}
     order = sorted(cor, key=lambda s: -cor[s])
-    shown = {s: round(cor[s], 3) for s in order}
+    shown = {s: round(cor[s], 3) + 0.0 for s in order}  # + 0.0 turns -0.0 into 0.0
     best, second = shown[order[0]], shown[order[1]]
     if best <= 0:  # the kit's own guard (NO_CALL_SOURCE), not a published rule
-        return {**out, "cor": shown, "why": "no call: the sample correlates with no centroid "
-                                            f"(best {best:+.2f})"}
+        return {**out, "cor": shown, "why": "the sample correlates with no centroid (best "
+                                            f"{_signed(best)})"}
     if best == second:
-        return {**out, "cor": shown, "why": f"no call: a tie between {order[0]} and {order[1]} "
-                                            f"({best:+.2f})"}
+        return {**out, "cor": shown, "why": f"a tie between {order[0]} and {order[1]} "
+                                            f"({_signed(best)})"}
     return {**out, "call": order[0], "cor": shown, "margin": round(best - second, 3)}
+
+
+def _signed(x: float) -> str:
+    """A correlation with its sign, 0 without one: "+0.42", "-0.10", "0.00"."""
+    return "0.00" if round(x, 2) == 0 else f"{x:+.2f}"
 
 
 def needed(of: int) -> int:
@@ -596,14 +609,16 @@ def sets_for(file: PatientFile) -> dict:
 def set_text(name: str, s: dict) -> str:
     part = "" if s["measured"] == s["of"] else " (a score on part of the set)"
     score = "not scored" if s["score"] is None else f"score {s['score']:g}"
-    return (f"{name}: {score}, {s['measured']} of {s['of']} genes measured{part}; "
+    both = s.get("left_out") or []
+    out = "".join(f"; {g} is listed with both signs and is left out" for g in both[:5])
+    return (f"{name}: {score}, {s['measured']} of {s['of']} genes measured{part}{out}; "
             f"{s['method']}.")
 
 
 def subtype_text(s: dict) -> str:
     if not s.get("call"):
         return f"{s['scheme']}: no call ({s['why']})."
-    others = ", ".join(f"{k} {v:+.2f}" for k, v in s["cor"].items())
+    others = ", ".join(f"{k} {_signed(v)}" for k, v in s["cor"].items())
     missing = s.get("missing") or []
     gone = (f"; {len(missing)} not measured ({', '.join(missing[:5])}"
             + (", ..." if len(missing) > 5 else "") + ")") if missing else ""
@@ -644,6 +659,11 @@ def findings(file: PatientFile) -> list[Finding]:
                       "uncertainty_note": "a rank correlation to each centroid; the margin is "
                                           "the distance to the runner-up"})
              for s in subtypes(file) if s.get("call")]
+    # a tie, or no correlation above 0: the same key as a call, so a comparison of versions
+    # sees a call turn into no call
+    calls += [Finding(f"omics:subtype:{s['scheme']}", subtype_text(s), INFERENCE, "omics",
+                      (s["entry_id"],), {"call": None, "why": s["why"], "cor": s["cor"]})
+              for s in subtypes(file) if not s.get("call") and s.get("cor")]
     meth = [Finding(f"omics:methylation:{x['gene']}", x["text"], x["evidence"], "omics",
                     (x["entry_id"],), {"value": x["beta"], "status": x["status"],
                                        "source": x["source"]})

@@ -89,6 +89,8 @@ def test_a_genes_list_that_matches_nothing_is_refused_and_names_a_non_symbol():
         r.rejected[0].reason
     absent = omics_table.read(STAR, filename="s", genes=["KRAS", "TP53"])
     assert "none of the 2 genes given is in the table" in absent.rejected[0].reason
+    one = omics_table.read(STAR, filename="s", genes=["KRAS"])
+    assert one.rejected[0].reason == "the 1 gene given is not in the table"
     some = omics_table.read(STAR, filename="s", genes=["ESR1", 7])
     assert some.entries[0].details["values"] == {"ESR1": 48.2}
     assert any("'7' is not a gene symbol" in n for n in some.notes)
