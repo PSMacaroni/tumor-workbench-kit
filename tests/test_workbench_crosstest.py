@@ -489,6 +489,7 @@ def test_both_synthetic_patients_run_at_every_version():
         raised[file.id] = [a.key for a in crosstest.alerts(file)]
     assert found == {"SYN-BREAST-001": ["crosstest:doc-vs-doc:grade",
                                         "crosstest:doc-vs-doc:lymphovascular invasion",
-                                        "crosstest:doc-vs-doc:tumor size"],
-                     "SYN-CRC-001": []}
+                                        "crosstest:doc-vs-doc:mitotic count score",
+                                        "crosstest:doc-vs-doc:nuclear pleomorphism score"],
+                     "SYN-CRC-001": []}  # tumor size and specimen may differ by specimen
     assert raised == {"SYN-BREAST-001": [], "SYN-CRC-001": []}

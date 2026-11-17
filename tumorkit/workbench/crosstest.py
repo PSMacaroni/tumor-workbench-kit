@@ -64,7 +64,8 @@ BEFORE_SOURCE = Source(PLACEHOLDER, "90 days: a placeholder, not from a guidelin
 # doc-vs-doc raises no alert: the documents workbench raises one for the same disagreement
 RULES = [
     Rule("doc-vs-doc", "the same fact stated with different values by two documents (the fact's "
-                       "name compared in any case)"),
+                       "name compared in any case; not a fact that may differ by specimen, such "
+                       "as the tumor size at biopsy and at excision)"),
     Rule("doc-vs-profile", "a fact in the newest document that states it, against the profile's "
                            "stage, diagnosis or a biomarker (a biomarker's value must match "
                            "word for word, so a difference in wording counts)", alerts=True,
@@ -159,8 +160,12 @@ def _facts(file: PatientFile) -> dict[str, list[dict]]:
 
 
 def _doc_vs_doc(file: PatientFile) -> list[dict]:
+    from tumorkit.workbench.documents import MANY  # facts that may differ by specimen
+
     out = []
     for key, rows in _facts(file).items():
+        if key in MANY:  # a biopsy and an excision may state two tumor sizes: no disagreement
+            continue
         new = rows[-1]
         name = new["name"]
         old = next((r for r in reversed(rows) if r["entry"].id != new["entry"].id
