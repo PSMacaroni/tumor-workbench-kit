@@ -37,7 +37,8 @@ ALONGSIDE = (
     "fosaprepitant", "filgrastim", "pegfilgrastim", "mesna", "dexrazoxane", "rasburicase",
     "allopurinol", "diphenhydramine", "famotidine", "folic acid", "cyanocobalamin",
     "denosumab", "zoledronic acid", "pamidronate", "ibandronate", "clodronate", "alendronate",
-    "hydrocortisone", "sargramostim", "tbo-filgrastim", "netupitant",
+    "hydrocortisone", "sargramostim", "tbo-filgrastim", "netupitant", "omeprazole",
+    "pantoprazole",
     # a class written as a drug ("G-CSF"): which growth factor the record does not say
     "granulocyte colony-stimulating factor",
 )
@@ -156,7 +157,8 @@ ALIASES = {
     "akynzeo": "netupitant", "fusilev": "levoleucovorin", "khapzory": "levoleucovorin",
     "zinecard": "dexrazoxane", "elitek": "rasburicase", "zyloprim": "allopurinol",
     "mesnex": "mesna", "reclast": "zoledronic acid", "wyost": "denosumab",
-    "fosamax": "alendronate", "bonefos": "clodronate",
+    "fosamax": "alendronate", "bonefos": "clodronate", "prilosec": "omeprazole",
+    "protonix": "pantoprazole",
     # brand names: endocrine
     "femara": "letrozole", "arimidex": "anastrozole", "aromasin": "exemestane",
     "nolvadex": "tamoxifen", "fareston": "toremifene", "faslodex": "fulvestrant",
@@ -228,6 +230,13 @@ ALIASES = {
     "tecelra": "afamitresgene autoleucel", "imlygic": "talimogene laherparepvec",
     "provenge": "sipuleucel-t", "lutathera": "lutetium lu 177 dotatate",
     "pluvicto": "lutetium lu 177 vipivotide tetraxetan", "xofigo": "radium ra 223 dichloride",
+    # the radioligands as records write them: the isotope's number with its letters is part of
+    # the name, never a dose ("[177Lu]" is read as "177Lu-"); "Lu-177" with no ligand is no drug
+    **dict.fromkeys(("177lu-psma-617", "lu-177 psma-617", "177lu-lu-psma-617",
+                     "lutetium-177 psma-617", "lu-psma-617", "lu-psma", "177lu-psma"),
+                    "lutetium lu 177 vipivotide tetraxetan"),
+    **dict.fromkeys(("177lu-dotatate", "lu-177 dotatate", "177lu-lu-dotatate",
+                     "lutetium-177 dotatate", "lu-dotatate"), "lutetium lu 177 dotatate"),
 }
 
 # acronym, as usually written -> its components in the regimen's own order (the order of the
@@ -485,6 +494,7 @@ _SETTING = "a word for the setting or line of a course"
 _TRIAL = "a trial label (control arm, arm A)"
 _DOSE = "a dose word"
 _CHEMO = "a word for chemotherapy or a regimen"
+SCHEDULE, CHEMO = _SCHEDULE, _CHEMO  # read by drugs.py
 # the reasons that let a word stand beside a short regimen acronym ("AC x4", "Adjuvant AC",
 # "Control arm AC q3w", "AC chemotherapy"); a number, a unit, a dose, a route, a dosing
 # frequency or another course word beside one does not ("MAP 65", "500 mg PO AC", "VAC therapy")
@@ -546,12 +556,24 @@ NOT_DRUG_PAIRS = {
     ("hyaluronidase", "human"): "the enzyme's full name (rituximab and hyaluronidase human)",
     ("dose", "dense"): _SCHEDULE + " (dose dense)",
 }
-# a prescription's timing: before meals, after meals, at bedtime, as needed. Read as timing (and
-# dropped) only where its stretch of text names a drug, an agent or one given alongside
-# ("Ondansetron PRN", "Letrozole daily HS", "Capecitabine BID AC"); with no drug in its stretch
-# the word stays in rest ("She received AC", "500 mg PO AC"). AC is read as the regimen first,
-# where it stands alone or carries its doses (AC 60/600).
+# a prescription's timing: before meals, after meals, at bedtime, as needed. AC is read as the
+# regimen first, where it stands alone or carries its doses (AC 60/600); a word of these that
+# is not read as timing stays in rest, never dropped ("She received AC", "500 mg PO AC").
 TIMING = ("ac", "pc", "hs", "prn")
+# AC and PC have other meanings (the regimen AC, a pneumococcal vaccine's PC...): they are timing
+# only in a prescription's stretch, one that names a drug and holds a dosing frequency, a route
+# or a dose in mg that is not per square metre ("Ondansetron 8 mg PO AC", "Omeprazole 20 mg PO
+# PC"); elsewhere they stay in rest ("Pembrolizumab PC x4", "Dexamethasone AC"). PRN and HS are
+# timing wherever their stretch names a drug.
+TIMING_IN_A_PRESCRIPTION = ("ac", "pc")
+PRESCRIPTION_REASONS = ("a dosing frequency", "a route of administration")
+# the units a short acronym's doses may carry ("AC 60/600 mg/m2", "Carboplatin AUC 5"); any
+# other unit beside one refuses it ("MAP 120/80 mmHg")
+DOSE_UNITS = ("mg", "m2", "kg", "auc")
+# a word after a partnered alias's ":", "=" or "(" that makes it a score, not a drug
+# ("Nivolumab, IPI: 3", "IPI (high-intermediate)")
+SCORE_WORDS = ("low", "intermediate", "high", "low-intermediate", "high-intermediate", "score",
+               "risk")
 # an alias read only where it is joined to its partner drug, by + / , a hyphen or "and" and
 # nothing else (ipi/nivo, 5FU/LV): alias -> (generic name, partner). It is guarded as a short
 # acronym is, so a number or a score word beside it stops it. "ipi" alone is the International
@@ -562,6 +584,15 @@ PARTNER_JOIN = r"\s*(?:[+/,-]|and)\s*"
 # plain drug ("Liposomal cytarabine" stays in rest); the liposomal products the list holds are
 # names of their own (pegylated liposomal doxorubicin, liposomal irinotecan)
 FORMULATIONS = ("liposomal", "liposome", "liposomes", "pegylated", "nanoliposomal")
+# a plain drug beside a formulation word (past a bracket or a salt word: "Doxorubicin
+# (liposomal)", "Irinotecan hydrochloride liposome") is read as its liposomal generic when the
+# list holds one and the word fits it; any other drug keeps the whole phrase in rest. "non" or
+# "non-" just before the word or the name keeps the phrase in rest ("Non-liposomal doxorubicin")
+FORMULATION_GENERICS = {
+    "doxorubicin": ("pegylated liposomal doxorubicin", FORMULATIONS),
+    "irinotecan": ("liposomal irinotecan", ("liposomal", "liposome", "liposomes",
+                                            "nanoliposomal")),
+}
 # where an alias written with a space for its hyphen means something else: alias -> (words just
 # before it, words just after it) that stop the spaced form ("Week 5 FU visit": follow-up)
 SPACED_FORM_STOPS = {"5-fu": (("week", "weeks", "day", "days", "cycle", "cycles", "month",

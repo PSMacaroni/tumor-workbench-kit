@@ -9,9 +9,9 @@ says only that the record names that drug.
 
 | | count | where |
 |---|---|---|
-| generic names (cytotoxics, endocrine, targeted small molecules, antibodies, conjugates, cellular and radioligand therapies, drugs given alongside) | 271 | `drugs_data.GENERIC` |
-| drugs given alongside (in the count above) | 32 | `drugs_data.ALONGSIDE` |
-| aliases (abbreviations, codes, other spellings, FDA-prefixed names, brand names) | 306 | `drugs_data.ALIASES` |
+| generic names (cytotoxics, endocrine, targeted small molecules, antibodies, conjugates, cellular and radioligand therapies, drugs given alongside) | 273 | `drugs_data.GENERIC` |
+| drugs given alongside (in the count above) | 34 | `drugs_data.ALONGSIDE` |
+| aliases (abbreviations, codes, other spellings, FDA-prefixed names, brand names) | 320 | `drugs_data.ALIASES` |
 | regimen acronyms and their variant spellings | 68 | `drugs_data.REGIMENS` |
 | classes in use, each with a one-line definition | 44 | `drugs_data.CLASSES`, `DEFINITIONS` |
 | classes held back (see below) | 13 | `drugs_data.HELD` |
@@ -34,9 +34,14 @@ read as the plain drug.
   from the non-pegylated one when a record says only "liposomal".
 - Liposomal irinotecan is read from Onivyde, nal-IRI, "irinotecan liposomal" and "nanoliposomal
   irinotecan".
+- These are also read past a bracket or a salt word: "Doxorubicin (liposomal)", "(liposomal)
+  doxorubicin", "Irinotecan (liposomal)", "Irinotecan hydrochloride liposome".
 - For a drug with no liposomal generic in the list, the word liposomal, liposome, pegylated or
-  nanoliposomal beside it keeps the whole phrase in `rest`: "Liposomal cytarabine" is never read
-  as cytarabine.
+  nanoliposomal beside it (past a bracket or a salt word too) keeps the whole phrase in `rest`:
+  "Liposomal cytarabine", "Cytarabine (liposomal)" and "Vincristine sulfate liposome" are never
+  read as the plain drug.
+- "Non" or "non-" just before a formulation word or a liposomal name keeps the whole phrase in
+  `rest`: "Non-liposomal doxorubicin" and "Non-pegylated liposomal doxorubicin" read as no drug.
 
 ## How text is read: `drugs.read(text, cancer="")`
 
@@ -44,13 +49,17 @@ It returns `agents`, `alongside`, `regimens`, `aliases` and `rest`.
 
 - **Whole words, case-insensitive, longest name first.** "trastuzumab deruxtecan" before
   "trastuzumab", "nab-paclitaxel" before "paclitaxel", "R-CHOP" before "CHOP". A space and a
-  hyphen inside a name are the same (an en dash, an em dash and a non-breaking hyphen are a
-  hyphen): "Trastuzumab-deruxtecan", "trastuzumab–deruxtecan", "nab paclitaxel", "5 FU" and "R
+  hyphen inside a name are the same (every dash a record may write is a hyphen, anywhere in
+  the text: en and em dash, figure dash, minus sign, non-breaking hyphen): "Trastuzumab-deruxtecan", "trastuzumab–deruxtecan", "nab paclitaxel", "5 FU" and "R
   CHOP" read as the names they spell. Short and written-out forms are aliases
   ("ado-trastuzumab", "albumin-bound paclitaxel", "paclitaxel protein-bound particles"), so a
   longer name is never read as the shorter drug inside it. "5 FU" with a space is not read after
-  week, day, cycle, month, year or visit, or before visit ("Week 5 FU visit", "Day 5 FU" mean a
-  follow-up).
+  week, day, cycle, month, year or visit, before visit, or where its 5 ends a range ("Week 5
+  FU visit", "Day 5 FU", "Weeks 1-5 FU" and "D1-5 FU" mean a follow-up).
+- **Radioligands** are read with the isotope's number as part of the name, never as a dose:
+  "177Lu-PSMA-617", "Lu-177 PSMA-617", "[177Lu]Lu-PSMA-617", "lutetium-177 PSMA-617" and "Lu-PSMA" read
+  as lutetium Lu 177 vipivotide tetraxetan; "177Lu-DOTATATE" and "Lu-177 dotatate" as lutetium Lu
+  177 dotatate. "Lu-177" with no ligand stays in `rest`.
 - **Between two names**, a hyphen, a slash, a plus sign, a comma, "and", "with", "then",
   "followed by" or a dash reads both ("Carboplatin-Paclitaxel", "Rituximab-CHOP").
 - **A biologic's FDA suffix** (a hyphen and four letters: "trastuzumab-dkst",
@@ -74,30 +83,46 @@ It returns `agents`, `alongside`, `regimens`, `aliases` and `rest`.
   setting, chemotherapy or trial word.
   - A stretch ends at `+ / , ; : ( ) [ ]`, a full stop (not the one after Dr, Mr, Mrs, Ms or
     Prof), "and", "plus", "with", "then" or "followed by".
-  - An acronym in brackets is judged together with the words just before its bracket.
-  - An anticancer agent beside the acronym does not stop it. These do: a number, a unit, a
-    dose, a route, a dosing frequency (daily, BID, TID, once, twice), a drug given alongside, a
-    course word other than chemotherapy, chemo or regimen ("BEAM radiation", "VAC therapy"), and
-    any other word.
-  - An acronym that carries its doses is the regimen: a dose pair ("AC 60/600 mg/m2 q2w x4",
-    "EC 90/600") or a number per square metre ("AC 60 mg/m2").
+  - An acronym in brackets reads when the bracket itself holds a cycle or schedule word or
+    doses ("Breast cancer (AC x4)"), when a chemotherapy word stands before the bracket
+    ("Received chemo (AC)"), or when the words before it would let it stand ("Docetaxel (AC)").
+    An expansion before the bracket refuses it ("Mean arterial pressure (MAP)",
+    "acromioclavicular (AC) joint").
+  - An anticancer agent beside the acronym does not stop it. A drug given alongside does not
+    either, when a cycle, schedule, setting, chemotherapy or trial word or doses stand there too
+    ("AC x4 Neulasta", "Dexamethasone AC x4"); alone with one it does ("Dexamethasone AC").
+  - These stop it: a number, a unit, a dose, a route, a dosing frequency (daily, BID, TID, once,
+    twice), a course word other than chemotherapy, chemo or regimen ("BEAM radiation", "VAC
+    therapy"), and any other word.
+  - The numbers right after the acronym are its doses only when there are exactly as many of
+    them as the regimen has anticancer agents (AC 2, EC 2, ICE 3, VAC 3, MAP 3, PCV 3), and the
+    rest of the stretch still passes: "AC 60/600 mg/m2 q2w x4" and "EC 90/600" read. "ICE 8/10"
+    (the CAR-T encephalopathy score), "VAC 125/50", "Patient MAP 120/80 mmHg", "EC 50/50 mix",
+    "EC 10/12/2026" and "AC 60 mg/m2" do not. Beside doses the units mg, mg/m2, mg/kg and AUC
+    may stand; any other unit refuses.
   - Read: "AC x4", "AC q3w", "EC x 4 cycles", "PCV", "Adjuvant AC", "Control arm AC x4",
     "AC followed by paclitaxel", "dd AC", "dose-dense AC x4", "Rituximab CHOP",
-    "Rituximab EPOCH", "Docetaxel AC", "Adjuvant chemotherapy (AC x4)".
+    "Rituximab EPOCH", "Docetaxel AC", "AC x4 Neulasta", "Adjuvant chemotherapy (AC x4)".
   - Not read: "AC 4", "MAP 65", "BP 120/80, MAP 65", "PCV 13", "VAC 125", "EC 50", "Epoch 2",
     "500 mg PO AC", "Capecitabine BID AC" (before meals), "Mean arterial pressure (MAP)",
     "acromioclavicular (AC) joint", "Dr. Beam", "the cap was removed", "She received AC".
-  - A refused acronym stays in `rest` as written, with the number after it ("MAP 65" leaves
-    `["MAP 65"]`, "She received AC" leaves `["She received AC"]`).
-  - The one exception is a prescription's timing: AC (before meals), PC, HS and PRN are read
-    and dropped where their stretch names a drug, an agent or one given alongside
-    ("Ondansetron PRN", "Letrozole daily HS", "Capecitabine BID AC"). Where no drug is named they
-    stay in `rest` ("500 mg PO AC" leaves `["AC"]`).
+  - A refused acronym stays in `rest` as written, with the numbers after it ("MAP 65" leaves
+    `["MAP 65"]`, "EC 10/12/2026" leaves `["EC 10/12/2026"]`, "She received AC" leaves `["She
+    received AC"]`).
+  - The one exception is a prescription's timing, read and dropped. PRN and HS are timing
+    wherever their stretch names a drug ("Ondansetron PRN", "Letrozole daily HS"). AC (before
+    meals) and PC have other meanings, so they are timing only in a prescription's stretch: one
+    that names a drug and holds a dosing frequency, a route, or a dose in mg that is not per
+    square metre ("Ondansetron 8 mg PO AC", "Capecitabine BID AC", "Omeprazole 20 mg PO PC").
+    Anywhere else they stay in `rest` ("500 mg PO AC", "Dexamethasone AC" and "Pembrolizumab PC
+    x4" keep them).
 - **Aliases.** No alias in `ALIASES` has fewer than three characters, and none is an ordinary
   word or a common clinical abbreviation.
   - An alias that is also an ordinary abbreviation is in `drugs_data.PARTNERED_ALIASES`. It is
     read only where it is joined to its partner drug by `+`, `/`, a comma, a hyphen or "and",
-    and nothing else, and it is guarded as a short acronym is.
+    and nothing else, and it is guarded as a short acronym is. A number or a score word right
+    after it, or after a ":", "=" or "(" that follows it, refuses it ("Nivolumab, IPI: 3",
+    "Nivolumab, IPI (high-intermediate)").
   - "ipi" is ipilimumab in "Ipi/nivo", "nivo/ipi", "Ipi-nivo", "Ipi and nivolumab" and
     "Opdivo, ipi". It reads nothing in "IPI score 3", "R-IPI high", "IPI 3, on nivolumab" or
     "Nivolumab (IPI 2)": that is the International Prognostic Index.

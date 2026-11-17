@@ -432,7 +432,7 @@ AC_DRUGS = ["doxorubicin", "cyclophosphamide"]
 
 @pytest.mark.parametrize("text, agents", [
     ("AC 60/600 mg/m2", AC_DRUGS), ("AC 60/600 mg/m2 q2w x4", AC_DRUGS), ("AC 60/600", AC_DRUGS),
-    ("AC 60 mg/m2", AC_DRUGS), ("EC 90/600", ["epirubicin", "cyclophosphamide"]),
+    ("EC 90/600", ["epirubicin", "cyclophosphamide"]),
     ("Docetaxel AC", ["docetaxel", *AC_DRUGS]),
     ("Rituximab CHOP", ["rituximab", "cyclophosphamide", "doxorubicin", "vincristine"]),
     ("AC x4", AC_DRUGS), ("AC q3w", AC_DRUGS), ("dd AC", AC_DRUGS),
@@ -502,6 +502,101 @@ def test_what_round_2_reads_beside_a_drug(text, agents, alongside):
 def test_the_premedications_and_bone_agents_a_record_names_are_given_alongside(text):
     r = drugs.read(text)
     assert r["agents"] == [] and len(r["alongside"]) == 1 and r["rest"] == [], text
+
+
+# fix round 3
+GUARDED = sorted(k for k in drugs_data.REGIMENS
+                 if len(k) <= 3 or k.lower() in drugs_data.WORD_REGIMENS)
+
+
+@pytest.mark.parametrize("acronym", GUARDED)
+def test_a_short_acronym_carries_as_many_doses_as_it_has_agents(acronym):
+    n = len(_agents(acronym))
+    right = f"{acronym} " + "/".join(["10"] * n) + " mg/m2"
+    wrong = f"{acronym} " + "/".join(["10"] * (n + 1))
+    assert drugs.read(right)["regimens"] == [acronym] and drugs.read(right)["rest"] == []
+    r = drugs.read(wrong)
+    assert r["regimens"] == [] and r["rest"] == [wrong], wrong  # kept with its numbers
+
+
+@pytest.mark.parametrize("text, rest", [
+    ("ICE 8/10", ["ICE 8/10"]), ("Wound VAC 125/25", ["Wound VAC 125/25"]),
+    ("VAC 125/50", ["VAC 125/50"]), ("Patient MAP 120/80 mmHg", ["Patient MAP 120/80 mmHg"]),
+    ("Mean arterial pressure (MAP 65/80)", ["Mean arterial pressure", "MAP 65/80"]),
+    ("PCV 13/20", ["PCV 13/20"]), ("EC 50/50 mix", ["EC 50/50 mix"]),
+    ("EC 10/12/2026", ["EC 10/12/2026"]), ("AC 60 mg/m2", ["AC 60"]),
+    ("Pembrolizumab PC x4", ["PC"]), ("Pembrolizumab PC", ["PC"]),
+    ("Dexamethasone AC", ["AC"]), ("Ondansetron AC", ["AC"]),
+    ("Non-liposomal doxorubicin", ["Non-liposomal doxorubicin"]),
+    ("Non-pegylated liposomal doxorubicin", ["Non-pegylated liposomal doxorubicin"]),
+    ("non liposomal irinotecan", ["non liposomal irinotecan"]),
+    ("Cytarabine (liposomal)", ["Cytarabine liposomal"]),
+    ("Vincristine sulfate liposome", ["Vincristine sulfate liposome"]),
+    ("Weeks 1-5 FU", ["FU"]), ("D1-5 FU", ["FU"])])
+def test_what_round_3_refuses_keeps_in_rest(text, rest):
+    r = drugs.read(text)
+    assert r["regimens"] == [] and r["rest"] == rest, text
+    assert not {"doxorubicin", "pegylated liposomal doxorubicin", "irinotecan",
+                "liposomal irinotecan", "cytarabine", "vincristine", "fluorouracil",
+                "ifosfamide", "methotrexate", "epirubicin"} & set(r["agents"]), text
+
+
+@pytest.mark.parametrize("text, agents, alongside", [
+    ("AC x4 Neulasta", AC_DRUGS, ["pegfilgrastim"]),
+    ("dd AC Neulasta", AC_DRUGS, ["pegfilgrastim"]),
+    ("AC x4 pegfilgrastim", AC_DRUGS, ["pegfilgrastim"]),
+    ("AC x4 Zofran", AC_DRUGS, ["ondansetron"]),
+    ("Dexamethasone AC x4", AC_DRUGS, ["dexamethasone"]),
+    ("Ondansetron 8 mg PO AC", [], ["ondansetron"]), ("Capecitabine BID AC", ["capecitabine"], []),
+    ("Omeprazole 20 mg PO PC", [], ["omeprazole"]), ("Ondansetron PRN", [], ["ondansetron"]),
+    ("Letrozole daily HS", ["letrozole"], []), ("Docetaxel AC", ["docetaxel", *AC_DRUGS], []),
+    ("AC 60/600 mg/m2 q2w x4", AC_DRUGS, []), ("ICE 5000/400/100", [
+        "ifosfamide", "carboplatin", "etoposide"], []),
+    ("Irinotecan (liposomal)", ["liposomal irinotecan"], []),
+    ("Doxorubicin (liposomal)", ["pegylated liposomal doxorubicin"], []),
+    ("(liposomal) doxorubicin", ["pegylated liposomal doxorubicin"], []),
+    ("Irinotecan hydrochloride liposome", ["liposomal irinotecan"], []),
+    ("Nivolumab/IPI", ["nivolumab", "ipilimumab"], []),
+    ("Breast cancer (AC x4)", AC_DRUGS, []), ("Received chemo (AC)", AC_DRUGS, []),
+    ("5−FU", ["fluorouracil"], []), ("5‒FU", ["fluorouracil"], []),
+    ("Carboplatin−paclitaxel", ["carboplatin", "paclitaxel"], [])])
+def test_what_round_3_reads(text, agents, alongside):
+    r = drugs.read(text)
+    assert (r["agents"], r["alongside"]) == (agents, alongside), text
+    if text not in ("Breast cancer (AC x4)", "Received chemo (AC)"):
+        assert r["rest"] == [], text
+
+
+@pytest.mark.parametrize("text", ["Nivolumab, IPI: 3", "Nivolumab, IPI (3)",
+                                  "Nivolumab, IPI: high-intermediate", "Nivolumab/IPI = 2"])
+def test_a_score_after_a_partnered_alias_is_no_drug(text):
+    assert drugs.read(text)["agents"] == ["nivolumab"], text
+
+
+@pytest.mark.parametrize("text, drug", [
+    ("177Lu-PSMA-617", "lutetium lu 177 vipivotide tetraxetan"),
+    ("Lu-177 PSMA-617", "lutetium lu 177 vipivotide tetraxetan"),
+    ("[177Lu]Lu-PSMA-617", "lutetium lu 177 vipivotide tetraxetan"),
+    ("lutetium-177 PSMA-617", "lutetium lu 177 vipivotide tetraxetan"),
+    ("Lu-PSMA", "lutetium lu 177 vipivotide tetraxetan"),
+    ("Pluvicto", "lutetium lu 177 vipivotide tetraxetan"),
+    ("177Lu-DOTATATE", "lutetium lu 177 dotatate"), ("Lu-177 dotatate", "lutetium lu 177 dotatate"),
+    ("[177Lu]Lu-DOTATATE", "lutetium lu 177 dotatate"), ("Lutathera", "lutetium lu 177 dotatate"),
+    ("lutetium-177 dotatate", "lutetium lu 177 dotatate")])
+def test_a_radioligand_with_its_isotope_number_is_one_name(text, drug):
+    r = drugs.read(text)
+    assert (r["agents"], r["rest"]) == ([drug], []), text
+
+
+def test_an_isotope_with_no_ligand_is_no_drug():
+    r = drugs.read("Lu-177")
+    assert (r["agents"], r["rest"]) == ([], ["Lu-177"])
+
+
+def test_brackets_that_expand_an_acronym_still_refuse_it():
+    for text in ("Mean arterial pressure (MAP)", "acromioclavicular (AC) joint",
+                 "packed cell volume (PCV)"):
+        assert drugs.read(text)["regimens"] == [], text
 
 
 def test_new_lookups():

@@ -33,12 +33,15 @@ How text is read (``read``), in short (docs/drugs.md has it in full):
   schedule, cycle, setting, course or trial word ("AC x4", "Adjuvant AC", "Control arm AC q3w").
   A stretch ends at ``+ / , ; : ( ) [ ]``, a full stop (not after Dr, Mr, Mrs, Ms, Prof), "and",
   "plus", "with", "then" or "followed by"; an acronym in brackets is judged with the words just
-  before them. An anticancer agent beside the acronym does not stop it ("Rituximab CHOP",
-  "Docetaxel AC"); a number, unit, dose, route, dosing frequency, drug given alongside, course
-  word other than chemotherapy, or any other word does ("MAP 65", "PCV 13", "VAC therapy",
-  "Capecitabine BID AC"). An acronym carrying its doses is the regimen ("AC 60/600 mg/m2"). A
-  refused acronym stays in ``rest`` with its number ("MAP 65"), except that AC, PC, HS and PRN
-  are a prescription's timing where their stretch names a drug.
+  before them, unless the bracket holds a cycle word or doses or a chemotherapy word stands
+  before it. An anticancer agent beside the acronym does not stop it ("Rituximab CHOP",
+  "Docetaxel AC"), nor does a drug given alongside with a cycle word or doses ("AC x4 Neulasta");
+  a number, unit, dose, route, dosing frequency, course word other than chemotherapy, or any
+  other word does ("MAP 65", "VAC therapy", "Capecitabine BID AC"). Numbers right after it are
+  its doses only when they are as many as its anticancer agents ("AC 60/600 mg/m2", not "ICE
+  8/10"). A refused acronym stays in ``rest`` with its numbers ("MAP 65"). PRN and HS are timing
+  where their stretch names a drug; AC and PC only in a prescription's stretch (a drug with a
+  frequency, a route or a dose in mg: "Ondansetron 8 mg PO AC").
 - The drugs in ``drugs_data.ALONGSIDE`` (corticosteroids, folinic acid, antiemetics, growth
   factors, bone agents, mesna and the like) are never agents, whether written out or named by a
   regimen acronym: FOLFOX reads as fluorouracil and oxaliplatin, with leucovorin alongside. This
@@ -46,11 +49,13 @@ How text is read (``read``), in short (docs/drugs.md has it in full):
   myeloma and lymphoma regimens): it makes a regimen written two ways read the same, and keeps a
   premedication or a bone agent from starting a line of therapy. ``classes`` reads both.
 - An alias in ``drugs_data.PARTNERED_ALIASES`` is read only where it is joined to its partner
-  by + / , a hyphen or "and": "ipi" is ipilimumab in "ipi/nivo" and nothing in "IPI score 3" or
-  "Nivolumab (IPI 2)"; "LV" is leucovorin in "5FU/LV".
+  by + / , a hyphen or "and", and no score follows it: "ipi" is ipilimumab in "ipi/nivo" and
+  nothing in "IPI score 3", "Nivolumab (IPI 2)" or "Nivolumab, IPI: 3"; "LV" is leucovorin in
+  "5FU/LV".
 - A liposomal product is never read as the plain drug: the ones the list holds are names of
-  their own, and a formulation word beside another drug keeps the phrase in ``rest``. An en
-  dash, an em dash and a non-breaking hyphen are read as a hyphen.
+  their own (also past a bracket or a salt word), a formulation word beside another drug keeps
+  the phrase in ``rest``, and so does "non" before one ("Non-liposomal doxorubicin"). Every dash
+  character is read as a hyphen.
 """
 
 from __future__ import annotations
@@ -77,22 +82,36 @@ REGIMENS = data.REGIMENS
 # suppression. Another cancer means something else (prostate: androgen deprivation).
 ENDOCRINE = {"breast": ("aromatase inhibitor", "SERM", "SERD")}
 
-# where a stretch of text ends: a separator, a full stop that is not a decimal point, a plus sign
-# that does not join two numbers (7+3)
-_SEP = re.compile(r"(?<![0-9])\+|\+(?![0-9])|[/,;:()\[\]]|"
+# where a stretch of text ends: a separator, a full stop that is not a decimal point (nor the one
+# after a title), a plus sign that does not join two numbers (7+3), a slash that does not join two
+# numbers (60/600) or a unit (mg/m2, mg/kg)
+_UNIT_AFTER = r"(?:m2|kg|day|d)\b"
+_SEP = re.compile(r"(?<![0-9])\+|\+(?![0-9])|[,;:()\[\]]"
+                  rf"|(?<![0-9])/(?!{_UNIT_AFTER})|/(?![0-9]|{_UNIT_AFTER})|"
                   + "".join(rf"(?<!\b{t})" for t in data.TITLES) + r"\.(?![0-9])", re.I)
-# the doses a short acronym may carry and still be the regimen: a pair (AC 60/600) or a number
-# per square metre (AC 60 mg/m2)
-_DOSED = re.compile(r"[ \t]*[0-9]+(?:\.[0-9]+)?(?:[ \t]*/[ \t]*[0-9]+(?:\.[0-9]+)?)+(?![0-9])"
-                    r"|[ \t]*[0-9]+(?:\.[0-9]+)?[ \t]*(?:mg)?[ \t]*/[ \t]*m2", re.I)
+# the numbers right after a short acronym, read as its doses when there are as many of them as
+# the regimen has anticancer agents (AC 60/600, ICE 5000/400/100)
+_DOSES = re.compile(r"[ \t]*([0-9]+(?:\.[0-9]+)?(?:[ \t]*/[ \t]*[0-9]+(?:\.[0-9]+)?)*)"
+                    r"(?![0-9.]|[ \t]*/[ \t]*[0-9])")
 _PARTNER_JOIN = re.compile(data.PARTNER_JOIN, re.I)
-_FORMULATION_BEFORE = re.compile(rf"(?:{'|'.join(data.FORMULATIONS)})[\s-]+$", re.I)
-_FORMULATION_AFTER = re.compile(rf"[\s-]+(?:{'|'.join(data.FORMULATIONS)})\b", re.I)
-_DASHES = str.maketrans({"‐": "-", "‑": "-", "–": "-", "—": "-"})
+_SCORE_AFTER = re.compile(r"[ \t]*[:=(][ \t]*([\w-]+)")
+_FORMS = "|".join(data.FORMULATIONS)
+_SALTS = "|".join(w for w, why in data.NOT_DRUG_WORDS.items()
+                  if why == "a salt written after a drug's base name")
+_FORMULATION_BEFORE = re.compile(rf"(non[\s-]*)?({_FORMS})[\s-]+$", re.I)
+_FORMULATION_AFTER = re.compile(rf"[\s-]+(?:(?:{_SALTS})[\s-]+)?({_FORMS})\b", re.I)
+_NON_BEFORE = re.compile(r"\bnon[\s-]*$", re.I)
+_BRACKETED_FORM = re.compile(rf"\(({_FORMS})\)", re.I)
+_ISOTOPE = re.compile(r"\[([0-9]{2,3}[A-Za-z]{1,2})\]")  # [177Lu]: an isotope in brackets
+# every dash a record may write is read as a hyphen: hyphen, non-breaking hyphen, figure dash,
+# en dash, em dash, horizontal bar, minus sign, small and full-width hyphen-minus
+_DASHES = str.maketrans(dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe63\uff0d",
+                                      "-"))
 _JOINS = re.compile(r"\b(?:and|plus|with|then|followed\s+by)\b", re.I)
-# a word: what lies between spaces, separators, quotes (typographic ones too) and long dashes
-_TOKEN = re.compile("[0-9]{1,2}\\+[0-9]{1,2}|[^\\s+/,;:()\\[\\]&\"“”‘’"
-                    "«»–—]+")
+# a word: what lies between spaces, separators and quotes (typographic ones too); numbers joined
+# by a slash are one word (60/600, 10/12/2026)
+_TOKEN = re.compile("[0-9]{1,2}\\+[0-9]{1,2}|[0-9]+(?:\\.[0-9]+)?(?:/[0-9]+(?:\\.[0-9]+)?)+"
+                    "|[^\\s+/,;:()\\[\\]&\"\u201c\u201d\u2018\u2019\u00ab\u00bb]+")
 _LABEL = re.compile(data.ARM_LABEL)
 _SHAPES = tuple((re.compile(p), why) for p, why in data.NOT_DRUG_SHAPES)
 _CODE, _NUMBERS = (re.compile(p) for p, _ in data.KEPT_SHAPES)
@@ -232,11 +251,11 @@ def _words(text: str, at: int, to: int) -> list[tuple[str, str, str]]:
         word = words[k].lower()
         after = words[k + 1].lower() if k + 1 < len(words) else ""
         pair = data.NOT_DRUG_PAIRS.get((word, after))
-        if ((word in data.BEFORE_A_NUMBER and after[:1].isdigit())
-                or (word == "arm" and _LABEL.fullmatch(after))):
-            out += [(words[k], BESIDE, ""), (words[k + 1], BESIDE, "")]  # x 6, Arm A, Arm 2b
-            k += 2
-        elif pair:
+        if word in data.BEFORE_A_NUMBER and after[:1].isdigit():
+            pair = data.SCHEDULE + " (x 6, q 3 weeks, D 1)"
+        elif word == "arm" and _LABEL.fullmatch(after):
+            pair = data.NOT_DRUG_WORDS["arm"]  # Arm A, Arm 2b
+        if pair:
             verdict = BESIDE if _beside(pair) else READ
             out += [(words[k], verdict, pair), (words[k + 1], verdict, pair)]
             k += 2
@@ -255,28 +274,52 @@ def _gaps(start: int, end: int, found: list):
     yield at, end
 
 
-def _runs(text: str, start: int, end: int, found: list, refused: set) -> list[list[str]]:
+def _prescription(text: str, start: int, end: int, found: list) -> bool:
+    """Whether text[start:end] reads as a prescription: a dosing frequency, a route, or a dose in
+    mg that is not per square metre ("8 mg PO", "BID")."""
+    words = [(w.lower(), why) for at, to in _gaps(start, end, found)
+             for w, _, why in _words(text, at, to)]
+    for k, (word, why) in enumerate(words):
+        after = words[k + 1][0] if k + 1 < len(words) else ""
+        if why in data.PRESCRIPTION_REASONS:
+            return True
+        if (word == "mg" or re.fullmatch(r"[0-9.]+mg", word)) and after != "m2":
+            return True
+    return False
+
+
+def _runs(text: str, start: int, end: int, found: list, refused: set,
+          held: list) -> list[list[str]]:
     """The unread words of text[start:end], as runs of neighbours: a name or a word that is read
-    ends a run. AC, PC, HS and PRN are a prescription's timing where the stretch names a drug
-    (``found`` is not empty). A short acronym the guard refused (``refused``, lower case) stays
-    unread with the number after it ("MAP 65")."""
-    runs, timing = [], bool(found)
-    for at, to in _gaps(start, end, found):
-        run, keep_number = [], False
+    ends a run, and each phrase ``held`` (a drug beside a formulation word) is a run of its own.
+    PRN and HS are timing where the stretch names a drug (``found`` is not empty); AC and PC
+    only in a prescription's stretch. A short acronym the guard refused (``refused``, lower case)
+    stays unread with the numbers after it ("MAP 65", "EC 10/12/2026")."""
+    runs, prescription = [], None
+    items = sorted([(s, e, False) for s, e, *_ in found] + [(s, e, True) for s, e in held])
+    for (at, to), item in zip(_gaps(start, end, items), [*items, None], strict=True):
+        run, keep = [], False
         for word, verdict, _ in _words(text, at, to):
             low = word.lower()
-            if low in data.TIMING and timing:
-                verdict = READ
-            elif low in data.TIMING or (keep_number and low[:1].isdigit()):
+            if low in data.TIMING:
+                if low in data.TIMING_IN_A_PRESCRIPTION:
+                    if prescription is None:
+                        prescription = bool(found) and _prescription(text, start, end, found)
+                    verdict = READ if prescription else UNREAD
+                else:
+                    verdict = READ if found else UNREAD
+            elif keep and low[:1].isdigit():
                 verdict = UNREAD
             if verdict == UNREAD:
                 run.append(word)
             elif run:
                 runs.append(run)
                 run = []
-            keep_number = verdict == UNREAD and low in refused
+            keep = verdict == UNREAD and (low in refused or (keep and low[:1].isdigit()))
         if run:
             runs.append(run)
+        if item and item[2]:
+            runs.append(re.sub(r"[()]", " ", text[item[0]:item[1]]).split())
     return runs
 
 
@@ -293,22 +336,36 @@ def _pieces(text: str, found: list):
     yield at, len(text)
 
 
-def _alone(text: str, s0: int, e0: int, names: list, table: dict) -> bool:
-    """Whether a short acronym may stand in text[s0:e0] beside ``names``: every other word is a
-    schedule, cycle, setting, chemotherapy or trial word, and no drug given alongside is named
-    there (an anticancer agent does not stop it)."""
-    return (all(v == BESIDE for at, to in _gaps(s0, e0, names)
-                for _, v, _ in _words(text, at, to))
-            and not any(not table[f[2]][2] and table[f[2]][1] != "regimen"
-                        and table[f[2]][0][0] in _ALONGSIDE for f in names))
+def _dose_end(text: str, f: tuple, table: dict):
+    """Where a short acronym's doses end, when the numbers right after it are as many as the
+    regimen has anticancer agents (AC 60/600, ICE 5000/400/100); else None."""
+    parts, kind = table[f[2]][:2]
+    if kind != "regimen":
+        return None
+    m = _DOSES.match(text, f[1])
+    agents = sum(p not in _ALONGSIDE for p in f[3] + parts)
+    return m.end() if m and m.group(1).count("/") + 1 == agents else None
+
+
+def _alone(text: str, s0: int, e0: int, names: list, table: dict, dosed: bool = False) -> bool:
+    """Whether a short acronym may stand in text[s0:e0] beside ``names`` (their spans include
+    any doses): every other word is a schedule, cycle, setting, chemotherapy or trial word (or a
+    dose unit beside doses), and a drug given alongside is named only with such a word or doses
+    ("AC x4 Neulasta", never "Dexamethasone AC"). An anticancer agent does not stop it."""
+    words = [(w.lower(), v, why) for at, to in _gaps(s0, e0, names)
+             for w, v, why in _words(text, at, to)]
+    if not all(v == BESIDE or (dosed and w in data.DOSE_UNITS) for w, v, _ in words):
+        return False
+    alongside = any(not table[f[2]][2] and table[f[2]][1] != "regimen"
+                    and table[f[2]][0][0] in _ALONGSIDE for f in names)
+    return not alongside or dosed or any(v == BESIDE and why for _, v, why in words)
 
 
 def _guard(text: str, start: int, end: int, found: list, table: dict,
            context: bool = True) -> list:
     """The names of a piece without the short acronyms that do not stand alone (see the module
-    docstring). An acronym that carries its doses (AC 60/600, AC 60 mg/m2) stands. ``context``
-    is False when the piece is in brackets and the words before them do not let it stand
-    ("Mean arterial pressure (MAP)")."""
+    docstring). ``context`` is False when the piece is in brackets and neither it nor the words
+    before them let it stand ("Mean arterial pressure (MAP)")."""
     cuts = [start]
     for m in _JOINS.finditer(text, start, end):
         cuts += [m.start(), m.end()]
@@ -323,37 +380,76 @@ def _guard(text: str, start: int, end: int, found: list, table: dict,
         if not any(table[f[2]][2] for f in names):
             keep += names
             continue
-        alone = context and _alone(text, s0, e0, names, table)
-        keep += [f for f in names if alone or not table[f[2]][2]
-                 or (table[f[2]][1] == "regimen" and _DOSED.match(text, f[1]))]
+        ends = {f: _dose_end(text, f, table) for f in names if table[f[2]][2]}
+        spans = [(f[0], ends.get(f) or f[1], *f[2:]) for f in names]
+        alone = context and _alone(text, s0, e0, spans, table, any(ends.values()))
+        keep += [f for f in names if alone or not table[f[2]][2]]
     return keep
 
 
-def _plainly(text: str, m: re.Match, key: str, table: dict) -> bool:
-    """Whether a matched drug name means the plain drug: not beside a formulation word that makes
-    it another product ("Liposomal cytarabine"), and not an alias written with a space where the
-    words around it make it something else ("Week 5 FU visit")."""
-    if table[key][1] != "regimen" and (_FORMULATION_BEFORE.search(text, max(0, m.start() - 20),
-                                                                  m.start())
-                                       or _FORMULATION_AFTER.match(text, m.end())):
-        return False
+def _bracket_context(text: str, start: int, end: int, inside: list, before, table) -> bool:
+    """Whether an acronym in brackets may be read: the bracket holds a cycle or schedule word or
+    doses ("Breast cancer (AC x4)"), a chemotherapy word stands before it ("Received chemo
+    (AC)"), or the words before it would let it stand themselves ("Docetaxel (AC)")."""
+    if before is None or text[start - 1:start] != "(":
+        return True
+    if any(why.startswith(data.SCHEDULE) for at, to in _gaps(start, end, inside)
+           for _, _, why in _words(text, at, to)):
+        return True
+    if any(_dose_end(text, f, table) for f in inside if table[f[2]][2]):
+        return True
+    bs, be, names = before
+    if any(why == data.CHEMO for at, to in _gaps(bs, be, names)
+           for _, _, why in _words(text, at, to)):
+        return True
+    return _alone(text, bs, be, names, table)
+
+
+def _plainly(text: str, m: re.Match, key: str, table: dict):
+    """How a matched drug name reads: (key, start, end), the key a liposomal generic when a
+    formulation word beside the plain drug makes it one ("Irinotecan hydrochloride liposome");
+    ("held", start, end) for a phrase kept whole in rest ("Liposomal cytarabine", "Non-liposomal
+    doxorubicin"); None for an alias written with a space where the words around it make it
+    something else ("Week 5 FU visit", "Weeks 1-5 FU")."""
+    lo = max(0, m.start() - 40)
+    if table[key][1] != "regimen":
+        if _NON_BEFORE.search(text, lo, m.start()):
+            return "held", _NON_BEFORE.search(text, lo, m.start()).start(), m.end()
+        before = _FORMULATION_BEFORE.search(text, lo, m.start())
+        after = _FORMULATION_AFTER.match(text, m.end())
+        if before or after:
+            word = (before.group(2) if before else after.group(1)).lower()
+            s, e = (before.start(), m.end()) if before else (m.start(), after.end())
+            if before and before.group(1):
+                return "held", s, e
+            parts = table[key][0]
+            target = data.FORMULATION_GENERICS.get(parts[0]) if len(parts) == 1 else None
+            if target and word in target[1]:
+                return target[0], s, e
+            return "held", s, e
     stops = data.SPACED_FORM_STOPS.get(key)
-    if stops and not re.search("-", m.group()):
-        before = re.findall(r"[\w-]+", text[max(0, m.start() - 20):m.start()])
+    if stops and "-" not in m.group():
+        before_words = re.findall(r"[\w-]+", text[lo:m.start()])
         after = re.match(r"\W*([\w-]+)", text[m.end():m.end() + 20])
-        if (before and before[-1].lower() in stops[0]) or (after and
-                                                         after.group(1).lower() in stops[1]):
-            return False
-    return True
+        if ((before_words and before_words[-1].lower() in stops[0])
+                or (after and after.group(1).lower() in stops[1])
+                or re.search(r"[0-9][ \t]*-[ \t]*$", text[lo:m.start()])):
+            return None
+    return key, m.start(), m.end()
 
 
 def _with_partners(text: str, found: list, table: dict, partnered: list) -> list:
-    """``found`` with each partnered alias that is joined to its partner (ipi/nivo, 5FU/LV)."""
+    """``found`` with each partnered alias that is joined to its partner (ipi/nivo, 5FU/LV) and
+    is not a score ("Nivolumab, IPI: 3", "Nivolumab, IPI (high)")."""
     out = list(found)
     for alias_pattern, alias, partner in partnered:
         partners = [f for f in found if partner in table[f[2]][0] + f[3]]
         starts = [f[0] for f in partners]
         for m in alias_pattern.finditer(text) if partners else ():
+            score = _SCORE_AFTER.match(text, m.end())
+            if score and (score.group(1)[:1].isdigit()
+                          or score.group(1).lower() in data.SCORE_WORDS):
+                continue
             k = bisect.bisect(starts, m.start())  # the partner names just before and after it
             if ((k and _PARTNER_JOIN.fullmatch(text, partners[k - 1][1], m.start()))
                     or (k < len(partners) and _PARTNER_JOIN.fullmatch(text, m.end(),
@@ -380,31 +476,39 @@ def read(text, cancer: str = "") -> dict:
     out = {"agents": [], "alongside": [], "regimens": [], "aliases": {}, "rest": []}
     if not isinstance(text, str):
         return out
-    # same length, so every offset still points into the text as written
+    # each change keeps the text's length, so every offset still points into it as written
     text = text.replace("²", "2").translate(_DASHES)
+    text = _BRACKETED_FORM.sub(lambda m: f" {m.group(1)} ", text)  # Doxorubicin (liposomal)
+    text = _ISOTOPE.sub(lambda m: f" {m.group(1)}-", text)  # [177Lu]Lu-PSMA-617
     pattern, table, canon, _, partnered = _rows(cancer)
-    found = []
+    found, held = [], []
     for m in pattern.finditer(text):
         hit = _lookup(m.group(), table, canon)
-        if hit and _plainly(text, m, hit[0], table):
-            found.append((m.start(), m.end(), *hit))
+        plain = _plainly(text, m, hit[0], table) if hit else None
+        if plain is None or (held and m.start() < held[-1][1]):
+            continue
+        if plain[0] == "held":
+            held.append(plain[1:])
+        else:
+            found.append((plain[1], plain[2], plain[0], hit[1]))
     found = _with_partners(text, found, table, partnered)
-    kept, i, before = [], 0, None
+    kept, i, h, before = [], 0, 0, None
     for start, end in _pieces(text, found):
-        inside = []
+        inside, held_in = [], []
         while i < len(found) and found[i][0] < end:
             inside.append(found[i])
             i += 1
+        while h < len(held) and held[h][0] < end:
+            held_in.append(held[h])
+            h += 1
         guarded = [f for f in inside if table[f[2]][2]]
         if guarded:
-            # an acronym in brackets is judged with the words just before its bracket
-            context = (before is None or text[start - 1:start] != "("
-                       or _alone(text, *before, table))
+            context = _bracket_context(text, start, end, inside, before, table)
             inside = _guard(text, start, end, inside, table, context)
         stood = set(inside)
         refused = {text[f[0]:f[1]].lower() for f in guarded if f not in stood}
         kept += inside
-        out["rest"] += [" ".join(r) for r in _runs(text, start, end, inside, refused)]
+        out["rest"] += [" ".join(r) for r in _runs(text, start, end, inside, refused, held_in)]
         before = (start, end, inside)
     agents, alongside, regimens = [], [], []
     for _, _, k, extra in kept:
