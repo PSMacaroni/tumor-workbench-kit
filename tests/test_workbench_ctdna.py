@@ -199,6 +199,37 @@ def test_a_report_below_the_limit_between_two_draws_keeps_the_later_call(cells, 
     assert [t["date"] for t in ctdna.triggers(f)] == ["2026-03-05"]
 
 
+def test_a_report_below_the_limit_does_not_hide_a_draw_below_the_limit_before_it():
+    # 1%, not detected, 0.3% reported below the limit, 3%: a return, not a rise from 1%
+    f = make(tx("Letrozole with palbociclib", "2025-01-01"),
+             *esr1_csv("0.01", "", "0.003", "0.03"))
+    assert calls(f, ESR) == ["detected", "not detected", ctdna.BELOW_LIMIT, ctdna.REDETECTED]
+    rule = rows_of(f, ESR)[-1]["rule"]
+    assert "detected again after 1 informative draw(s) below the limit" in rule
+    assert "reported below the stated limit on 2026-03-05 (0.3%) in between" in rule
+    assert not any(a.key.endswith((":rising", ":new")) for a in ctdna.alerts(f))
+    # the report is still named when a draw below the limit comes between it and the detection
+    g = make(*esr1_csv("0.003", "", "0.01"))
+    assert calls(g, ESR) == [ctdna.BELOW_LIMIT, "not detected", "new"]
+    assert "reported below the stated limit on 2026-01-05 (0.3%) in between" in \
+        rows_of(g, ESR)[-1]["rule"]
+    h = make(*esr1_csv("0.01", "0.003", "", "0.03"))
+    assert calls(h, ESR) == ["detected", ctdna.BELOW_LIMIT, "not detected", ctdna.REDETECTED]
+    assert "reported below the stated limit on 2026-02-05 (0.3%) in between" in \
+        rows_of(h, ESR)[-1]["rule"]
+    # and it still ends a run toward cleared: two more draws below the limit are needed after it
+    k = make(*esr1_csv("0.01", "", "0.003", "", ""))
+    assert calls(k, ESR) == ["detected", "not detected", ctdna.BELOW_LIMIT, "not detected",
+                             ctdna.CLEARED]
+
+
+def test_a_value_is_not_said_twice_after_its_call():
+    f = make(plasma("2026-01-05", {PIK: 0.01}, tracked=[PIK], limit=0.001),
+             plasma("2026-02-05", {}, tracked=[PIK], limit=0.001))
+    [x] = [x for x in ctdna.findings(f) if x.key == "ctdna:PIK3CA:p.H1047R"]
+    assert "not detected on 2026-02-05 (<0.1%)" in x.text and "(not detected" not in x.text
+
+
 def test_with_no_stated_limit_a_reported_variant_is_detected_and_qualified():
     f = make(plasma("2026-01-05", {PIK: 0.0008}, limit=None),
              plasma("2026-02-05", {}, tracked=[PIK], limit=None),
@@ -410,6 +441,8 @@ def test_a_long_intent_is_matched_on_its_full_text():
     [t] = ctdna.triggers(f)
     assert not t["applies"] and long[:40] in t["what"] and long not in t["what"]
     assert not any(a.key.startswith("ctdna:trigger") for a in ctdna.alerts(f))
+    # the cut hides the word that excluded it, so the text names that word
+    assert f"stated intent {long[:40]}… (…adjuvant…)" in t["what"]
 
 
 def test_a_variant_left_out_but_detected_makes_the_change_not_computable():

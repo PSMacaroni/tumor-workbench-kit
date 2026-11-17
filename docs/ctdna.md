@@ -55,9 +55,10 @@ draws below the limit; never alerted as new), rising (at least 2x the previous d
 falling (at most 0.5x), stable, not detected, cleared (below the limit at 2 consecutive covered
 draws after detection). A value at the limit, also by rounding (0.7% against 0.007), counts as
 detected. A variant reported below the sample's stated limit is "detected, below the stated limit"
-(above): it ends a run toward clearance but leaves every other state as it was, so the next
-informative detection keeps its own call (new, or rising or falling against the last informative
-value), and its rule names the report below the limit in between. The finding counts such draws
+(above): it ends a run toward clearance and changes nothing else. The next informative detection
+keeps its own call: new, re-detected when an informative draw below the limit came before or
+after the report, or rising or falling against the last informative value. Its rule names every
+report below the limit made since the last informative detection. The finding counts such draws
 apart ("detected in 0 of 0 informative draws; reported below the stated limit in 1 draw"). When a
 variant left out of the molecular-response arithmetic was detected at either draw, the change of
 the maximum is not computable and no band is met; the row names the variant and what was

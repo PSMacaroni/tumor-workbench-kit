@@ -155,8 +155,11 @@ def _given(file: PatientFile, day: str) -> list[str]:
 
 
 def _call(c: dict, limit, s: dict) -> dict:
-    """One draw's call for one variant, read against the state before the draw's date ``s``
-    (prev, note, seen, below, earlier). The kit never turns a variant the assay reported into
+    """One draw's call for one variant, read against the state before the draw's date ``s``:
+    prev (the last informative detected value), note, seen (an informative detection came
+    before), below (informative draws below the limit since that detection: a detection after
+    one is "re-detected"), run (the same, counted afresh after any report: the run toward
+    "cleared"), earlier, between. The kit never turns a variant the assay reported into
     "not detected"."""
     out = {"detected": False, "informative": True, "ratio": None}
     odd = _uninformative(c, limit) if c["covered"] is True else None
@@ -198,7 +201,7 @@ def _call(c: dict, limit, s: dict) -> dict:
                             f"{pct(rules.DEFAULT_LIMIT)}, the kit's placeholder limit (the "
                             "sample states none)")
     else:
-        n = s["below"] + s["seen"]
+        n = s["run"] + s["seen"]
         call = CLEARED if s["seen"] and n >= rules.CLEAR_SAMPLES else NOT_DETECTED
         rule = f"below the stated detection limit of {pct(limit)}"
         if call == CLEARED:
@@ -213,23 +216,25 @@ def _call(c: dict, limit, s: dict) -> dict:
 def _after(s: dict, day: str, results: list) -> None:
     """The state after one date's draws. Draws that share a date are never ordered against each
     other: with two values on one date, the next draw has no single value to compare with.
-    A date whose only detections are below the stated limit leaves the state as it was, except
-    that it ends a run of draws below the limit; the next informative detection names it."""
+    A date whose only detections are below the stated limit ends the run toward "cleared" and
+    changes nothing else: a draw below the limit before it still makes the next informative
+    detection "re-detected", and that detection's rule names every such report since the last
+    informative detection."""
     found = [x for x in results if x["detected"]]
     counted = [x for x in found if x["informative"]]
     informative = any(x["informative"] for x in results)
     if counted:
         values = [x["vaf"] for x in counted if x["vaf"] is not None]
-        s.update(seen=True, below=0, prev=values[0] if len(values) == 1 else None,
+        s.update(seen=True, below=0, run=0, between="",
+                 prev=values[0] if len(values) == 1 else None,
                  note=f" ({len(values)} samples on {day})" if len(values) > 1 else "")
-    elif found:  # reported below the stated limit only: no trend, no reset of what came before
-        s["below"] = 0
+    elif found:  # reported below the stated limit only: no trend, and what came before stands
+        s["run"] = 0
         shown = ", ".join(pct(x["vaf"]) or "no value" for x in found)
         s["between"] += f"; reported below the stated limit on {day} ({shown}) in between"
     elif informative and s["seen"]:
         s["below"] += 1
-    if informative:
-        s["between"] = "" if not found or counted else s["between"]
+        s["run"] += 1
     s["earlier"] = s["earlier"] or informative
 
 
@@ -243,7 +248,8 @@ def series(file: PatientFile) -> list[dict]:
     days = sorted({e.date for e in samples})
     rows = []
     for gene, change in _variants(samples):
-        s = {"prev": None, "note": "", "seen": False, "below": 0, "earlier": False, "between": ""}
+        s = {"prev": None, "note": "", "seen": False, "below": 0, "run": 0, "earlier": False,
+             "between": ""}
         for day in days:
             results = []
             for e in (x for x in samples if x.date == day):
@@ -494,13 +500,14 @@ def triggers(file: PatientFile) -> list[dict]:
             full = sorted({" ".join(g.details["intent"].split()) for g in given
                            if isinstance(g.details.get("intent"), str)
                            and g.details["intent"].strip()})
-            intents = [i[:40] for i in full]  # the copy shown; the match reads the full text
+            intents = [_shown_intent(i, t["not_intent"]) for i in full]
             class_match = t["under_class"] in classes
             checks = [(t["with_class"] in classes,
                        f"a {t['with_class']} given with it",
                        f"no {t['with_class']} recorded with it")]
             # intent is free text: "Adjuvant", "neoadjuvant", "adjuvant endocrine" all exclude
-            bad = [i[:40] for i in full if any(w in i.lower() for w in t["not_intent"])]
+            bad = [_shown_intent(i, t["not_intent"]) for i in full
+                   if any(w in i.lower() for w in t["not_intent"])]
             checks.append((not bad, "stated intent " + ", ".join(intents) if intents else
                            "intent not stated (not excluded)", f"stated intent {', '.join(bad)}"))
             applies = class_match and all(ok for ok, _, _ in checks)
@@ -652,6 +659,23 @@ def state(r: dict) -> str:
     return f"not detected (<{pct(r['limit'])})"
 
 
+def _shown_intent(intent: str, excluding) -> str:
+    """A stated intent as shown: 40 characters, and the word that excluded it when the cut
+    hides that word (the match itself reads the full text)."""
+    cut = intent[:40] + ("…" if len(intent) > 40 else "")
+    word = next((w for w in excluding if w in intent.lower()), None)
+    return cut + (f" (…{word}…)" if word and word not in cut.lower() else "")
+
+
+def _beside(r: dict) -> str:
+    """A row's value in brackets, to follow its call in a sentence without saying the call
+    twice ("not detected (<0.1%)", never "not detected (not detected (<0.1%))"); "" when the
+    value is the call."""
+    rest = state(r).removeprefix(r["call"]).strip()
+    rest = rest[1:-1] if rest.startswith("(") and rest.endswith(")") else rest
+    return f" ({rest})" if rest else ""
+
+
 def findings(file: PatientFile) -> list[Finding]:
     rows = series(file)
     out = []
@@ -666,8 +690,8 @@ def findings(file: PatientFile) -> list[Finding]:
             detail["uncertainty"] = list(r["interval"])
         out.append(Finding(
             f"ctdna:{gene}:{change}",
-            f"{gene} {change} in plasma: {r['call']} on {show_date(file, r['date'])} "
-            f"({state(r)}); detected in {hit} of "
+            f"{gene} {change} in plasma: {r['call']} on {show_date(file, r['date'])}"
+            f"{_beside(r)}; detected in {hit} of "
             f"{count(len(informative), 'informative draw', 'informative draws')}"
             + (f"; reported below the stated limit in {count(low, 'draw', 'draws')}" if low
                else "") + ".",
@@ -734,13 +758,14 @@ def alerts(file: PatientFile) -> list[Alert]:
             continue
         done.add(pair)
         others = [x for x in today if (x["gene"], x["change"]) == pair and x is not r]
-        differ = [f"{x['call']} ({state(x)})" for x in others
+        differ = [f"{x['call']}{_beside(x)}" for x in others
                   if (x["call"], state(x)) != (r["call"], state(r))]
         rising = r["call"] == RISING
         out.append(Alert(
             f"{r['gene']} {r['change']} {r['call']} in plasma on "
-            f"{show_date(file, r['date'])} ({state(r)})"
-            + (f"; in the other sample of that date: {', '.join(differ)}" if differ else
+            f"{show_date(file, r['date'])}{_beside(r)}"
+            + (f"; in the other {'sample' if len(others) == 1 else 'samples'} of that date: "
+               f"{', '.join(differ)}" if differ else
                f"; the same in the {count(len(others), 'other sample', 'other samples')} of "
                "that date" if others else ""), OBSERVED, r["rule"],
             rules.RISE_SOURCE if rising else None, r["date"], "weak",
