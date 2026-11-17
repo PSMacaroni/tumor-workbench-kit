@@ -8,6 +8,7 @@ change here.
     streamlit run app/streamlit_app.py     (patient files in $TUMORKIT_HOME, else ./workspace)
 """
 
+import contextlib
 import importlib
 import sys
 from pathlib import Path
@@ -84,7 +85,8 @@ else:
     ui.sidebar(opened, view or "file")
     ui.flash()
     if opened is not None:
-        patients.note_opened(opened, store)  # the worklist's "changed since you opened it"
+        with contextlib.suppress(OSError):  # the list's bookkeeping never stops a file opening
+            patients.note_opened(opened, store)  # the worklist's "changed since you opened it"
         render = SCREENS.get(view or "file")
         if render is None and view in workbench.load_all():
             render = _page(view)

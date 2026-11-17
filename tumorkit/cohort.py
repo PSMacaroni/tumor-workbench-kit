@@ -79,13 +79,17 @@ def latest_labs(file: PatientFile) -> dict[str, dict]:
     return out
 
 
-def row(file: PatientFile) -> dict:
+def row(file: PatientFile, queue=None) -> dict:
     """One file's worklist row, plain JSON types only. ``alerts`` is None and ``problem`` says
-    why when a workbench cannot read the file; the row is still given."""
-    try:
-        queue, problem = overview.queue(file), None
-    except Exception as err:  # one file a workbench cannot read stops no other row
-        queue, problem = [], f"a workbench cannot read it ({type(err).__name__}: {str(err)[:40]})"
+    why when a workbench cannot read the file; the row is still given. ``queue``: the file's
+    ``overview.queue`` when the caller has it already (each workbench then runs once)."""
+    problem = None
+    if queue is None:
+        try:
+            queue = overview.queue(file)
+        except Exception as err:  # one file a workbench cannot read stops no other row
+            queue = []
+            problem = f"a workbench cannot read it ({type(err).__name__}: {str(err)[:40]})"
     active = file.active
     kinds = Counter(e.kind for e in active)
     top = queue[0] if queue else None
