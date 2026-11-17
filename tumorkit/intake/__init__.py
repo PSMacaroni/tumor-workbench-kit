@@ -29,7 +29,8 @@ from tumorkit.store import attachment_path
 
 MAX_BYTES = 20 * 1024 * 1024
 ROUTES = ("labs_csv", "variants", "document", "imaging_report", "fhir", "form", "dicom", "image",
-          "timeline_csv", "patient_json", "lesions_csv", "cbioportal", "copy_number")
+          "timeline_csv", "patient_json", "lesions_csv", "cbioportal", "copy_number",
+          "ctdna_csv")
 ALREADY = "already in the file"
 
 
