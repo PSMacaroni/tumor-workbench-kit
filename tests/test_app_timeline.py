@@ -52,10 +52,40 @@ def test_alerts_reworded_raised_and_cleared(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch, patient="P-0001", view="timeline")
     assert not at.exception and not at.error
     text = shown(at)
-    assert "Alerts reworded (still raised)" in text and "mg/L" in text
+    assert "Alerts changed (still raised)" in text and "mg/L" in text
     assert "Alerts raised" in text and "Alerts cleared" in text
-    assert "1 alert raised, 1 alert reworded, 1 alert cleared" in text
+    assert "1 alert raised, 1 alert changed, 1 alert cleared" in text
     assert "<br>" in text  # texts that share too little are shown whole
+
+
+def test_a_change_of_consequence_or_evidence_alone_is_shown(tmp_path, monkeypatch):
+    from tumorkit.model import INFERENCE, Alert
+
+    run(tmp_path, monkeypatch)
+    local(tmp_path, [28, 44])
+    old = alert("CA 15-3 above 30", key="labs:high")
+    stand_ins(monkeypatch, cards={}, findings={
+        2: [Finding("k", "Grade 2.", OBSERVED)], 3: [Finding("k", "Grade 2.", INFERENCE)]},
+        alerts={2: [old], 3: [Alert(old.what, OBSERVED, old.rule, key=old.key, consequence=3,
+                                    opens=old.opens)]})
+    at = run(tmp_path, monkeypatch, patient="P-0001", view="timeline")
+    assert not at.exception and not at.error
+    text = shown(at).replace("\\", "")
+    assert "Alerts changed (still raised)" in text and "consequence" in text
+    assert "may change care → changes the picture of the disease" in text
+    assert "Changed: evidence. Evidence: observed → model inference." in text
+
+
+def test_a_comparison_that_cannot_be_made_says_why(tmp_path, monkeypatch):
+    from tumorkit import compare
+
+    run(tmp_path, monkeypatch)
+    local(tmp_path, [28, 44])
+    real = compare.compare
+    monkeypatch.setattr(compare, "compare", lambda f, a, b: real(f, 0, b))
+    at = run(tmp_path, monkeypatch, patient="P-0001", view="timeline")
+    assert not at.exception and not at.error
+    assert "No comparison: this file has versions 1 to 3, not 0." in shown(at).replace("\\", "")
 
 
 def test_one_version_or_the_same_version_twice_has_nothing_to_compare(tmp_path, monkeypatch):

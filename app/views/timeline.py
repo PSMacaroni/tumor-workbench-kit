@@ -80,6 +80,12 @@ def _alerts(file, title: str, items) -> None:
                    "Threshold": ui.source(x.threshold)} for x in items])
 
 
+def _then(x: dict, part: str, say=str) -> str:
+    """An alert's part as it is now, or "before → now" when it changed."""
+    before, after = say(getattr(x["before"], part)), say(getattr(x["after"], part))
+    return f"{before} → {after}" if part in x["changed"] else after
+
+
 def _compare(file) -> None:
     n = len(file.versions)
     if n < 2:
@@ -93,6 +99,9 @@ def _compare(file) -> None:
         st.caption("Choose two different versions.")
         return
     d = compare.compare(file, older, newer)
+    if d["problem"]:
+        st.caption(ui.esc(compare.summary_line(d)))
+        return
     st.markdown(f"**{ui.esc(compare.summary_line(d))}**")
     st.caption(ui.esc(d["snapshot"]))
     if d["entries_added"]:
@@ -108,18 +117,26 @@ def _compare(file) -> None:
     if d["findings_changed"]:
         st.markdown("Findings changed")
         for c in d["findings_changed"]:
-            note = ""
+            before, after = c["before"], c["after"]
+            note = f" Changed: {', '.join(c['changed'])}."
+            if "evidence" in c["changed"]:
+                note += f" Evidence: {before.evidence} → {after.evidence}."
             if c["beyond_uncertainty"] is not None:
-                note = (" Beyond its stated uncertainty." if c["beyond_uncertainty"]
-                        else " Within its stated uncertainty.")
-            inline_diff(c["before"].text, c["after"].text, ui.evidence(c["after"].evidence),
-                        note, c["whole"])
+                note += (" Beyond its stated uncertainty." if c["beyond_uncertainty"]
+                         else " Within its stated uncertainty.")
+            inline_diff(before.text, after.text, ui.evidence(after.evidence), note, c["whole"])
     _alerts(file, "Alerts raised", d["alerts_raised"])
     if d["alerts_reworded"]:
-        st.markdown("Alerts reworded (still raised)")
+        st.markdown("Alerts changed (still raised)")
         for x in d["alerts_reworded"]:
-            inline_diff(x["before"].what, x["after"].what, ui.evidence(x["after"].evidence),
-                        whole=x["whole"])
+            if "words" in x["changed"]:
+                inline_diff(x["before"].what, x["after"].what, ui.evidence(x["after"].evidence),
+                            whole=x["whole"])
+        ui.table([{"Alert": ui.esc(x["after"].what),
+                   "What changed": ui.esc(", ".join(x["changed"])),
+                   "Consequence": ui.esc(_then(x, "consequence", ui.CONSEQUENCE.get)),
+                   "Evidence": ui.esc(_then(x, "evidence")),
+                   "Trust": ui.esc(_then(x, "trust"))} for x in d["alerts_reworded"]])
     _alerts(file, "Alerts cleared", d["alerts_cleared"])
     if d["cards_changed"]:
         st.markdown("Workbench summaries changed")

@@ -15,9 +15,10 @@ from tumorkit.review import Ledger
 from tumorkit.store import Store
 
 LIST = "worklist-address"  # the list's address parameters as this session last wrote them
-SEEN = "worklist-seen"     # {file id: worklist.seen(row)} when a file was opened from the list
+SEEN = "worklist-seen"     # {file id: worklist.seen(row)} when a file was last opened
 WIDGETS = {"query": "wl-q", "stages": "wl-stage", "genes": "wl-gene", "holds": "wl-holds",
            "kinds": "wl-kind", "open_only": "wl-open", "sort": "wl-sort", "reverse": "wl-rev"}
+FILTERS = ("query", "stages", "genes", "holds", "kinds", "open_only")  # not the sort
 
 
 def _open_selected(shown: list[dict]) -> None:
@@ -108,14 +109,36 @@ def _rows(store) -> tuple[list[dict], dict[str, str]]:
     return rows, problems
 
 
+def note_opened(file, store=None) -> None:
+    """Record what ``file``'s worklist row holds now as seen in this session. The shell calls it
+    whenever a file view opens, so every way to a file (the list, the sidebar, the cohort page, a
+    link) records it. The row is the list's cached one: no workbench runs again for it."""
+    store = store if store is not None else ui.store()
+    mtime = _mtime(store.root / f"{file.id}.json")
+    if not mtime:
+        return
+    got = _row(str(store.root), file.id, mtime,
+               _mtime(store.root / "reviews" / f"{file.id}.jsonl"))
+    st.session_state.setdefault(SEEN, {})[file.id] = (
+        worklist.seen(got["row"]) if "row" in got else {"versions": len(file.versions),
+                                                         "open": []})
+
+
+def _active(state: dict) -> bool:
+    """Whether any filter (not the sort) is away from its default."""
+    return any(state[k] != worklist.DEFAULTS[k] for k in FILTERS)
+
+
 def _clear() -> None:
+    """Every filter back to its default; the sort and its direction stay."""
     defaults = worklist.from_address({})  # fresh lists, never DEFAULTS' own
-    for k, w in WIDGETS.items():
-        st.session_state[w] = defaults[k]
-    st.session_state[LIST] = {}
-    for name in worklist.ADDRESS.values():
-        if name in st.query_params:
-            del st.query_params[name]
+    for k in FILTERS:
+        st.session_state[WIDGETS[k]] = defaults[k]
+    st.session_state[LIST] = worklist.to_address(
+        {k: st.session_state.get(WIDGETS[k], defaults[k]) for k in ("sort", "reverse")})
+    for k in FILTERS:
+        if worklist.ADDRESS[k] in st.query_params:
+            del st.query_params[worklist.ADDRESS[k]]
 
 
 def _state(options: dict) -> dict:
@@ -150,13 +173,15 @@ def _controls(options: dict) -> dict:
     f.multiselect("Holds", options["holds"], key=WIDGETS["holds"], format_func=ui.label_of)
     g.multiselect("Kind", options["kinds"], key=WIDGETS["kinds"])
     h.checkbox("Open alerts only", key=WIDGETS["open_only"])
-    h.button("Clear filters", key="wl-clear", on_click=_clear, type="tertiary")
     return {k: st.session_state[w] for k, w in WIDGETS.items()}
 
 
 def _top(r: dict) -> str:
     top = worklist.top_open(r)
-    return f"{top['what']} ({ui.CONSEQUENCE[top['consequence']]})" if top else ""
+    if not top:
+        return ""
+    since = "; its words changed since it was marked" if top["changed_since_marked"] else ""
+    return f"{top['what']} ({ui.CONSEQUENCE[top['consequence']]}{since})"
 
 
 def _table(rows: list[dict]) -> None:
@@ -167,6 +192,7 @@ def _table(rows: list[dict]) -> None:
         "Cancer": r["cancer"], "Stage": r["stage"] or "",
         "Holds": " · ".join(ui.label_of(k) for k in r["holds"]),
         "Open alerts": r["open"],
+        "Changed since marked": r["changed_since_marked"],
         "Top open alert": _top(r),
         "Versions": r["versions"], "Last change": r["updated"][:10],
         "Changed since you opened it": worklist.changed_since(r, seen.get(r["id"])),
@@ -194,15 +220,20 @@ def render(file, store) -> None:
         rows, query=state["query"], stages=state["stages"], genes=state["genes"],
         holds=state["holds"], open_only=state["open_only"], kinds=state["kinds"]),
         state["sort"], state["reverse"])
-    st.caption(f"{count(len(rows), 'file', 'files')} · {sum(bool(r['open']) for r in rows)} "
-               f"with open alerts · {sum(r['kind'] == 'synthetic' for r in rows)} synthetic"
-               + (f" · {len(shown)} shown" if len(shown) != len(rows) else ""))
+    active = _active(state)
+    line, side = st.columns([8, 2]) if active else (st.container(), None)
+    line.caption(f"{count(len(rows), 'file', 'files')} · {sum(bool(r['open']) for r in rows)} "
+                 f"with open alerts · {sum(r['kind'] == 'synthetic' for r in rows)} synthetic"
+                 + (f" · {len(shown)} shown" if active else ""))
+    if side is not None:
+        side.button("Clear filters", key="wl-clear", on_click=_clear, type="tertiary")
     if shown:
         _table(shown)
         st.caption("Select a row to open its file. Ordered by what the record holds, never by a "
-                   "score. Open alerts: alerts without a review mark (a mark of any verdict "
-                   "closes one). Changed since you opened it: since you last opened the file "
-                   "from this list, in this session only. Synthetic files are written by hand "
+                   "score. Open alerts: alerts without a review mark, or whose words changed "
+                   "since they were marked (a mark of any verdict closes one; Changed since "
+                   "marked counts those reopened). Changed since you opened it: since you last "
+                   "opened the file, in this session only. Synthetic files are written by hand "
                    "and describe no real person.")
     else:
         st.caption("No file matches." if rows else "No patient files yet.")

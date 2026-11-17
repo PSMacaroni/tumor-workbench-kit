@@ -5,7 +5,8 @@ changed in a file since the reader last opened it.
 The list orders by what the record holds (open alerts by their consequence, the last change,
 the stage a profile states, the id), never by a score that ranks patients. "Seen" is a value
 the app keeps in the reader's session; nothing is written beside the files for it. An alert is
-open until it carries a current review mark (any verdict) in the ``review.Ledger``.
+open until it carries a current mark on an alert (any verdict) in the ``review.Ledger``, and
+open again when its words change after the mark (keys stay the same across versions).
 
 Adapted from MuFFLe++ src/muffle/overview.py (the patient list half, MIT).
 """
@@ -13,15 +14,16 @@ Adapted from MuFFLe++ src/muffle/overview.py (the patient list half, MIT).
 from __future__ import annotations
 
 import re
+from urllib.parse import unquote
 
-from tumorkit import cohort, overview, workbench
+from tumorkit import cohort, overview, review, workbench
 from tumorkit.model import FILE_KINDS, PatientFile, count
 
 SORTS = ("Open alerts", "Last change", "Stage", "ID")
 SORT_WORDS = dict(zip(SORTS, ("open", "change", "stage", "id"), strict=True))
 # a stage as a profile states it: its leading Roman numeral (no staging table is shipped)
 STAGE_RANK = {"0": 0, "I": 1, "II": 2, "III": 3, "IV": 4}
-_STAGE = re.compile(r"\s*(?:stage\s+)?(0|IV|I{1,3})(?![IV])", re.IGNORECASE)
+_STAGE = re.compile(r"\s*(?:stage\s+)?(0|IV|I{1,3})(?:[A-C]\d?)?\b", re.IGNORECASE)
 MAX_QUERY = cohort.MAX_QUERY
 DEFAULTS = {"query": "", "stages": [], "genes": [], "holds": [], "kinds": [], "open_only": False,
             "sort": SORTS[0], "reverse": False}
@@ -51,26 +53,47 @@ def _holds(file: PatientFile) -> list[str]:
             if any(e.workbench == k or e.kind in wb.kinds for e in active)]
 
 
+def _alert_marks(file: PatientFile, ledger) -> dict:
+    """Alert key to its latest mark made on an alert; a withdrawn one is none. A mark on a
+    finding that shares the key closes no alert."""
+    if ledger is None:
+        return {}
+    latest = {m.key: m for m in ledger.marks(file.id) if m.what == "alert"}
+    return {k: m for k, m in latest.items() if m.verdict != "withdrawn"}
+
+
+def _alert(a, marks: dict) -> dict:
+    """An alert as the row holds it. It is open without a mark, and open again when its words
+    today differ from the words that were marked (``changed_since_marked``)."""
+    mark = marks.get(a.key) if a.key else None
+    changed = mark is not None and mark.text != a.what[:review.TEXT_CHARS]
+    return {"key": a.key or a.what, "what": a.what, "consequence": a.consequence,
+            "evidence": a.evidence, "open": mark is None or changed,
+            "changed_since_marked": changed}
+
+
 def row(file: PatientFile, ledger=None) -> dict:
     """One file's worklist row: ``cohort.row`` plus ``holds`` (workbench keys), ``genes``,
-    ``alerts`` (each alert in queue order: key, what, consequence, evidence, open), ``open``
-    (alerts without a current review mark), ``updated`` (the latest version's time) and
-    ``latest_event``. ``alerts`` and ``open`` are None when a workbench cannot read the file
-    (``problem`` says why)."""
+    ``alerts`` (each alert in queue order: key, what, consequence, evidence, open,
+    changed_since_marked), ``open`` (alerts without a current mark on an alert, or whose words
+    changed since they were marked), ``changed_since_marked`` (how many of those), ``updated``
+    (the latest version's time) and ``latest_event``. ``alerts``, ``open`` and
+    ``changed_since_marked`` are None when a workbench cannot read the file (``problem`` says
+    why)."""
     base = cohort.row(file)
-    marks = ledger.current(file.id) if ledger is not None else {}
+    marks = _alert_marks(file, ledger)
     alerts = None
     if base["problem"] is None:
         try:
             # ponytail: the queue runs a second time (cohort.row ran it); a ``queue`` argument
             # on cohort.row would halve a cold list
-            alerts = [{"key": a.key or a.what, "what": a.what, "consequence": a.consequence,
-                       "evidence": a.evidence, "open": not (a.key and a.key in marks)}
-                      for a in overview.queue(file)]
+            alerts = [_alert(a, marks) for a in overview.queue(file)]
         except Exception as err:  # noqa: BLE001  as cohort.row: one file stops no other row
             base["problem"] = f"a workbench cannot read it ({type(err).__name__}: {str(err)[:40]})"
     return {**base, "holds": _holds(file), "genes": _genes(file), "alerts": alerts,
             "open": None if alerts is None else sum(a["open"] for a in alerts),
+            "changed_since_marked": (None if alerts is None
+                                     else sum(a["changed_since_marked"] for a in alerts)),
             "updated": file.latest.created, "latest_event": file.latest.event}
 
 
@@ -127,8 +150,10 @@ def matches(r: dict, query) -> bool:
     nothing; an empty one matches every row."""
     if not isinstance(query, str) or len(query) > MAX_QUERY:
         return False
+    benches = workbench.load_all()
+    titles = [benches[k].title for k in r["holds"] if k in benches]
     hay = " ".join([r["id"], r["title"], r["cancer"], r["stage"] or "", r["diagnosis"] or "",
-                    *r["genes"], *r["holds"]]).casefold()
+                    *r["genes"], *r["holds"], *titles]).casefold()
     return all(w in hay for w in query.casefold().split())
 
 
@@ -157,8 +182,8 @@ def to_address(state: dict) -> dict[str, str]:
             out[name] = SORT_WORDS.get(v, "")
         elif k in _FLAGS:
             out[name] = "1"
-        elif k in _LISTS:
-            out[name] = ",".join(str(x) for x in v)
+        elif k in _LISTS:  # "%" and "," escaped, so a value holding either survives
+            out[name] = ",".join(str(x).replace("%", "%25").replace(",", "%2C") for x in v)
         else:
             out[name] = str(v).strip()
     return {k: v for k, v in out.items() if v}
@@ -186,27 +211,40 @@ def from_address(params, options: dict | None = None) -> dict:
         else:
             allowed = FILE_KINDS if k == "kinds" else options.get(k)
             allowed = set(allowed) if isinstance(allowed, (list, tuple, set, frozenset)) else set()
-            parts = [p.strip() for p in raw.split(",")]
+            parts = [unquote(p.strip()) for p in raw.split(",")]
             state[k] = list(dict.fromkeys(p for p in parts if p in allowed))
     return state
 
 
+NOT_OPENED = "not opened in this session"
+NO_CHANGE = "no change"
+
+
+def _open_pairs(r: dict) -> list[list[str]]:
+    return sorted([a["key"], a["what"]] for a in r["alerts"] or [] if a["open"])
+
+
 def seen(r: dict) -> dict:
-    """What a row held when its file was opened: versions and the keys of its open alerts."""
-    return {"versions": r["versions"],
-            "open": sorted(a["key"] for a in r["alerts"] or [] if a["open"])}
+    """What a row held when its file was opened: versions and its open alerts (key and words,
+    so an alert reworded since counts as new)."""
+    return {"versions": r["versions"], "open": _open_pairs(r)}
 
 
 def changed_since(r: dict, before) -> str:
     """What a file gained since it was last opened ("1 new version (Labs from CSV); 2 new open
-    alerts"); "" when nothing was gained or it was not opened (``before`` None)."""
+    alerts"), ``NO_CHANGE`` when nothing was gained, ``NOT_OPENED`` when there is no record of
+    it being opened (``before`` None)."""
     if not isinstance(before, dict):
-        return ""
+        return NOT_OPENED
     bits = []
-    more = r["versions"] - before.get("versions", r["versions"])
+    was = before.get("versions")
+    more = r["versions"] - was if isinstance(was, int) and not isinstance(was, bool) else 0
     if more > 0:
         bits.append(f"{count(more, 'new version', 'new versions')} ({r['latest_event'][:40]})")
-    new = {a["key"] for a in r["alerts"] or [] if a["open"]} - set(before.get("open", ()))
+    old = before.get("open")
+    old = {tuple(x) for x in (old if isinstance(old, list) else [])
+           if isinstance(x, (list, tuple)) and all(isinstance(y, str) for y in x)}
+    new = {tuple(x) for x in _open_pairs(r)} - old
     if new:
         bits.append(count(len(new), "new open alert", "new open alerts"))
-    return "; ".join(bits)
+    return "; ".join(bits) or NO_CHANGE

@@ -12,16 +12,18 @@ from tumorkit.review import Ledger, Mark
 def r(i, stage=None, updated="2026-01-01", alerts=(), kind="synthetic", genes=(), holds=(),
       versions=1):
     """A row as ``worklist.row`` writes it; ``alerts`` as (key, consequence, open)."""
-    items = [{"key": k, "what": f"alert {k}", "consequence": c, "evidence": "observed", "open": o}
-             for k, c, o in alerts]
+    items = [{"key": k, "what": f"alert {k}", "consequence": c, "evidence": "observed", "open": o,
+              "changed_since_marked": False} for k, c, o in alerts]
     return {"id": i, "title": f"Synthetic patient {i}", "cancer": "breast", "stage": stage,
             "diagnosis": None, "kind": kind, "versions": versions, "genes": list(genes),
             "holds": list(holds), "alerts": items, "open": sum(o for _, _, o in alerts),
-            "updated": updated, "latest_event": "Labs from CSV", "problem": None}
+            "changed_since_marked": 0, "updated": updated, "latest_event": "Labs from CSV",
+            "problem": None}
 
 
 def broken(i):
-    return {**r(i), "alerts": None, "open": None, "problem": "a workbench cannot read it"}
+    return {**r(i), "alerts": None, "open": None, "changed_since_marked": None,
+            "problem": "a workbench cannot read it"}
 
 
 def ids(rows):
@@ -46,12 +48,42 @@ def test_an_alert_with_a_review_mark_is_no_longer_open(tmp_path):
     [alert] = worklist.row(f)["alerts"]
     ledger = Ledger(tmp_path)
     ledger.add(Mark(file_id=f.id, key=alert["key"], what="alert", verdict="unsure", at=NOW,
-                    version=2))
-    marked = worklist.row(f, ledger)
+                    version=2, text=alert["what"]))
+    marked = worklist.row(f, ledger)       # the same words as marked: it stays closed
     assert marked["open"] == 0 and not marked["alerts"][0]["open"]
+    assert marked["changed_since_marked"] == 0
     assert worklist.top_open(marked) is None and worklist.top_open(worklist.row(f))
     ledger.withdraw(f.id, alert["key"])
     assert worklist.row(f, ledger)["open"] == 1
+
+
+def test_an_alert_reworded_after_its_mark_is_open_again(tmp_path):
+    from tests.test_timeline import breast_file, ca153
+
+    f = breast_file([28, 44])
+    [alert] = worklist.row(f)["alerts"]
+    ledger = Ledger(tmp_path)
+    ledger.add(Mark(file_id=f.id, key=alert["key"], what="alert", verdict="agree", at=NOW,
+                    version=2, text=alert["what"]))
+    assert worklist.row(f, ledger)["open"] == 0
+    g = add_version(f, [ca153(3, 80)], "Labs from CSV", now=NOW)   # same key, new words
+    x = worklist.row(g, ledger)
+    [now] = x["alerts"]
+    assert now["key"] == alert["key"] and "80" in now["what"]
+    assert x["open"] == 1 and x["changed_since_marked"] == 1 and now["changed_since_marked"]
+    assert worklist.top_open(x) == now
+    before = worklist.seen(worklist.row(f, ledger))
+    assert worklist.changed_since(x, before) == "1 new version (Labs from CSV); 1 new open alert"
+
+
+def test_a_mark_on_a_finding_with_the_same_key_closes_no_alert(tmp_path):
+    f = next(x for x in six() if x.id == "SYN-B")
+    [alert] = worklist.row(f)["alerts"]
+    ledger = Ledger(tmp_path)
+    ledger.add(Mark(file_id=f.id, key=alert["key"], what="finding", verdict="agree", at=NOW,
+                    version=2, text=alert["what"]))
+    x = worklist.row(f, ledger)
+    assert x["open"] == 1 and x["changed_since_marked"] == 0
 
 
 def test_a_file_a_workbench_cannot_read_still_gets_a_row(monkeypatch):
@@ -103,11 +135,19 @@ def test_an_unknown_sort_is_the_first_and_the_input_is_not_changed():
     assert ids(rows) == before
 
 
-@pytest.mark.parametrize("stage, rank", [("I", 1), ("IIB", 2), ("III (clinical)", 3),
-                                         ("stage iv", 4), ("0", 0), ("IIII", None),
-                                         ("not staged", None), (3, None), (None, None)])
-def test_stage_rank_reads_a_leading_roman_numeral_only(stage, rank):
+@pytest.mark.parametrize("stage, rank", [
+    ("0", 0), ("I", 1), ("IA", 1), ("IIB", 2), ("IIIC1", 3), ("IV", 4), ("IVB", 4),
+    ("Stage II", 2), ("stage iii", 3), ("III (clinical)", 3), ("IIII", None),
+    ("Indeterminate", None), ("In situ", None), ("invasive", None), ("Inoperable", None),
+    ("not staged", None), (3, None), (None, None)])
+def test_stage_rank_reads_a_stated_stage_and_no_ordinary_word(stage, rank):
     assert worklist.stage_rank(stage) == rank
+
+
+def test_words_that_start_with_i_sort_last_by_stage():
+    rows = [r(f"P-{n}", s) for n, s in enumerate(
+        ["Indeterminate", "I", "In situ", "invasive", "Inoperable", "IIB"])]
+    assert ids(worklist.sort_rows(rows, "Stage")) == ["P-5", "P-1", "P-0", "P-2", "P-3", "P-4"]
 
 
 # ---------------------------------------------------------------------------------- filters
@@ -125,6 +165,9 @@ def filtering_rows():
     ({"query": "pik3ca"}, ["P-1", "P-2"]),
     ({"query": "p-2 tp53"}, ["P-2"]),          # every word
     ({"query": "imaging"}, ["P-3"]),            # a workbench the file holds
+    ({"query": "sequencing"}, ["P-1"]),         # by its key
+    ({"query": "across"}, []),                  # no row holds crosstest
+    ({"query": "labs p-2"}, ["P-2"]),
     ({"query": "x" * 201}, []),                 # too long to search
     ({"query": None}, []),
     ({"stages": ["II"]}, ["P-1"]),
@@ -139,6 +182,12 @@ def filtering_rows():
 ])
 def test_every_filter_alone_and_together(kw, expected):
     assert ids(worklist.filter_rows(filtering_rows(), **kw)) == expected
+
+
+def test_the_search_matches_a_workbench_by_its_key_and_by_its_title():
+    rows = [r("P-1", holds=["crosstest"]), r("P-2", holds=["labs"])]
+    assert ids(worklist.filter_rows(rows, query="crosstest")) == ["P-1"]
+    assert ids(worklist.filter_rows(rows, query="across tests")) == ["P-1"]
 
 
 # ---------------------------------------------------------------------------------- address
@@ -183,6 +232,13 @@ def test_unknown_or_hostile_address_values_are_ignored(params, key, value):
     assert worklist.from_address(params, OPTIONS)[key] == value
 
 
+def test_a_value_holding_the_separator_or_the_escape_survives_the_round_trip():
+    stages = ["IIA, pathological", "50%2C a literal escape", "II"]
+    address = worklist.to_address({"stages": stages})
+    assert address["stage"].count(",") == 2   # one comma between each value, none inside
+    assert worklist.from_address(address, {"stages": stages})["stages"] == stages
+
+
 def test_an_address_that_is_not_a_mapping_is_the_default():
     assert worklist.from_address(None, None) == worklist.DEFAULTS
     assert worklist.from_address({"stage": "II"}, None)["stages"] == []   # nothing offered
@@ -198,13 +254,19 @@ def test_from_address_never_shares_the_defaults_lists():
 
 def test_changed_since_names_new_versions_and_new_open_alerts():
     before = worklist.seen(r("P-1", alerts=[("a", 2, True), ("b", 1, False)]))
-    assert before == {"versions": 1, "open": ["a"]}
+    assert before == {"versions": 1, "open": [["a", "alert a"]]}
     now = r("P-1", versions=3, alerts=[("a", 2, True), ("c", 2, True), ("b", 1, True)])
     assert worklist.changed_since(now, before) == (
         "2 new versions (Labs from CSV); 2 new open alerts")
-    assert worklist.changed_since(r("P-1", alerts=[("a", 2, True)]), before) == ""
-    assert worklist.changed_since(now, None) == ""          # never opened in this session
-    assert worklist.changed_since(broken("P-1"), before) == ""
+    same = r("P-1", alerts=[("a", 2, True)])
+    assert worklist.changed_since(same, before) == worklist.NO_CHANGE == "no change"
+    reworded = r("P-1", alerts=[("a", 2, True)])
+    reworded["alerts"][0]["what"] = "alert a, now higher"
+    assert worklist.changed_since(reworded, before) == "1 new open alert"
+    assert worklist.changed_since(now, None) == worklist.NOT_OPENED
+    assert worklist.changed_since(broken("P-1"), before) == "no change"
+    for bad in ({"versions": "2", "open": "a"}, {"open": [5, None, [[1]], ["a", {}]]}, {}):
+        assert worklist.changed_since(same, bad) in ("no change", "1 new open alert")
 
 
 def test_changed_since_on_real_rows():

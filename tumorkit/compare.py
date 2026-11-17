@@ -1,6 +1,7 @@
 """Two versions of a file side by side (docs/worklist.md): ``timeline.diff`` plus the workbench
-summaries that changed, the alerts reworded rather than raised or cleared, the changed words of
-each changed finding, counts, and one line that says it all.
+summaries that changed, the alerts still raised whose words, consequence, evidence or trust
+changed (not raised or cleared), what changed in each changed finding with its changed words,
+counts, and one line that says it all.
 
 A comparison is the difference between two snapshots of the record, not a trend: nothing here
 forecasts what comes next or estimates anything new.
@@ -24,7 +25,7 @@ _SAID = (("entries_added", "entry", "entries", "added"),
          ("findings_changed", "finding", "findings", "changed"),
          ("findings_removed", "finding", "findings", "gone"),
          ("alerts_raised", "alert", "alerts", "raised"),
-         ("alerts_reworded", "alert", "alerts", "reworded"),
+         ("alerts_reworded", "alert", "alerts", "changed"),
          ("alerts_cleared", "alert", "alerts", "cleared"),
          ("cards_changed", "workbench summary", "workbench summaries", "changed"),
          ("profile_changed", "profile field", "profile fields", "changed"))
@@ -55,47 +56,84 @@ def _cards(fa: PatientFile, fb: PatientFile) -> list[dict]:
     return out
 
 
+ALERT_PARTS = (("words", "what"), ("consequence", "consequence"), ("evidence", "evidence"),
+               ("trust", "trust"))
+FINDING_PARTS = (("words", "text"), ("evidence", "evidence"), ("detail", "detail"),
+                 ("entries", "entry_ids"))
+
+
+def _parts(before, after, parts) -> list[str]:
+    """Which named parts of two alerts or two findings differ."""
+    return [name for name, attr in parts if getattr(before, attr) != getattr(after, attr)]
+
+
+def _pair(before, after) -> dict:
+    return {"before": before, "after": after, "changed": _parts(before, after, ALERT_PARTS),
+            **_words(before.what, after.what)}
+
+
 def _reworded(fa: PatientFile, fb: PatientFile, raised: list, cleared: list):
-    """(reworded, raised, cleared). An alert with the same key in both versions and other words
-    is reworded; so is a lone alert without a key cleared and a lone one raised by the same rule
-    for the same workbench and entry (its id is its words, so ``timeline.diff`` sees two)."""
+    """(changed, raised, cleared). An alert with the same key in both versions whose words,
+    consequence, evidence or trust differ is changed (still raised); so is a lone alert without
+    a key cleared and a lone one raised by the same rule for the same workbench and entry (its
+    id is its words, so ``timeline.diff`` sees two)."""
     a_keyed = {x.key: x for x in timeline.all_alerts(fa) if x.key}
-    out = [{"before": a_keyed[y.key], "after": y, **_words(a_keyed[y.key].what, y.what)}
-           for y in timeline.all_alerts(fb)
-           if y.key and y.key in a_keyed and a_keyed[y.key].what != y.what]
+    out = [_pair(a_keyed[y.key], y) for y in timeline.all_alerts(fb)
+           if y.key and y.key in a_keyed and _parts(a_keyed[y.key], y, ALERT_PARTS)]
     raised, cleared = list(raised), list(cleared)
     for y in [y for y in raised if not y.key]:
         same = [x for x in cleared if not x.key and (x.rule, x.opens) == (y.rule, y.opens)]
         news = [n for n in raised if not n.key and (n.rule, n.opens) == (y.rule, y.opens)]
         if len(same) == 1 and news == [y]:
-            out.append({"before": same[0], "after": y, **_words(same[0].what, y.what)})
+            out.append(_pair(same[0], y))
             raised.remove(y)
             cleared.remove(same[0])
     return out, raised, cleared
 
 
+def _version(file: PatientFile, n) -> bool:
+    return not isinstance(n, bool) and isinstance(n, int) and 1 <= n <= len(file.versions)
+
+
+def _empty(a, b, problem: str) -> dict:
+    """A comparison with nothing in it that says why (``problem``)."""
+    d = {"a": a, "b": b, "problem": problem, "snapshot": SNAPSHOT, "profile_changed": {},
+         **{k: [] for k, *_ in _SAID if k != "profile_changed"}}
+    d["counts"] = {k: 0 for k, *_ in _SAID}
+    return d
+
+
 def compare(file: PatientFile, a: int, b: int) -> dict:
     """What differs between versions ``a`` and ``b``, older first whatever the order given:
-    ``timeline.diff``'s keys (raised and cleared without the alerts reworded), plus
-    ``cards_changed`` (workbench summaries: key, title, before, after, inline, whole),
-    ``alerts_reworded`` (before, after, inline, whole), each of ``findings_changed`` with
-    ``inline`` and ``whole`` (show both texts whole when true), ``counts`` and ``snapshot``.
-    Raises ValueError for a version the file does not have, as ``file.at`` does."""
+    ``timeline.diff``'s keys (raised and cleared without the alerts still raised but changed),
+    plus ``cards_changed`` (workbench summaries: key, title, before, after, inline, whole),
+    ``alerts_reworded`` (an alert still raised whose words, consequence, evidence or trust
+    changed: before, after, changed [the parts], inline, whole), each of ``findings_changed``
+    with ``changed`` (words, evidence, detail, entries), ``inline`` and ``whole`` (show both
+    texts whole when true), ``counts``, ``snapshot`` and ``problem`` (None). A version the file
+    does not have gives an empty comparison whose ``problem`` says so."""
+    bad = [str(n)[:40] for n in (a, b) if not _version(file, n)]
+    if bad:
+        return _empty(None, None, f"this file has versions 1 to {len(file.versions)}, not "
+                                  + " or ".join(bad))
     d = timeline.diff(file, a, b)
     fa, fb = file.at(d["a"]), file.at(d["b"])
     same = d["a"] == d["b"]
     reworded, raised, cleared = (([], [], []) if same else
                                  _reworded(fa, fb, d["alerts_raised"], d["alerts_cleared"]))
     d.update(alerts_raised=raised, alerts_cleared=cleared, alerts_reworded=reworded,
-             cards_changed=[] if same else _cards(fa, fb), snapshot=SNAPSHOT,
-             findings_changed=[{**c, **_words(c["before"].text, c["after"].text)}
+             cards_changed=[] if same else _cards(fa, fb), snapshot=SNAPSHOT, problem=None,
+             findings_changed=[{**c, "changed": _parts(c["before"], c["after"], FINDING_PARTS),
+                                **_words(c["before"].text, c["after"].text)}
                                for c in d["findings_changed"]])
     d["counts"] = {k: len(d[k]) for k, *_ in _SAID}
     return d
 
 
 def summary_line(d: dict) -> str:
-    """One sentence for a comparison: "Version 2 to 3: 1 entry added, 1 alert reworded."."""
+    """One sentence for a comparison: "Version 2 to 3: 1 entry added, 1 alert changed."."""
+    if d.get("problem"):
+        return f"No comparison: {d['problem']}."
     said = ", ".join(f"{count(d['counts'][k], one, many)} {verb}"
                      for k, one, many, verb in _SAID if d["counts"][k])
     return f"Version {d['a']} to {d['b']}: {said or 'no change'}."

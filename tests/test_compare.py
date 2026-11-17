@@ -93,9 +93,41 @@ def test_counts_and_the_summary_line(d):
                            "profile_changed": 0}
     assert compare.summary_line(d) == (
         "Version 2 to 3: 1 entry added, 1 entry withdrawn, 1 finding new, 1 finding changed, "
-        "1 finding gone, 1 alert raised, 2 alerts reworded, 1 alert cleared, 1 workbench "
+        "1 finding gone, 1 alert raised, 2 alerts changed, 1 alert cleared, 1 workbench "
         "summary changed.")
-    assert d["snapshot"] == compare.SNAPSHOT
+    assert d["snapshot"] == compare.SNAPSHOT and d["problem"] is None
+
+
+def test_an_alert_whose_consequence_evidence_or_trust_changed_under_the_same_words(monkeypatch):
+    from tumorkit.model import INFERENCE
+
+    same = alert("CA 15-3 above 30", key="labs:high")
+    stand_ins(monkeypatch, findings={}, cards={}, alerts={
+        2: [same],
+        3: [Alert("CA 15-3 above 30", INFERENCE, RULE, key="labs:high", consequence=3,
+                  trust="moderate", opens=same.opens)]})
+    d = compare.compare(three(), 2, 3)
+    [x] = d["alerts_reworded"]
+    assert x["changed"] == ["consequence", "evidence", "trust"]
+    assert d["alerts_raised"] == [] and d["alerts_cleared"] == [] and d["counts"][
+        "alerts_reworded"] == 1
+
+
+def test_a_finding_whose_only_change_is_its_evidence_label(monkeypatch):
+    from tumorkit.model import INFERENCE
+
+    stand_ins(monkeypatch, alerts={}, cards={}, findings={
+        2: [Finding("k", "Grade 2.", OBSERVED)], 3: [Finding("k", "Grade 2.", INFERENCE)]})
+    [c] = compare.compare(three(), 2, 3)["findings_changed"]
+    assert c["changed"] == ["evidence"] and c["whole"] is False
+
+
+@pytest.mark.parametrize("a, b", [(0, 2), (2, 9), ("2", 3), (True, 2), (None, None)])
+def test_a_version_the_file_does_not_have_gives_an_empty_comparison(a, b):
+    d = compare.compare(three(), a, b)
+    assert "this file has versions 1 to 3" in d["problem"]
+    assert set(d["counts"].values()) == {0} and d["entries_added"] == []
+    assert compare.summary_line(d).startswith("No comparison: this file has versions 1 to 3")
 
 
 def test_either_order_is_older_first(monkeypatch, d):
