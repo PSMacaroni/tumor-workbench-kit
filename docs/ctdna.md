@@ -31,10 +31,19 @@ and not this variant, says "not on the assay"; one that states nothing (a plasma
 "not found (no detection limit stated)". None of these counts toward a first appearance,
 clearance, low shedding or MR100.
 
-With no stated limit, a variant the assay reported is detected. The kit's 0.1% placeholder only
-qualifies it ("reported by the assay at 0.08%; below 0.1%, the kit's placeholder limit"). An entry
-cannot tell an assay's stated limit from one given with the route's `detection_limit` option at
-import: the route says so in a note.
+The kit never turns a call the assay made into "not detected". A call is a variant in `variants`
+(a VCF record that passed, a CSV row with detected yes). With no stated limit it is detected, and
+the kit's 0.1% placeholder only qualifies it ("reported by the assay at 0.08%; below 0.1%, the
+kit's placeholder limit"). Below the sample's stated limit it reads "detected; reported at 0.3%,
+below the stated limit of 0.5%": it is detected (no clearance, no MR100, no low shedding), but not
+informative, so its value is used for no trend, no molecular response band and no alert; the
+chart draws it as an open point. An entry cannot tell an assay's stated limit from one given with
+the route's `detection_limit` option at import (the page says "stated in the entry"); the route
+says so in a note.
+
+Plasma samples that share a date are never ordered against each other: each is read against the
+draws before that date, the latest date's samples are all "the latest" (alerts read every one),
+and a draw after two values on one date says "2 samples on <date>" instead of a trend.
 
 ## Calls (rules on observed values; thresholds are placeholders)
 
@@ -80,7 +89,9 @@ plasma. Breast: a new or rising ESR1 mutation while on an aromatase inhibitor (P
 both first-line advanced disease on an aromatase inhibitor with a CDK4/6 inhibitor; Schiavon 2015
 on the setting of first exposure). A row matches on the drug class and always says what else
 matched and what did not. An alert is raised only when the record also shows a CDK4/6 inhibitor
-given with the aromatase inhibitor and no stated adjuvant intent; otherwise it is a finding. Each
+given with the aromatase inhibitor and no stated intent whose text contains "adjuvant", in any
+case (so "Adjuvant", "neoadjuvant" and "adjuvant endocrine" exclude it; no intent recorded is not
+excluded and says so); otherwise it is a finding. Each
 match is set beside what the record shows (treatment that day, its stated intent, progression,
 how often plasma was drawn, the next treatment) and is labeled a hypothesis. The trial rows state
 the arms each trial randomised to and the progression-free survival it observed. Another cancer
@@ -110,10 +121,12 @@ Findings: `ctdna:<gene>:<change>` (the latest call of a draw that looked for it)
 fraction) or a percent column (`vaf_percent`, `vaf %`, `vaf pct`), and optionally `alt`, `depth`,
 `detected`, `detection_limit`, `assay`, `tumor_fraction`. A change is stored in the contract's form
 (`H1047R` and `p.His1047Arg` become `p.H1047R`; a `c.` change is kept); one that cannot be brought
-to it is refused. A fraction column with any value above 1 refuses the file, with the hint to name
-the column in percent; a percent value is divided by 100 and rounded (0.7% is 0.007); `<0.1%` is
-not detected below 0.001. `variants` holds only the rows detected against the date's limit; a row
-below it is tracked, not found. `depth` is kept on the tracked item. A row is refused for two
+to it is refused. A `vaf` or `detection_limit` column with any value above 1 refuses the file, with
+the hint to name the column in percent (every call rests on them); a `tumor_fraction` column with
+one is set aside with that reason and the rows are kept. A row with detected yes keeps its value
+below the limit too (only "<x" or 0 with yes is refused); a percent value is divided by 100 and rounded (0.7% is 0.007); `<0.1%` is
+not detected below 0.001. A row with no `detected` column is read against the date's limit: below
+it, the row is tracked, not found. `depth` is kept on the tracked item. A row is refused for two
 limits, tumor fractions or assays on one date, `alt` above `depth`, a percent and a fraction that
 disagree, or a `detected` that the value contradicts. At most 5,000 rows. Options: `assay`,
 `detection_limit` (the default for dates without one; a note says for how many dates it was

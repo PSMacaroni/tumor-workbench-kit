@@ -89,7 +89,8 @@ def test_the_example_route_through_the_workbench():
     assert calls(f, ESR) == ["not detected", "not detected", "new", "falling"]
     rows = ctdna.series(f)
     assert [r["pointer"] for r in rows if r["pointer"]] == [f"C{n}" for n in range(1, 9)]
-    assert rows[0]["therapy"] == ["Letrozole"] and rows[0]["limit_source"] == "assay"
+    assert rows[0]["therapy"] == ["Letrozole"]
+    assert rows[0]["limit_source"] == "stated in the entry"
     keys = {x.key for x in ctdna.findings(f)}
     assert {"ctdna:PIK3CA:p.H1047R", "ctdna:ch:DNMT3A:p.R882H",
             "ctdna:trigger:ESR1:p.Y537S:e0006",
@@ -120,15 +121,56 @@ def test_one_draw_and_an_undated_draw_left_out():
     assert ctdna.response(f) == [] and ctdna.summary(f)["count"] == 1
 
 
-def test_detection_at_a_stated_limit_and_below_it():
-    f = make(plasma("2026-01-05", {PIK: 0.001}), plasma("2026-02-05", {PIK: 0.0009}))
+def test_detection_at_a_stated_limit_and_not_found_below_it():
+    f = make(plasma("2026-01-05", {PIK: 0.001}), plasma("2026-02-05", {}, tracked=[PIK]))
     rows = rows_of(f, PIK)
     assert [r["detected"] for r in rows] == [True, False]
-    assert rows[1]["call"] == "not detected"
+    assert rows[1]["call"] == "not detected" and rows[1]["informative"]
     assert "below the stated detection limit" in rows[1]["rule"]
-    assert "reported at 0.09%" in rows[1]["rule"]
-    assert "1 of 2 consecutive covered draws below the limit needed" in rows[1]["rule"]
+    assert "1 of 2 consecutive informative draws below the limit needed" in rows[1]["rule"]
     assert ctdna.at_least(0.7 / 100, 0.007)  # a value at the limit by rounding is at it
+
+
+def vcf_like(date, vaf, limit=0.005):
+    """A plasma entry as the variants route writes it: no tracked list, the variant found."""
+    return Entry(kind="sequencing", name="Plasma VCF", date=date, workbench="ctdna",
+                 details={"sample": "P", "assay": "vcf", "panel": None, "rejected": 0,
+                          "sample_type": "plasma", "detection_limit": limit,
+                          "variants": [{"gene": PIK[0], "change": PIK[1], "vaf": vaf}]})
+
+
+def csv_draw(date, vaf, limit="0.005", baseline=None):
+    head = b"date,gene,change,vaf,detected,detection_limit\n"
+    rows = f"{date},PIK3CA,H1047R,{vaf},yes,{limit}\n"
+    if baseline:
+        rows = f"{baseline},PIK3CA,H1047R,0.01,yes,0.005\n" + rows
+    r = ctdna_csv.read(head + rows.encode())
+    assert not r.rejected
+    return r.entries
+
+
+@pytest.mark.parametrize("kind", ["vcf", "csv"])
+def test_a_call_the_assay_made_below_its_stated_limit_is_never_inverted(kind):
+    one = [vcf_like("2026-02-05", 0.003)] if kind == "vcf" else csv_draw("2026-02-05", 0.003)
+    f = make(tissue("2024-03-20", PIK), *one)
+    [r] = rows_of(f, PIK)
+    assert r["detected"] and not r["informative"] and r["call"] == ctdna.BELOW_LIMIT
+    assert "detected; reported at 0.3%, below the stated limit of 0.5%" in r["rule"]
+    assert ctdna.state(r) == "0.3%, below the stated limit of 0.5%"
+    assert ctdna.summary(f)["headline"].endswith("1 of 1 covered variants detected")
+    two = ([vcf_like("2026-01-05", 0.01), vcf_like("2026-02-05", 0.003)] if kind == "vcf"
+           else csv_draw("2026-02-05", 0.003, baseline="2026-01-05"))
+    g = make(tx("Drug A", "2026-01-10"), tissue("2024-03-20", PIK), *two)
+    assert calls(g, PIK) == ["detected", ctdna.BELOW_LIMIT]
+    [m] = band(g)
+    assert m["met"] == {} and m["band"].startswith("not computable")
+    assert not any("clearance of 1" in n for n in m["notes"])
+    assert ctdna.low_shedding(g) == [] and ctdna.shedding_unread(g) == []
+    assert ctdna.alerts(g) == []
+    # a detection after it is not a first appearance
+    h = make(*two, vcf_like("2026-03-05", 0.02, limit=0.001))
+    assert calls(h, PIK)[-1] == "detected"
+    assert "the last detection was below the stated limit" in rows_of(h, PIK)[-1]["rule"]
 
 
 def test_with_no_stated_limit_a_reported_variant_is_detected_and_qualified():
@@ -218,6 +260,13 @@ def test_without_a_treatment_it_is_only_a_change_between_draws():
     assert mr.text.startswith("Change between draws") and "MR90" not in mr.text
 
 
+def test_a_tumor_fraction_of_zero_without_treatment_is_only_a_change():
+    f = make(plasma("2026-01-05", {PIK: 0.01}, tf=0.04), plasma("2026-02-05", {PIK: 0.02}, tf=0.0))
+    [m] = band(f, "tumor fraction")
+    assert m["kind"] == "change between draws" and "MR50" not in m["band"]
+    assert m["band"].startswith("none estimated at the later draw; change between draws")
+
+
 def test_a_tumor_fraction_of_zero_is_none_estimated_not_a_fall():
     f = make(tx("Drug A", "2026-01-10"), plasma("2026-01-05", {PIK: 0.01}, tf=0.04),
              plasma("2026-02-05", {PIK: 0.02}, tf=0.0))
@@ -305,6 +354,50 @@ def test_the_trigger_alerts_only_in_the_trials_situation():
         assert not any(a.key.startswith("ctdna:trigger") for a in ctdna.alerts(no_alert))
     [t] = ctdna.triggers(esr1_rise(tx("Tamoxifen", "2025-01-01")))
     assert not t["class_match"] and "does not apply" in t["what"]
+
+
+@pytest.mark.parametrize("intent", ["Adjuvant", "ADJUVANT", "neoadjuvant", "adjuvant endocrine"])
+def test_any_stated_adjuvant_intent_excludes_the_trigger_alert(intent):
+    f = esr1_rise(tx("Letrozole with palbociclib", "2025-01-01", intent=intent))
+    [t] = ctdna.triggers(f)
+    assert t["class_match"] and not t["applies"] and f"stated intent {intent}" in t["what"]
+    assert not any(a.key.startswith("ctdna:trigger") for a in ctdna.alerts(f))
+
+
+def test_no_intent_recorded_is_not_excluded_and_says_so():
+    [t] = ctdna.triggers(esr1_rise(tx("Letrozole with palbociclib", "2025-01-01")))
+    assert t["applies"] and "intent not stated (not excluded)" in t["what"]
+
+
+def test_two_samples_on_the_latest_date_are_both_read_and_never_ordered():
+    f = make(tx("Letrozole with palbociclib", "2025-01-01"),
+             plasma("2026-01-05", {PIK: 0.01}, tracked=[PIK, ESR]),
+             plasma("2026-02-05", {PIK: 0.03}, tracked=[PIK, ESR]),
+             plasma("2026-02-05", {PIK: 0.002, ESR: 0.01}, tracked=[PIK, ESR]))
+    assert calls(f, PIK) == ["detected", "rising", "falling"]  # each against 2026-01-05 only
+    assert calls(f, ESR) == ["not detected", "not detected", "new"]
+    keys = {a.key for a in ctdna.alerts(f)}
+    assert {"ctdna:ESR1:p.Y537S:new", "ctdna:trigger:ESR1:p.Y537S"} <= keys
+    later = add_version(f, [plasma("2026-03-05", {PIK: 0.01})], now=NOW)
+    last = rows_of(later, PIK)[-1]
+    assert last["call"] == "detected" and "(2 samples on 2026-02-05)" in last["rule"]
+    assert "(2 samples)" in ctdna.summary(f)["headline"]
+    same = make(plasma("2026-01-05", {PIK: 0.01}), plasma("2026-01-05", {PIK: 0.001}))
+    assert ctdna.response(same) == []  # no baseline on the later draw's own date
+
+
+def test_shedding_left_out_where_not_detected_cannot_be_said():
+    f = make(tissue("2024-03-20", PIK), plasma("2026-01-05", {PIK: 0.01}),
+             plasma("2026-02-05", {}, tracked=[PIK], limit=None))
+    assert ctdna.low_shedding(f) == []
+    [u] = ctdna.shedding_unread(f)
+    assert u["date"] == "2026-02-05" and "not found (no detection limit stated)" in u["what"]
+
+
+def test_a_first_detection_after_a_draw_that_said_nothing():
+    f = make(plasma("2026-01-05", {}, tracked=[PIK], limit=None), plasma("2026-02-05", {PIK: 0.01}))
+    assert calls(f, PIK) == [ctdna.NOT_FOUND, "detected"]
+    assert rows_of(f, PIK)[1]["rule"] == "detected at the first informative draw"
 
 
 def test_another_cancer_has_no_triggers_and_no_marker():

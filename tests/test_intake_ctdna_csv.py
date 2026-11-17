@@ -128,13 +128,36 @@ def test_the_detected_column_and_its_agreement_with_the_vaf():
     r = route.read(rows("2026-01-05,PIK3CA,H1047R,,yes,0.001", "2026-01-05,ESR1,D538G,,no,0.001",
                         "2026-01-05,TP53,R175H,0.0005,yes,0.001",
                         "2026-01-05,AKT1,E17K,0.004,no,0.001", "2026-01-05,KRAS,G12D,,maybe,",
-                        "2026-01-05,BRCA2,K3326*,0.001,yes,0.001", head=head))
+                        "2026-01-05,BRCA2,K3326*,0.001,yes,0.001",
+                        "2026-01-05,NRAS,Q61K,<0.1%,yes,0.001", "2026-01-05,BRAF,V600E,0,yes,0.001",
+                        head=head))
     d = r.entries[0].details
-    assert [v["gene"] for v in d["variants"]] == ["PIK3CA", "BRCA2"]  # at the limit: detected
-    assert d["variants"][0]["vaf"] is None
+    # the file's own "yes" stands below the limit too (TP53): the workbench qualifies it
+    assert [(v["gene"], v["vaf"]) for v in d["variants"]] == [
+        ("PIK3CA", None), ("TP53", 0.0005), ("BRCA2", 0.001)]
     why = reasons(r)
-    assert "below the detection limit" in why["row 4"] and "at or above" in why["row 5"]
-    assert "not yes or no" in why["row 6"] and d["rejected"] == 3
+    assert "row 4" not in why and "at or above" in why["row 5"]
+    assert "not yes or no" in why["row 6"]
+    assert "vaf says not detected" in why["row 8"] and "vaf says not detected" in why["row 9"]
+    assert d["rejected"] == 4
+
+
+def test_a_detected_row_below_the_limit_alone_keeps_its_draw():
+    r = route.read(rows("2026-01-05,PIK3CA,H1047R,0.003,yes,0.005",
+                        head=b"date,gene,change,vaf,detected,detection_limit\n"))
+    assert not r.rejected and len(r.entries) == 1
+    d = r.entries[0].details
+    assert d["tracked"] == [{"gene": "PIK3CA", "change": "p.H1047R"}]
+    assert d["variants"][0]["vaf"] == 0.003
+
+
+def test_a_tumor_fraction_column_above_one_is_set_aside_and_the_rows_kept():
+    r = route.read(rows("2026-01-05,PIK3CA,H1047R,0.01,3", "2026-02-05,PIK3CA,H1047R,0.02,0.5",
+                        head=b"date,gene,change,vaf,tumor_fraction\n"), filename="x.csv")
+    assert len(r.entries) == 2 and all(e.details["tumor_fraction"] is None for e in r.entries)
+    [col] = r.rejected
+    assert col.what == "column 'tumor_fraction'" and "tumor_fraction_percent" in col.reason
+    assert not any("columns not read" in n for n in r.notes)
 
 
 def test_bad_rows_are_refused_with_the_row_and_the_reason():

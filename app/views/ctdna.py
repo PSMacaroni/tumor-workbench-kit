@@ -34,17 +34,24 @@ def render(file, store) -> None:
         return
     st.markdown("#### Allele fraction across draws")
     st.caption(f"{ui.evidence('observed')} allele fractions as each sample reports them; the file "
-               "stores fractions, the page shows percent. Only detected values are drawn.")
+               "stores fractions, the page shows percent. Only detected values are drawn; a value "
+               "the assay reported below its stated limit is drawn as an open point.")
     points = [{"date": show_date(file, r["date"]), "day": r["date"],
                "variant": f"{r['gene']} {r['change']}", "percent": 100 * r["vaf"],
-               "call": r["call"], "pointer": r["pointer"]}
+               "call": r["call"], "pointer": r["pointer"],
+               "reported": "below the stated limit" if r["call"] == ctdna.BELOW_LIMIT
+               else "at or above the limit, or none stated"}
               for r in rows if r["detected"] and r["vaf"] is not None]
     if points:
-        chart = alt.Chart(pd.DataFrame(points)).mark_line(point=True).encode(
+        base = alt.Chart(pd.DataFrame(points)).encode(
             x=alt.X("day:T", title="draw"), y=alt.Y("percent:Q", title="allele fraction, %"),
             color=alt.Color("variant:N", title="variant"),
-            tooltip=["date", "variant", "percent", "call", "pointer"])
-        st.altair_chart(chart, width="stretch")
+            tooltip=["date", "variant", "percent", "call", "reported", "pointer"])
+        dots = base.mark_point(size=60).encode(
+            fill=alt.condition(alt.datum.reported == "below the stated limit",
+                               alt.value("white"), alt.Color("variant:N")),
+            shape=alt.Shape("reported:N", title="reported"))
+        st.altair_chart(alt.layer(base.mark_line(), dots), width="stretch")
     else:
         st.caption("No detected allele fraction to draw.")
     st.markdown("#### Calls draw by draw")
@@ -110,10 +117,15 @@ def render(file, store) -> None:
             st.caption(" · ".join(ui.esc(s) for s in t["sources"]))
     st.markdown("#### Low shedding")
     shed = ctdna.low_shedding(file)
+    unread = ctdna.shedding_unread(file)
     if shed:
         st.markdown("\n".join(f"- {ui.esc(s['what'])}" for s in shed))
     else:
-        st.caption("Every draw that looked for a tumor-matched variant detected one.")
+        st.caption("No informative draw without a tumor-matched detection.")
+    if unread:
+        st.caption(f"{len(unread)} draw(s) left out as not informative: no tumor-matched variant "
+                   "was found there, but \"not detected\" could not be said.")
+        st.markdown("\n".join(f"- {ui.esc(s['what'])}" for s in unread))
     st.markdown("#### Against progression and the tumor marker")
     lag = ctdna.lead_lag(file)
     if lag:

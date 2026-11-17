@@ -149,9 +149,10 @@ def _at_least(x: float, limit: float) -> bool:
     return x >= limit or math.isclose(x, limit, rel_tol=1e-9, abs_tol=1e-15)
 
 
-def _percent_column(rows: list, cols: list, head: list, sep: str) -> str | None:
-    """Why the file is refused when a fraction column holds a value above 1 (it is likely in
-    percent), else None."""
+def _percent_columns(rows: list, cols: list, head: list, sep: str) -> list[tuple[int, str]]:
+    """(column index, why) for each fraction column that holds a value above 1 (it is likely
+    in percent)."""
+    out = []
     for i, (c, p) in enumerate(cols):
         if c not in FRACTIONS or p:
             continue
@@ -164,10 +165,11 @@ def _percent_column(rows: list, cols: list, head: list, sep: str) -> str | None:
             except ValueError:
                 continue  # the row is refused with its own reason
             if math.isfinite(x) and x > 1:
-                return (f"the column {head[i].strip()[:40]!r} holds fractions (0.005 is 0.5%), "
-                        f"but row {n} gives {cell[:40]!r}, above 1: if it holds percent, name it "
-                        f"{c}_percent")
-    return None
+                out.append((i, f"the column {head[i].strip()[:40]!r} holds fractions (0.005 is "
+                               f"0.5%), but row {n} gives {cell[:40]!r}, above 1: if it holds "
+                               f"percent, name it {c}_percent"))
+                break
+    return out
 
 
 def read(data, *, filename="", file=None, assay="", detection_limit=None, sample="") -> Result:
@@ -206,11 +208,16 @@ def read(data, *, filename="", file=None, assay="", detection_limit=None, sample
             return refused(filename, f"the column {c} is given twice")
     if len(rows) - 1 > MAX_ROWS:
         return refused(filename, f"more than {MAX_ROWS:,} rows: split the file")
-    why = _percent_column(rows, cols, head, sep)
-    if why:
-        return refused(filename, why)
     out = Result()
-    unknown = [h.strip()[:40] for h, (c, _) in zip(head, cols, strict=True) if h.strip() and not c]
+    for i, why in _percent_columns(rows, cols, head, sep):
+        if cols[i][0] != "tumor_fraction":  # every call rests on vaf and the limit
+            return refused(filename, why)
+        cols[i] = (None, False)  # the tumor fraction alone is set aside; the rows are kept
+        out.rejected.append(Rejected(f"column {head[i].strip()[:40]!r}", why))
+    names = [c for c, _ in cols]
+    set_aside = {r.what for r in out.rejected}
+    unknown = [h.strip()[:40] for h, (c, _) in zip(head, cols, strict=True)
+               if h.strip() and not c and f"column {h.strip()[:40]!r}" not in set_aside]
     if unknown:
         out.notes.append(f"columns not read: {', '.join(unknown)}")
     pcts = [h.strip()[:40] for h, (_, p) in zip(head, cols, strict=True) if p]
@@ -283,9 +290,7 @@ def _detected(r: dict, limit) -> bool | str:
     if said in YES:
         if r["below"] or vaf == 0:
             return "detected yes, but the vaf says not detected"
-        if vaf is not None and limit is not None and not _at_least(vaf, limit):
-            return f"detected yes, but the vaf {vaf:g} is below the detection limit {limit:g}"
-        return True
+        return True  # the file's own call stands, below the limit too: the workbench qualifies it
     if said:
         if vaf and limit is not None and _at_least(vaf, limit):
             return (f"detected no, but the vaf {vaf:g} is at or above the detection limit "
