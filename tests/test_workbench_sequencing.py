@@ -1,4 +1,6 @@
-from tumorkit.model import OBSERVED, Entry, add_version, new_file
+import dataclasses
+
+from tumorkit.model import HYPOTHESIS, INFERENCE, OBSERVED, Entry, add_version, new_file
 from tumorkit.workbench import sequencing
 
 NOW = "2026-01-01T00:00:00+00:00"
@@ -59,15 +61,16 @@ def test_variants_are_grouped_across_samples_in_date_order():
     assert pik["samples"] == ["S1", "S2"] and pik["vafs"] == [0.31, 0.28]
     assert pik["first_seen"] == "2026-01-10" and pik["last_seen"] == "2026-06-10"
     keys = {x.key for x in sequencing.WORKBENCH.findings(two_samples())}
-    assert keys == {"seq:PIK3CA:p.H1047R", "seq:ESR1:p.Y537S"}
+    assert {k for k in keys if not k.startswith("seq:pathway:")} == {
+        "seq:PIK3CA:p.H1047R", "seq:ESR1:p.Y537S"}
 
 
 def test_a_consequence_is_written_with_spaces_and_stored_as_the_file_spells_it():
     v = {**variant("PIK3CA", "p.H1047R", 0.31), "consequence": "Missense_Mutation"}
     f = add_version(new_file("P-0001", "Example", "breast", now=NOW),
                     [sample("S1", "2026-01-10", [v])], "v", now=NOW)
-    texts = [x.text for x in sequencing.WORKBENCH.findings(f)]
-    texts += sequencing.WORKBENCH.summary(f)["lines"]
+    texts = [x.text for x in sequencing.WORKBENCH.findings(f) if x.key == "seq:PIK3CA:p.H1047R"]
+    texts += sequencing.WORKBENCH.summary(f)["lines"][:1]
     assert all("Missense Mutation" in t and "_" not in t for t in texts)
     assert f.active[0].details["variants"][0]["consequence"] == "Missense_Mutation"
 
@@ -75,3 +78,161 @@ def test_a_consequence_is_written_with_spaces_and_stored_as_the_file_spells_it()
 def test_a_gene_the_first_panel_did_not_cover_lowers_the_trust():
     a = sequencing.WORKBENCH.alerts(two_samples(first_panel=["PIK3CA", "TP53"]))[0]
     assert a.trust == "weak" and "did not cover ESR1" in a.why_trust
+
+
+# ------------------------------------------------------------------ wave 2: sequencing in depth
+
+def typed(name, day, variants, sample_type="", **details):
+    e = sample(name, day, variants, panel=details.pop("panel", None))
+    extra = {"sample_type": sample_type} if sample_type else {}
+    return dataclasses.replace(e, details={**e.details, **extra, **details})
+
+
+def reads(gene, change, alt, depth):
+    return {"gene": gene, "change": change, "consequence": "missense",
+            "vaf": round(alt / depth, 4), "alt": alt, "depth": depth}
+
+
+def evidence(source, ref, **details):
+    return Entry(kind="evidence", name=f"{source} {ref}", workbench="evidence",
+                 details={"source": source, "ref": ref, "statement": "synthetic item",
+                          **details})
+
+
+def build(*entries, cancer="breast"):
+    f = new_file("P-0001", "Example", cancer, now=NOW)
+    return add_version(f, list(entries), "v", now=NOW) if entries else f
+
+
+def test_variants_carry_sample_types_read_counts_and_intervals():
+    f = build(typed("T1", "2026-01-10", [reads("PIK3CA", "p.H1047R", 30, 100)], "tissue"),
+              typed("P1", "2026-03-10", [variant("PIK3CA", "p.H1047R", 0.02)], "plasma"))
+    v = sequencing.variants(f)[0]
+    assert v["sample_types"] == ["tissue", "plasma"] and v["alts"] == [30, None]
+    assert v["depths"] == [100, None] and v["intervals"][1] is None
+    lo, hi = v["intervals"][0]
+    assert lo < 0.3 < hi
+    found = next(x for x in sequencing.WORKBENCH.findings(f) if x.key == "seq:PIK3CA:p.H1047R")
+    assert found.detail["value"] == 0.02 and "uncertainty" not in found.detail
+
+
+def test_a_variant_first_seen_in_plasma_is_left_to_the_ctdna_workbench():
+    f = build(typed("T1", "2026-01-10", [variant("PIK3CA", "p.H1047R", 0.3)], "tissue"),
+              typed("P1", "2026-06-10", [variant("ESR1", "p.Y537S", 0.01)], "plasma"),
+              typed("T2", "2026-07-10", [variant("TP53", "p.R175H", 0.2)]))  # not stated counts
+    assert [a.key for a in sequencing.WORKBENCH.alerts(f)] == ["seq:TP53:p.R175H:new"]
+    first_plasma = build(typed("P0", "2025-12-01", [variant("ESR1", "p.Y537S", 0.01)], "plasma"),
+                         typed("T1", "2026-01-10", [variant("PIK3CA", "p.H1047R", 0.3)]))
+    assert sequencing.WORKBENCH.alerts(first_plasma) == []  # the first tissue sample is T1
+
+
+def test_the_ladder_has_five_rungs_from_the_files_evidence_entries():
+    f = build(typed("T1", "2026-01-10", [reads("ESR1", "p.Y537S", 18, 160)], "tissue"),
+              evidence("civic", "EID1", level="B", significance="resistance",
+                       direction="supports", profile="ESR1 Y537S", citation="Synthetic 2020",
+                       about={"gene": "ESR1", "change": "p.Y537S", "cancer": "breast",
+                              "drug": "Letrozole"}),
+              evidence("civic", "EID2", level="A", significance="sensitivity/response",
+                       about={"gene": "ESR1", "change": "p.Y537S", "cancer": "breast",
+                              "drug": "Fulvestrant"}),
+              evidence("vep", "ESR1:p.Tyr537Ser", consequence="missense_variant"))
+    rungs = sequencing.ladder(f, "ESR1", "p.Y537S")
+    assert [r["rung"] for r in rungs] == [1, 2, 3, 4, 5]
+    assert [r["evidence"] for r in rungs] == [OBSERVED, HYPOTHESIS, INFERENCE, HYPOTHESIS,
+                                              HYPOTHESIS]
+    assert "18 of 160 reads" in rungs[0]["lines"][0] and "2026-01-10" in rungs[0]["lines"][0]
+    assert [i["ref"] for i in rungs[1]["items"]] == ["EID2", "EID1"]
+    assert rungs[2]["status"] == "present" and "missense variant" in rungs[2]["lines"][0]
+    assert [i["ref"] for i in rungs[3]["items"]] == ["EID2"]
+    assert [i["ref"] for i in rungs[4]["items"]] == ["EID1"]
+    assert any("PADA-1" in line for line in rungs[4]["lines"])  # breast watch row for ESR1
+    assert all(r["strengthen"] for r in rungs)
+    other = build(typed("T1", None, [variant("ESR1", "p.Y537S", 0.1)]), cancer="colorectal")
+    empty = sequencing.ladder(other, "ESR1", "p.Y537S")
+    assert all(r["status"] == "none" for r in empty[1:]) and empty[4]["literature"] == []
+    assert sequencing.ladder(build(), "ESR1", "p.Y537S")[0]["status"] == "none"
+
+
+def test_the_watchlist_follows_the_recorded_treatments():
+    letrozole = Entry(kind="treatment", name="Letrozole", date="2026-01-01",
+                      workbench="treatment", details={"drugs": ["letrozole", "palbociclib"]})
+    f = build(letrozole, evidence("civic", "EID9", level="C", significance="resistance",
+                                  about={"gene": "ESR1", "cancer": "breast", "drug": "Letrozole"},
+                                  citation="Synthetic 2021", url="https://civicdb.org/evidence/9"))
+    w = sequencing.watchlist(f)
+    assert w["evidence"] == HYPOTHESIS and w["note"] is None
+    sources = [r["source"] for r in w["rows"]]
+    assert any("PADA-1" in s for s in sources) and any("SERENA-6" in s for s in sources)
+    assert any(s.startswith("CIViC EID9") for s in sources)
+    assert w["rows"][0]["under"] == "letrozole (aromatase inhibitor)"
+    assert sequencing.watchlist(build(letrozole, cancer="colorectal"))["rows"] == []
+    assert sequencing.watchlist(build())["note"] == "no treatment recorded in this file"
+
+
+def test_the_longitudinal_grid_says_not_detected_only_where_the_sample_looked():
+    f = build(typed("T1", "2026-01-10", [reads("PIK3CA", "p.H1047R", 30, 100)], "tissue",
+                    panel=["ESR1", "PIK3CA"]),
+              typed("P1", "2026-03-10", [variant("ESR1", "p.Y537S", 0.01)], "plasma",
+                    tracked=[{"gene": "ESR1", "change": "p.Y537S"},
+                             {"gene": "PIK3CA", "change": "p.H1047R"}]),
+              typed("T2", "2026-06-10", [variant("TP53", "p.R175H", 0.2)]))
+    lon = sequencing.longitudinal(f)
+    assert [s["sample_type"] for s in lon["samples"]] == ["tissue", "plasma", ""]
+    cells = {r["gene"]: [c["state"] for c in r["cells"]] for r in lon["rows"]}
+    assert cells["PIK3CA"] == ["detected", "not detected", "blank"]   # T2's panel not stated
+    assert cells["ESR1"] == ["not detected", "detected", "blank"]
+    assert cells["TP53"] == ["blank", "blank", "detected"]
+    assert lon["rows"][0]["cells"][0]["lo"] < 0.3 and "never absent" in lon["rule"]
+    assert any("not directly comparable" in n for n in lon["notes"])
+    assert sequencing.longitudinal(build())["rows"] == []
+
+
+def test_copy_number_burden_and_pathways_become_findings_and_alerts():
+    cn = Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
+               details={"sample": "CN1", "assay": "SEG file", "variants": [], "ploidy": 4.0,
+                        "copy_number": [{"gene": "ERBB2", "copies": 8},
+                                        {"gene": "CDKN2A", "call": -2},
+                                        {"gene": "GENE_Z", "copies": 20},
+                                        {"gene": "GENE_Y", "copies": 1},
+                                        {"gene": "PTEN", "copies": 1},
+                                        {"gene": "AKT1", "copies": 1}]})
+    t = typed("T1", "2026-01-10", [reads("PIK3CA", "p.H1047R", 30, 100)], "tissue",
+              assay="whole exome", counts={"records": 90, "passed": 76, "protein_altering": 1})
+    f = build(t, cn)
+    keys = {x.key for x in sequencing.WORKBENCH.findings(f)}
+    assert {"seq:cn:ERBB2", "seq:cn:CDKN2A", "seq:cn:PTEN", "seq:burden:T1",
+            "seq:pathway:PI3K / AKT / mTOR"} <= keys
+    assert "seq:cn:GENE_Z" not in keys  # not a gene of interest: counted in the view only
+    alerts = {a.key: a for a in sequencing.WORKBENCH.alerts(f)}
+    assert set(alerts) == {"seq:cn:ERBB2:2", "seq:cn:CDKN2A:-2", "seq:ploidy:CN1"}
+    assert alerts["seq:cn:ERBB2:2"].threshold.kind == "placeholder"
+    assert alerts["seq:cn:CDKN2A:-2"].threshold is None  # the file's own call
+    assert alerts["seq:cn:ERBB2:2"].trust == "weak"  # median rule 1 against a stated 4
+    assert alerts["seq:ploidy:CN1"].evidence == INFERENCE
+    burden = next(x for x in sequencing.WORKBENCH.findings(f) if x.key == "seq:burden:T1")
+    assert burden.evidence == INFERENCE and abs(burden.detail["value"] - 2.0) < 1e-9
+    assert sequencing.WORKBENCH.summary(f)["headline"].startswith("1 variant in 1 sample")
+    assert sequencing.WORKBENCH.summary(build(cn))["headline"] == "Copy number in 1 sample"
+    crc = build(cn, cancer="colorectal")  # no pathway rows; genes of interest only from variants
+    assert [a.key for a in sequencing.WORKBENCH.alerts(crc)] == ["seq:ploidy:CN1"]
+    assert not any(x.key.startswith("seq:pathway") for x in sequencing.WORKBENCH.findings(crc))
+
+
+def test_withdrawn_entries_older_versions_and_hand_edited_details():
+    f = two_samples()
+    gone = add_version(f, withdraw=["e0001"], event="withdrawn", now=NOW)
+    assert sequencing.WORKBENCH.alerts(gone) == []
+    assert [a.key for a in sequencing.WORKBENCH.alerts(gone.at(2))] == ["seq:ESR1:p.Y537S:new"]
+    odd = Entry(kind="sequencing", name="odd", date="2026-08-01", id="e9999", details={
+        "variants": [{"gene": "X", "change": "p.A1B", "vaf": "high", "alt": "3", "depth": -1},
+                     {"gene": 5}, "text"], "panel": "PIK3CA", "tracked": "x",
+        "copy_number": "none", "sample_type": 7, "counts": {"records": 1}})
+    last = f.versions[-1]  # a hand-edited entry the model would refuse: the functions answer
+    f2 = dataclasses.replace(f, entries=f.entries + (odd,), versions=f.versions[:-1] + (
+        dataclasses.replace(last, entry_ids=last.entry_ids + ("e9999",)),))
+    for fn in (sequencing.variants, sequencing.longitudinal, sequencing.watchlist,
+               sequencing.WORKBENCH.findings, sequencing.WORKBENCH.alerts,
+               sequencing.WORKBENCH.summary):
+        fn(f2)
+    assert sequencing.ladder(f2, "X", "p.A1B")[0]["status"] == "observed"
+    assert all(isinstance(m["rule"], str) for m in sequencing.methods())

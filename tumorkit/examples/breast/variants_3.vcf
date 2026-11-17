@@ -1,0 +1,14 @@
+##fileformat=VCFv4.2
+##source=Synthetic example, written by hand for the kit; not a real patient's calls
+##reference=file:///references/GRCh38.fa
+##tumor_sample=SYN-BREAST-001-T3
+##INFO=<ID=CSQ,Number=.,Type=String,Description="Consequence annotations from Ensembl VEP. Format: Allele|Consequence|IMPACT|SYMBOL|HGVSp|CANONICAL">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths for the ref and alt alleles">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Read depth">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	SYN-BREAST-001-N	SYN-BREAST-001-T3
+3	179234297	.	A	G	60	PASS	CSQ=G|missense_variant|MODERATE|PIK3CA|ENSP00000263967.3:p.His1047Arg|YES	GT:AD:DP	0/0:120,0:120	0/1:131,49:180
+10	8069470	.	T	A	55	PASS	CSQ=A|missense_variant|MODERATE|GATA3|ENSP00000368632.3:p.Met294Lys|YES	GT:AD:DP	0/0:110,0:110	0/1:126,44:170
+6	151842200	.	A	G	50	PASS	CSQ=G|missense_variant|MODERATE|ESR1|ENSP00000206249.3:p.Asp538Gly|YES	GT:AD:DP	0/0:100,0:100	0/1:142,18:160
+17	7675088	.	C	T	20	low_depth	CSQ=T|missense_variant|MODERATE|TP53|ENSP00000269305.4:p.Arg175His|YES	GT:AD:DP	0/0:30,0:30	0/1:9,2:11
+12	25245350	.	C	T	45	PASS	CSQ=T|synonymous_variant|LOW|KRAS|ENSP00000256078.5:p.Gly12=|YES	GT:AD:DP	0/0:90,0:90	0/1:80,20:100

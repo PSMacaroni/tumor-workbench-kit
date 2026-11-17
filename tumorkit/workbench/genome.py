@@ -1,0 +1,485 @@
+"""The genome views of the sequencing workbench, for any cancer: copy-number calls and the
+landscape, two ploidy estimates side by side, mutational burden, allele fractions with their
+interval and the clonal range, the pathway map, the evidence entries a variant has, and a plain
+word search over them.
+
+Every function takes what a file holds, reads ``details`` with ``.get`` and type checks, and
+never raises on a hand-edited entry. Adapted from MuFFLe++ ``workbench/genome.py`` (MIT):
+``cn_call``, ``ploidy_check``, ``landscape``, ``burden``, ``allele_fractions``, ``pathway_map``,
+``pathway_summary`` and ``search``, generalized from one TCGA bundle to the kit's entries.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import statistics
+
+from tumorkit import dna, genesets
+from tumorkit.model import (
+    HYPOTHESIS,
+    INFERENCE,
+    LITERATURE,
+    OBSERVED,
+    PLACEHOLDER,
+    PatientFile,
+    Source,
+    finite,
+    whole,
+)
+from tumorkit.workbench.sequencing_data import PATHWAY_SAYS
+
+CALLS = {-2: "deep deletion", -1: "loss", 0: "neutral", 1: "gain", 2: "amplification"}
+ALTERED = (-2, -1, 1, 2)
+DEEP_DELETION = Source(LITERATURE, "deep deletion = no copy of the gene left (0 copies): "
+                                   "Van Loo et al. PNAS 2010;107:16910-16915, "
+                                   "doi 10.1073/pnas.1009843107")
+LOSS_GAIN = Source(PLACEHOLDER, "loss = fewer copies than the ploidy, gain = more but fewer than "
+                                "twice it; MuFFLe++'s rule, not calibrated")
+AMPLIFICATION = Source(PLACEHOLDER, "amplification = at least twice the ploidy, by analogy with "
+                                    "the ASCO/CAP HER2 in situ hybridization ratio of 2.0 (a "
+                                    "breast guideline); not validated on copy-number calls")
+LEVELS = Source(LITERATURE, "five levels in the format of GISTIC's thresholded calls: Mermel et "
+                            "al. Genome Biol 2011;12:R41, doi 10.1186/gb-2011-12-4-r41; the "
+                            "cutoffs are the kit's, not GISTIC's")
+MEDIAN_RULE = ("the median of the gene-level copy numbers, rounded, at least 1 (MuFFLe++'s "
+               "rule; a placeholder estimate of ploidy)")
+PLOIDY_RATIO = 1.5
+PLOIDY_SOURCE = Source(PLACEHOLDER, f"two ploidy estimates disagree when one is {PLOIDY_RATIO:g} "
+                                    "times the other or more; not calibrated")
+EXOME_MB = 38.0
+EXOME_SOURCE = Source(LITERATURE, "38 Mb as the size of the exome: Chalmers et al. Genome Med "
+                                  "2017;9:34, doi 10.1186/s13073-017-0424-2 (TCGA exomes)")
+KEYNOTE_RATE = 10.0
+KEYNOTE_SOURCE = Source(LITERATURE, "10 mutations per Mb on FoundationOne CDx in ten non-breast "
+                                    "cohorts: Marabelle et al. Lancet Oncol 2020;21:1353-1365, "
+                                    "doi 10.1016/S1470-2045(20)30445-9; shown, never applied")
+PATHWAY_NOTE = ("A grouping of genes by pathway from the sources listed; arrows of signaling are "
+                "not drawn. Hypothesis: a hit on a pathway is not proof the pathway is active in "
+                "this tumor.")
+AM_LIMITS = ("AlphaMissense has not been validated for, and is not approved for, any clinical "
+             "use (its authors); it predicts pathogenicity, not somatic oncogenicity.")
+CN_WORDS = {"amplified": {2}, "amplification": {2}, "deleted": {-2}, "deep deletion": {-2},
+            "deletion": {-2}, "loss": {-1, -2}, "lost": {-1, -2}, "gain": {1, 2},
+            "gained": {1, 2}}
+
+
+def _d(entry) -> dict:
+    d = getattr(entry, "details", None)
+    return d if isinstance(d, dict) else {}
+
+
+def sample_name(entry) -> str:
+    """The sample a sequencing entry names, else the entry's name."""
+    s = _d(entry).get("sample")
+    return s if isinstance(s, str) and s.strip() else str(getattr(entry, "name", ""))
+
+
+def _list(d: dict, key: str) -> list:
+    value = d.get(key)
+    return [x for x in value if isinstance(x, dict)] if isinstance(value, (list, tuple)) else []
+
+
+def good_variants(entry) -> list[dict]:
+    """An entry's variants that have a text gene and change (a hand-edited one may not)."""
+    return [v for v in _list(_d(entry), "variants")
+            if isinstance(v.get("gene"), str) and isinstance(v.get("change"), str)]
+
+
+def _fraction(x, top_open=False) -> float | None:
+    return x if finite(x) and 0 < x and (x < 1 if top_open else x <= 1) else None
+
+
+# --------------------------------------------------------------------------- copy number
+
+def _half_up(x) -> int:
+    """``x`` rounded with halves up (2.5 -> 3), not Python's halves to even."""
+    return math.floor(x + 0.5)
+
+
+def cn_call(copies, ploidy) -> int | None:
+    """The copy-number call of one gene against the tumor's ploidy, both rounded to whole
+    numbers (ploidy at least 1): -2 deep deletion (0 copies), -1 loss, 0 neutral, 1 gain, 2
+    amplification (at least twice the ploidy). None when either number is unusable."""
+    if not (finite(copies) and copies >= 0 and finite(ploidy) and ploidy > 0):
+        return None
+    c, p = _half_up(copies), max(1, _half_up(ploidy))
+    if c == 0:
+        return -2
+    if c < p:
+        return -1
+    if c == p:
+        return 0
+    return 1 if c < 2 * p else 2
+
+
+def _copies(g: dict):
+    c = g.get("copies")
+    return c if finite(c) and c >= 0 else None
+
+
+def _file_call(g: dict):
+    c = g.get("call")
+    return c if isinstance(c, int) and not isinstance(c, bool) and -2 <= c <= 2 else None
+
+
+def median_ploidy(entry) -> int | None:
+    """MuFFLe++'s median rule: the median gene-level copy number, rounded, at least 1."""
+    copies = [c for g in _list(_d(entry), "copy_number") if (c := _copies(g)) is not None]
+    return max(1, _half_up(statistics.median(copies))) if copies else None
+
+
+def ploidy_of(entry) -> tuple:
+    """(ploidy, where it comes from): the entry's stated ploidy, else the median rule, else
+    (None, "")."""
+    stated = _d(entry).get("ploidy")
+    if finite(stated) and 0 < stated <= 10:
+        src = _d(entry).get("estimates_source")
+        return stated, "stated" + (f" ({src[:60]})" if isinstance(src, str) and src else "")
+    med = median_ploidy(entry)
+    return (med, "median rule") if med is not None else (None, "")
+
+
+def ploidy_check(entry) -> dict | None:
+    """The median rule's ploidy against the ploidy the entry states; None without both. When one
+    is ``PLOIDY_RATIO`` times the other or more, every call by the rule is in doubt."""
+    stated, med = _d(entry).get("ploidy"), median_ploidy(entry)
+    if med is None or not (finite(stated) and 0 < stated <= 10):
+        return None
+    ratio = max(med, stated) / min(med, stated)
+    off = ratio >= PLOIDY_RATIO
+    return {"median": med, "stated": stated, "ratio": round(ratio, 2), "disagree": off,
+            "source": PLOIDY_SOURCE, "evidence": INFERENCE,
+            "text": f"ploidy {med:g} by the median rule against {stated:g} as stated"
+                    + (f" ({ratio:.1f}-fold): calls relative to the median rule are in doubt"
+                       if off else "")}
+
+
+def _chrom_rank(chrom) -> tuple:
+    c = chrom.strip() if isinstance(chrom, str) else ""
+    c = c[3:] if c.lower().startswith("chr") else c
+    if c.isdigit():
+        return (int(c), "")
+    return ({"X": 23, "Y": 24, "M": 25, "MT": 25}.get(c.upper(), 26 if c else 99), c)
+
+
+def landscape(entry) -> list[dict]:
+    """One row per gene of the entry's ``copy_number`` in genome order (genes with no position
+    last, in file order): copies (observed), the call the file states (observed, it wins) or the
+    rule's call from copies and ploidy (placeholder cutoffs), and log2 of copies over ploidy."""
+    ploidy, pfrom = ploidy_of(entry)
+    rows = []
+    for i, g in enumerate(_list(_d(entry), "copy_number")):
+        if not isinstance(g.get("gene"), str) or not g["gene"].strip():
+            continue
+        copies, stated = _copies(g), _file_call(g)
+        rule = cn_call(copies, ploidy)
+        call = stated if stated is not None else rule
+        start = g.get("start") if whole(g.get("start")) else None
+        chrom = g.get("chrom") if isinstance(g.get("chrom"), str) else ""
+        rows.append({
+            "gene": g["gene"], "chrom": chrom, "start": start, "copies": copies,
+            "ploidy": ploidy, "ploidy_from": pfrom, "call": call,
+            "call_text": CALLS.get(call, "not called"),
+            "call_from": "file" if stated is not None else "rule" if rule is not None else "",
+            "rule_call": rule,
+            "log2": (round(math.log2(max(copies, 0.25) / ploidy), 3)
+                     if copies is not None and ploidy else None),
+            "evidence": OBSERVED, "_order": (_chrom_rank(chrom), start is None, start or 0, i)})
+    rows.sort(key=lambda r: r.pop("_order"))
+    return rows
+
+
+def threshold(row: dict) -> Source | None:
+    """The source of a landscape row's call: None for the file's own call (observed)."""
+    if row.get("call_from") != "rule":
+        return None
+    return {-2: DEEP_DELETION, 2: AMPLIFICATION}.get(row.get("call"), LOSS_GAIN)
+
+
+def segments(entry) -> list[dict]:
+    """The entry's well-formed segments in genome order: chrom, start, end (1-based, both
+    inside), log2, copies."""
+    out = []
+    for s in _list(_d(entry), "segments"):
+        if not (isinstance(s.get("chrom"), str) and whole(s.get("start"))
+                and whole(s.get("end")) and 1 <= s["start"] <= s["end"]):
+            continue
+        lg, cp = s.get("log2"), s.get("copies")
+        out.append({"chrom": s["chrom"], "start": s["start"], "end": s["end"],
+                    "log2": lg if finite(lg) else None,
+                    "copies": cp if finite(cp) and cp >= 0 else None})
+    return sorted(out, key=lambda s: (_chrom_rank(s["chrom"]), s["start"]))
+
+
+# --------------------------------------------------------------------------- burden
+
+def _territory(d: dict) -> tuple:
+    """(megabases, source): the territory the entry states (no source: the import's own
+    statement), else 38 Mb when the assay names an exome, else (None, None)."""
+    mb = d.get("territory_mb")
+    if finite(mb) and mb > 0:
+        return mb, None
+    assay = d.get("assay") if isinstance(d.get("assay"), str) else ""
+    if re.search(r"\bexome\b|\bWES\b", assay, re.I):
+        return EXOME_MB, EXOME_SOURCE
+    return None, None
+
+
+def burden(entry) -> dict:
+    """The mutation burden of one sequencing entry: the observed counts (records, calls that
+    passed the caller's filters, protein-altering ones kept) and, when the assay's territory is
+    known (the entry's ``territory_mb``, else 38 Mb for an exome), the rate per Mb (a model
+    inference: it depends on the caller's filters and the territory). KEYNOTE-158's 10 per Mb is
+    shown beside it, never applied."""
+    d = _d(entry)
+    c = d.get("counts")
+    if not (isinstance(c, dict) and all(whole(c.get(k)) for k in
+                                        ("records", "passed", "protein_altering"))):
+        return {"measured": False, "sample": sample_name(entry),
+                "note": "the file does not state how many calls it held: no burden"}
+    mb, src = _territory(d)
+    rate = c["passed"] / mb if mb else None
+    where = ("the territory the import states" if src is None and mb else
+             "the exome estimate" if mb else "")
+    text = (f"{c['passed']} of {c['records']} calls passed the caller's filters, "
+            f"{c['protein_altering']} protein-altering kept")
+    text += (f": {rate:.2f} per Mb over {mb:g} Mb ({where})" if rate is not None else
+             "; no rate: the assay's territory is not stated")
+    return {"measured": True, "sample": sample_name(entry), "records": c["records"],
+            "passed": c["passed"], "protein_altering": c["protein_altering"],
+            "territory_mb": mb, "territory_source": src, "rate": rate,
+            "reference": {"rate": KEYNOTE_RATE, "source": KEYNOTE_SOURCE},
+            "evidence": {"count": OBSERVED, "rate": INFERENCE}, "text": text,
+            "uncertainty": "the rate depends on the caller's filters and the territory; rates "
+                           "from different assays are not comparable"}
+
+
+# --------------------------------------------------------------------------- allele fractions
+
+def _cn_for(file: PatientFile, entry) -> dict:
+    """gene -> copies: the entry's own copy number, else the latest copy-number entry of the same
+    sample."""
+    own = {r["gene"]: r["copies"] for r in landscape(entry) if r["copies"] is not None}
+    if own:
+        return own
+    name = sample_name(entry)
+    for e in reversed(dna.samples(file)):
+        if e is not entry and _list(_d(e), "copy_number") and sample_name(e) == name:
+            return {r["gene"]: r["copies"] for r in landscape(e) if r["copies"] is not None}
+    return {}
+
+
+def allele_fractions(file: PatientFile, entry) -> list[dict]:
+    """Each variant of one sequencing entry: read counts and allele fraction (observed), its 95%
+    Wilson interval, the purity, the gene's copies, the clonal range and how the fraction sits in
+    it, and the cancer cell fraction (model inferences: they assume the gene's copy number holds
+    at the variant, one mutant copy and diploid normal cells)."""
+    d = _d(entry)
+    plasma = dna.sample_type(entry) == "plasma"
+    purity = _fraction(d.get("purity"))
+    cn = _cn_for(file, entry)
+    out = []
+    for v in good_variants(entry):
+        alt, depth = v.get("alt"), v.get("depth")
+        reads = whole(alt) and whole(depth) and alt <= depth and depth > 0
+        vaf = alt / depth if reads else (v["vaf"] if finite(v.get("vaf"))
+                                         and 0 <= v["vaf"] <= 1 else None)
+        iv = dna.wilson(alt, depth) if reads else None
+        copies = cn.get(v["gene"])
+        rng = None if plasma else dna.clonal_range(purity, copies)
+        if plasma:
+            fit = "not assessed: a plasma sample (cell-free DNA, not a share of tumor cells)"
+        elif purity is None or copies is None or iv is None:
+            fit = "not assessed: " + ", ".join(w for w, missing in (
+                ("purity not stated", purity is None), ("copies at the gene not stated",
+                                                        copies is None),
+                ("read counts not stated", iv is None)) if missing)
+        elif iv[1] < rng[0]:
+            fit = "below the clonal range: possibly subclonal, or less tumor at this spot"
+        elif iv[0] > rng[1]:
+            fit = "above the clonal range: the purity or copy-number estimate may be off here"
+        else:
+            fit = "within the clonal range"
+        cell = (None if plasma or copies is None or vaf is None
+                else dna.ccf(vaf, purity, copies) if copies >= 1 else None)
+        out.append({"gene": v["gene"], "change": v["change"], "alt": alt if reads else None,
+                    "depth": depth if reads else None, "vaf": vaf,
+                    "lo": iv[0] if iv else None, "hi": iv[1] if iv else None,
+                    "purity": purity, "copies": copies, "clonal_range": rng, "fit": fit,
+                    "ccf": cell,
+                    "evidence": {"reads": OBSERVED, "interval": INFERENCE, "fit": INFERENCE},
+                    "assumptions": "Wilson 95% interval; ABSOLUTE relation (Carter et al. 2012):"
+                                   " the gene's copy number at the variant, normal cells "
+                                   "diploid, one mutant copy for the cell fraction"})
+    return out
+
+
+# --------------------------------------------------------------------------- pathways
+
+def latest_cn(file: PatientFile) -> dict:
+    """gene -> landscape row, from the active entries with copy number in date order (a later
+    sample's row replaces an earlier one's)."""
+    out = {}
+    for e in dna.samples(file):
+        for r in landscape(e):
+            out[r["gene"]] = r | {"entry_id": e.id, "sample": sample_name(e)}
+    return out
+
+
+def pathway_map(file: PatientFile) -> list[dict]:
+    """Per pathway of the file's cancer (``tumorkit.genesets.PATHWAYS``; none for a cancer with
+    no row): each gene "mutated" (a sequenced variant), its copy-number call when altered, "not
+    altered" when a test covered it with neither, else "not measured" (unknown, never normal),
+    with the sources and what each reports. A hypothesis: the grouping is the papers'."""
+    sets = genesets.PATHWAYS.get(file.cancer, {})
+    if not isinstance(sets, dict) or not sets:
+        return []
+    tests = [e for e in dna.samples(file) if not dna.is_copy_number(e)]
+    hits: dict[str, list[str]] = {}
+    for e in tests:
+        for v in good_variants(e):
+            names = hits.setdefault(v["gene"], [])
+            if f"{v['gene']} {v['change']}" not in names:
+                names.append(f"{v['gene']} {v['change']}")
+    any_gene = any(_d(e).get("panel") is None for e in tests)
+    panels = {g for e in tests if isinstance(_d(e).get("panel"), (list, tuple))
+              for g in _d(e)["panel"] if isinstance(g, str)}
+    cn = latest_cn(file)
+    says = dict(PATHWAY_SAYS.get(file.cancer, {}))
+    out = []
+    for name, pw in sets.items():
+        nodes = []
+        for g in pw.get("genes", ()):
+            r = cn.get(g)
+            marks = (["mutated"] if g in hits else []) + (
+                [r["call_text"]] if r and r["call"] in ALTERED else [])
+            measured = g in hits or any_gene or g in panels or r is not None
+            nodes.append({"gene": g, "status": marks[0] if marks else
+                          "not altered" if measured else "not measured", "statuses": marks,
+                          "variants": hits.get(g, []), "copies": r["copies"] if r else None,
+                          "call": r["call_text"] if r else None})
+        said = dict(says.get(name, ()))
+        out.append({
+            "pathway": name, "genes": nodes, "evidence": HYPOTHESIS,
+            "altered": [f"{n['gene']} ({', '.join(n['statuses'])})" for n in nodes
+                        if n["statuses"]],
+            "unknown": [n["gene"] for n in nodes if n["status"] == "not measured"],
+            "sources": [genesets.reference(k) | {"says": said.get(k, "")}
+                        for k in pw.get("sources", ()) if genesets.reference(k)]})
+    return out
+
+
+# --------------------------------------------------------------------------- evidence entries
+
+def civic_entries(file: PatientFile) -> list[dict]:
+    """The active CIViC evidence entries of the file's cancer (or with no cancer named), as
+    their details plus the entry id."""
+    out = []
+    for e in file.active:
+        d = _d(e)
+        about = d.get("about") if isinstance(d.get("about"), dict) else {}
+        cancer = about.get("cancer", "")
+        if (e.kind == "evidence" and d.get("source") == "civic" and isinstance(cancer, str)
+                and cancer.strip().lower() in ("", file.cancer)
+                and isinstance(about.get("gene"), str)):
+            out.append({**d, "about": about, "entry_id": e.id})
+    return out
+
+
+def civic_items(file: PatientFile, gene: str, change: str | None = None) -> list[dict]:
+    """CIViC items about ``gene``: with ``change``, those asked for this change or for the gene
+    as a whole (``about.change`` empty); without it, every item of the gene."""
+    out = []
+    for i in civic_entries(file):
+        if i["about"].get("gene") != gene:
+            continue
+        asked = i["about"].get("change", "")
+        if change is None or asked in ("", change):
+            out.append(i)
+    return sorted(out, key=lambda i: ("ABCDE".find(str(i.get("level") or "?")) % 6,
+                                      str(i.get("ref", ""))))
+
+
+def vep_item(file: PatientFile, gene: str, change: str) -> dict | None:
+    """The latest active Ensembl VEP entry for this variant, matched by its HGVS name."""
+    from tumorkit.evidence import hgvs  # another part's package: imported when needed
+    try:  # hgvs raises KeyError for a letter that is no amino acid (p.A1B): reported to the lead
+        name = hgvs(gene, change) if isinstance(gene, str) and isinstance(change, str) else None
+    except (KeyError, TypeError):
+        name = None
+    found = None
+    for e in file.active:
+        d = _d(e)
+        if (name and e.kind == "evidence" and d.get("source") == "vep"
+                and d.get("ref") == name):
+            found = {**d, "entry_id": e.id}
+    return found
+
+
+def vep_lines(item: dict) -> list[str]:
+    """One line for the consequence, one per score VEP returned (type-checked)."""
+    cons = item.get("consequence") if isinstance(item.get("consequence"), str) else "?"
+    impact = item.get("impact") if isinstance(item.get("impact"), str) else ""
+    lines = [f"consequence: {cons.replace('_', ' ')}" + (f", impact {impact}" if impact else "")
+             + ", Ensembl VEP"]
+    scores = item.get("scores") if isinstance(item.get("scores"), dict) else {}
+    for name, s in scores.items():
+        if isinstance(s, dict) and finite(s.get("score")):
+            call = s.get("call") if isinstance(s.get("call"), str) else ""
+            lines.append(f"{str(name)[:40]}: {s['score']:.3f}" + (f" ({call[:40]})" if call else "")
+                         + " (model inference; not approved for clinical use)")
+    if "AlphaMissense" in scores:
+        lines.append(AM_LIMITS)
+    return lines
+
+
+# --------------------------------------------------------------------------- search
+
+def search(file: PatientFile, query) -> dict:
+    """Plain-word search over the genome views and the variants: "amplified", "deleted", "loss",
+    "gain"; "burden" or "tmb"; "level A" or "resistance" (CIViC items saved in the file); a
+    pathway ("PI3K pathway"); a gene symbol. A query nothing answers gets a note saying so."""
+    out = {"variants": [], "genes": [], "pathways": [], "burden": [], "evidence": [],
+           "note": None}
+    q = query.strip().lower()[:80] if isinstance(query, str) else ""
+    if not q:
+        return out
+    cn = latest_cn(file)
+    tests = [e for e in dna.samples(file) if not dna.is_copy_number(e)]
+    found = {(v["gene"], v["change"]): v for e in tests for v in good_variants(e)}
+    if q in CN_WORDS:
+        out["genes"] = [r for r in cn.values() if r["call"] in CN_WORDS[q]]
+        if not cn:
+            out["note"] = "no copy number in this file: the copy-number view cannot answer that"
+        elif not out["genes"]:
+            out["note"] = f"no measured gene is {q} here"
+        return out
+    if "burden" in q or q in ("tmb", "mutation load"):
+        out["burden"] = [b for b in (burden(e) for e in tests) if b["measured"]]
+        if not out["burden"]:
+            out["note"] = "no sample states its call counts: the burden is unknown"
+        return out
+    level = re.fullmatch(r"level ?([a-e])", q)
+    if level or q in ("resistance", "sensitivity"):
+        items = [i for g in {g for g, _ in found} for i in civic_items(file, g)]
+        out["evidence"] = [i for i in items if (
+            str(i.get("level", "")).lower() == level.group(1) if level
+            else q in str(i.get("significance", "")).lower())]
+        if not out["evidence"]:
+            out["note"] = "no CIViC item saved in this file answers that (lookups are on Evidence)"
+        return out
+    pq = q.removesuffix(" pathway").strip()
+    names = [p["pathway"] for p in pathway_map(file)]
+    out["pathways"] = [p for p in names if pq in p.lower() or any(
+        pq == w.strip().lower() for w in re.split(r"[/,]| and ", p))]
+    sym = q.upper()
+    out["variants"] = [v for (g, _), v in found.items() if g == sym]
+    out["genes"] = [cn[sym]] if sym in cn else []
+    sets = genesets.PATHWAYS.get(file.cancer, {})
+    out["pathways"] += [p for p in names if sym in sets.get(p, {}).get("genes", ())
+                        and p not in out["pathways"]]
+    if not (out["variants"] or out["genes"] or out["pathways"]):
+        out["note"] = (f"{query.strip()[:40]!r} is not a variant, copy-number gene or pathway in "
+                       "this file; a gene no test covered is unknown here, not normal")
+    return out

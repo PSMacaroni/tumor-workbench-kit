@@ -130,3 +130,102 @@ def test_the_date_follows_the_files_dates_rule():
     assert variants.ADAPTER.accepts("s.maf", b"")
     assert variants.ADAPTER.accepts("x", b"##fileformat=VCFv4.2")
     assert not variants.ADAPTER.accepts("labs.csv", b"date,analyte")
+
+
+# ------------------------------------------------------------------ wave 2: read counts and keys
+
+PIK = "G|missense_variant|MODERATE|PIK3CA|ENSP2:p.His1047Arg|YES"
+ESR = "G|missense_variant|MODERATE|ESR1|ENSP3:p.Tyr537Ser|YES"
+TP5 = "G|missense_variant|MODERATE|TP53|ENSP4:p.Arg175His|YES"
+
+
+def two_col(*records, header=CSQ, extra=()):
+    cols = COLS.replace("\tTUMOR", "\tNORMAL\tTUMOR")
+    return "\n".join(["##fileformat=VCFv4.2", *extra, header, cols, *records]).encode()
+
+
+def fmt(csq, fmt_keys, normal, tumor, alts="G", filt="PASS"):
+    return f"3\t1\t.\tA\t{alts}\t50\t{filt}\tCSQ={csq}\t{fmt_keys}\t{normal}\t{tumor}"
+
+
+def test_a_vcf_reads_ad_and_dp_of_the_named_tumor_column():
+    data = two_col(fmt(PIK, "GT:AD:DP", "0/0:50,0:50", "0/1:70,30:100"),
+                   fmt(ESR, "GT:AF", "0/0:0", "0/1:0.12"),
+                   fmt(TP5, "GT:AD", "0/0:40,0", "0/1:30,10", alts="G,T"),
+                   fmt(TP5.replace("TP53", "AKT1"), "GT:AD:DP", ".", "0/1:10,20:15"),
+                   fmt(TP5.replace("TP53", "GATA3"), "GT:AF", ".", "0/1:12"),
+                   fmt(TP5.replace("TP53", "CDH1"), "GT:AD", ".", "0/1:x,3"),
+                   fmt(PIK.replace("PIK3CA", "KRAS"), "GT", ".", "0/1", filt="lowqual"),
+                   extra=("##reference=file:///refs/GRCh38.fa",))
+    r = variants.read(data, tumor_sample="TUMOR")
+    e = r.entries[0]
+    by = {v["gene"]: v for v in e.details["variants"]}
+    assert (by["PIK3CA"]["alt"], by["PIK3CA"]["depth"], by["PIK3CA"]["vaf"]) == (30, 100, 0.3)
+    assert (by["ESR1"]["alt"], by["ESR1"]["vaf"]) == (None, 0.12)       # AF: a fraction
+    assert by["TP53"]["vaf"] is None and any("multi-allelic" in n for n in r.notes)
+    why = {x.what: x.reason for x in r.rejected}
+    assert "read counts 20 of 15" in why["row 8"]
+    assert "outside 0 to 1" in why["row 9"] and "percent" in why["row 9"]
+    assert "not two read counts" in why["row 10"] and "FILTER" in why["row 11"]
+    assert e.name == "TUMOR" and e.details["genome_build"] == "GRCh38"
+    assert e.details["counts"] == {"records": 7, "passed": 6, "protein_altering": 3}
+    named = variants.read(two_col(fmt(PIK, "GT:AD", "0/0:9,0", "0/1:9,1"),
+                                  extra=("##tumor_sample=TUMOR",)))
+    assert named.entries[0].details["variants"][0]["alt"] == 1
+    unnamed = variants.read(two_col(fmt(PIK, "GT:AD", "0/0:9,0", "0/1:9,1")), filename="t.vcf")
+    assert unnamed.entries == [] and "option tumor_sample" in unnamed.rejected[0].reason
+    wrong = variants.read(two_col(fmt(PIK, "GT", ".", ".")), tumor_sample="BLOOD")
+    assert "not a column" in wrong.rejected[0].reason
+
+
+def test_strelka_tier_counts_are_not_read_and_said_so():
+    data = vcf(f"3\t1\t.\tA\tG\t50\tPASS\tCSQ={PIK}\tDP:AU:CU:GU:TU\t90:0,0:0,0:30,31:0,0")
+    r = variants.read(data)
+    assert r.entries[0].details["variants"][0]["vaf"] is None
+    assert any("Strelka" in n for n in r.notes)
+
+
+def test_a_maf_reads_ref_plus_alt_when_it_has_no_depth_and_its_build():
+    head = ("Hugo_Symbol\tVariant_Classification\tHGVSp_Short\tTumor_Sample_Barcode\t"
+            "t_alt_count\tt_ref_count\tNCBI_Build")
+    data = "\n".join([head, "PIK3CA\tMissense_Mutation\tp.H1047R\tS1\t25\t75\tGRCh37",
+                      "ESR1\tMissense_Mutation\tp.Y537S\tS1\t5\t\tGRCh37"]).encode()
+    e = variants.read(data).entries[0]
+    assert [(v["alt"], v["depth"], v["vaf"]) for v in e.details["variants"]] == [
+        (25, 100, 0.25), (None, None, None)]
+    assert e.details["genome_build"] == "GRCh37"
+    assert e.details["counts"] == {"records": 2, "passed": 2, "protein_altering": 2}
+
+
+def test_the_options_fill_the_new_keys_and_plasma_opens_the_ctdna_workbench():
+    maf = variants.ADAPTER.example
+    e = variants.read(maf, sample_type="plasma", site="blood", territory_mb=1.2).entries[0]
+    assert e.workbench == "ctdna" and e.details["sample_type"] == "plasma"
+    assert (e.details["site"], e.details["territory_mb"]) == ("blood", 1.2)
+    t = variants.read(maf, sample_type="tissue").entries[0]
+    assert t.workbench == "sequencing" and "site" not in t.details
+    assert "sample_type" not in variants.read(maf).entries[0].details  # not stated
+    for bad, words in (({"sample_type": "urine"}, "not one of"),
+                       ({"territory_mb": 0}, "above 0"), ({"territory_mb": "nan"}, "above 0")):
+        r = variants.read(maf, filename="x.maf", **bad)
+        assert r.entries == [] and words in r.rejected[0].reason
+    names = [o.name for o in variants.ADAPTER.options]
+    assert names == ["sample_type", "site", "territory_mb", "tumor_sample"]
+
+
+def test_an_empty_panel_is_not_stated_and_keeps_every_gene():
+    from tumorkit.model import add_version
+    e = variants.read(variants.ADAPTER.example, panel=set()).entries[0]
+    assert e.details["panel"] is None and len(e.details["variants"]) == 2
+    add_version(new_file("T-1", "x", "breast"), [e], "v")  # the model accepts it
+
+
+def test_the_size_limit_and_a_large_file_stay_fast():
+    from tumorkit.intake import MAX_BYTES
+    big = variants.read(b"#" * (MAX_BYTES + 1), filename="big.maf")
+    assert big.entries == [] and "too large" in big.rejected[0].reason
+    long = "x" * 200_000
+    r = variants.read(vcf(f"3\t1\t.\tA\tG\t50\tPASS\tCSQ={PIK}\tGT:AF\t0/1:{long}"))
+    assert "is not a number" in r.rejected[0].reason and len(r.rejected[0].reason) < 120
+    r = variants.read(vcf(f"3\t1\t.\tA\tG\t50\tPASS\tCSQ={PIK}\tGT:AD\t0/1:{long},1"))
+    assert "not two read counts" in r.rejected[0].reason

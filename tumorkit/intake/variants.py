@@ -1,9 +1,16 @@
 """Sequencing results: an annotated VCF (VEP's CSQ or SnpEff's ANN) or a MAF, plain or gzip, as
-one sequencing entry holding its protein-altering variants. ``panel=None`` keeps every gene; a set
-keeps that panel. Each record not kept is refused with the reason and counted in
-``details["rejected"]``. A VCF keeps PASS calls only; a MAF is taken as filtered by its pipeline.
-Genes and protein changes are read from the annotation, never called here. Adapted from MuFFLe++
-``parse_variants``, ``_vcf``, ``_pick``, ``_maf``, ``short_change`` and ``_unzip``.
+one sequencing entry holding its protein-altering variants. ``panel=None`` (or an empty panel)
+keeps every gene and writes the panel as not stated; a set keeps that panel. Each record not kept
+is refused with the reason and counted in ``details["rejected"]``; ``details["counts"]`` holds the
+records read, those that passed the caller's filters and the protein-altering ones kept. A VCF
+keeps PASS calls only; a MAF is taken as filtered by its pipeline. Genes and protein changes are
+read from the annotation, never called here.
+
+Read counts: a VCF's FORMAT ``AD`` (ref,alt) and ``DP`` of the tumor column (else ``AF``, a
+fraction); the tumor column is the only sample, else the ``tumor_sample`` option, else the
+``##tumor_sample=`` header. A MAF's ``t_alt_count`` with ``t_depth``, else ``t_ref_count +
+t_alt_count``. Adapted from MuFFLe++ ``parse_variants``, ``_vcf``, ``_pick``, ``_maf``,
+``short_change`` and ``_unzip``.
 """
 
 from __future__ import annotations
@@ -17,6 +24,7 @@ import zlib
 from tumorkit.intake import (
     MAX_BYTES,
     Adapter,
+    Option,
     Rejected,
     Result,
     check_size,
@@ -25,7 +33,7 @@ from tumorkit.intake import (
     register,
     resolve_when,
 )
-from tumorkit.model import Entry
+from tumorkit.model import MAX_READS, SAMPLE_TYPES, Entry, finite
 
 KEY = "variants"
 MAX_RECORDS = 20_000
@@ -43,6 +51,8 @@ AA3 = {"Ala": "A", "Arg": "R", "Asn": "N", "Asp": "D", "Cys": "C", "Gln": "Q", "
 ANN_FIELDS = {"gene": 3, "consequence": 1, "hgvsp": 10}  # SnpEff's fixed ANN layout
 CSQ_NEEDS = ("SYMBOL", "Consequence", "HGVSp")
 VCF_COLUMNS = ["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"]
+STRELKA = ("TIR", "TAR", "AU", "CU", "GU", "TU")  # tier counts, not read
+BUILDS = (("GRCh38", r"grch38|hg38|\b38\b"), ("GRCh37", r"grch37|hg19|hs37|\bb37\b|\b37\b"))
 EXAMPLE = (b"#Synthetic example, written by hand; not a real patient's calls.\n"
            b"Hugo_Symbol\tVariant_Classification\tHGVSp_Short\tTumor_Sample_Barcode\tt_alt_count"
            b"\tt_depth\n"
@@ -59,6 +69,13 @@ def short_change(hgvsp: str) -> str | None:
     return "p." + re.sub("|".join(AA3), lambda m: AA3[m.group()], p)
 
 
+def build_name(text) -> str:
+    """"GRCh38" or "GRCh37" from a reference path or build name (hg38, hg19, b37, 37), else
+    ""."""
+    t = str(text or "").lower()[:300]
+    return next((name for name, pattern in BUILDS if re.search(pattern, t)), "")
+
+
 def _unzip(data: bytes) -> str:
     """The text, gunzipped when it is gzip (read no further than the size limit)."""
     check_size(data)
@@ -71,19 +88,49 @@ def _unzip(data: bytes) -> str:
     return decode(data)
 
 
+def _options(sample_type, site, territory_mb, tumor_sample) -> dict:
+    """The options as details keys; raises ValueError with the reason for one that is wrong."""
+    out = {}
+    if sample_type not in (None, ""):
+        if sample_type not in SAMPLE_TYPES:
+            raise ValueError(f"sample type {str(sample_type)[:40]!r} is not one of "
+                             f"{', '.join(SAMPLE_TYPES)}")
+        out["sample_type"] = sample_type
+    if site not in (None, ""):
+        if not isinstance(site, str):
+            raise ValueError("the site must be text")
+        out["site"] = site.strip()[:120]
+    if territory_mb not in (None, ""):
+        try:
+            mb = float(territory_mb)
+        except (TypeError, ValueError, OverflowError):
+            mb = float("nan")
+        if not (finite(mb) and mb > 0):
+            raise ValueError(f"territory {str(territory_mb)[:40]!r} is not a number of megabases "
+                             "above 0")
+        out["territory_mb"] = mb
+    if tumor_sample is not None and not isinstance(tumor_sample, str):
+        raise ValueError("the tumor sample must be text")
+    return out
+
+
 def read(data, *, filename="", file=None, panel=None, date=None, day=None, month=None,
-         sample="") -> Result:
-    """One sequencing entry, each record not kept refused with its row (the line in the file)."""
+         sample="", sample_type="", site="", territory_mb=None, tumor_sample="") -> Result:
+    """One sequencing entry, each record not kept refused with its row (the line in the file).
+    A plasma sample opens the ctDNA workbench."""
     try:
         when = resolve_when(file, date=date, day=day, month=month)
+        extra = _options(sample_type, site, territory_mb, tumor_sample)
         lines = _unzip(data).splitlines()
         vcf = bool(lines) and lines[0].startswith("##fileformat=VCF")
-        named, rows = (_vcf if vcf else _maf)(lines, None if panel is None else set(panel))
+        keep = set(panel) if panel else None  # an empty panel is not stated: every gene
+        got = (_vcf(lines, keep, (tumor_sample or "").strip()) if vcf else _maf(lines, keep))
     except ValueError as err:
         return refused(filename, str(err))
+    rows = got["rows"]
     if not rows:
         return refused(filename, "the file has a header but no variant records")
-    out, seen, kept = Result(), {}, []
+    out, seen, kept = Result(notes=list(got["notes"])), {}, []
     for r in rows:
         if "reason" not in r and r["variant"] in seen:
             r = {"row": r["row"], "reason": f"{r['variant']} repeats row {seen[r['variant']]}"}
@@ -92,19 +139,82 @@ def read(data, *, filename="", file=None, panel=None, date=None, day=None, month
             continue
         seen[r["variant"]] = r["row"]
         kept.append({k: r[k] for k in ("gene", "change", "consequence", "vaf", "alt", "depth")})
-    base, fmt = os.path.basename(filename), "VCF" if vcf else "MAF"
+    base, fmt, named = os.path.basename(filename), "VCF" if vcf else "MAF", got["named"]
+    details = {"sample": sample or named or "", "assay": f"{fmt} file",
+               "panel": None if keep is None else sorted(keep), "variants": kept,
+               "rejected": len(out.rejected),
+               "counts": {"records": got["records"], "passed": got["passed"],
+                          "protein_altering": len(kept)}, **extra}
+    if got["build"]:
+        details["genome_build"] = got["build"]
     out.entries.append(Entry(
         kind="sequencing", name=sample or named or "sample not named in the file",
         result=", ".join(f"{v['gene']} {v['change']}" for v in kept)
-        or "no protein-altering variant kept", date=when, workbench="sequencing",
-        source=f"{KEY}: {base}" if base else KEY,
-        details={"sample": sample or named or "", "assay": f"{fmt} file",
-                 "panel": None if panel is None else sorted(panel), "variants": kept,
-                 "rejected": len(out.rejected)}))
+        or "no protein-altering variant kept", date=when,
+        workbench="ctdna" if extra.get("sample_type") == "plasma" else "sequencing",
+        source=f"{KEY}: {base}" if base else KEY, details=details))
     return out
 
 
-def _vcf(lines: list[str], panel: set[str] | None) -> tuple[str, list[dict]]:
+def _int(text):
+    """A read count from a VCF or MAF cell: a whole number from 0 to MAX_READS, else None."""
+    t = str(text).strip()
+    return int(t) if t.isdigit() and len(t) <= 10 and int(t) <= MAX_READS else None
+
+
+def _tumor_column(lines: list[str], samples: list[str], named: str) -> int | None:
+    """The index of the tumor sample among the VCF's sample columns; None with no columns."""
+    if named:
+        if named not in samples:
+            raise ValueError(f"the tumor sample {named[:40]!r} is not a column of the VCF "
+                             f"({', '.join(s[:40] for s in samples[:4]) or 'none'})")
+        return samples.index(named)
+    if len(samples) <= 1:
+        return 0 if samples else None
+    stated = next((ln.split("=", 1)[1].strip() for ln in lines
+                   if ln.startswith("##tumor_sample=")), "")
+    if stated in samples:
+        return samples.index(stated)
+    raise ValueError(f"the VCF holds {len(samples)} samples ({', '.join(samples[:3])[:80]}): name "
+                     "the tumor sample (option tumor_sample)")
+
+
+def _reads(fmt: str, cell: str, alts: str, notes: set) -> tuple:
+    """(alt, depth, vaf, reason): the tumor column's read counts, or the allele fraction AF,
+    or why the record is refused; Nones when the column states none."""
+    keys, vals = fmt.split(":"), cell.split(":")
+    value = dict(zip(keys, vals, strict=False))
+    if "," in alts:
+        notes.add("multi-allelic records: their read counts are not read")
+        return None, None, None, None
+    ad = value.get("AD", ".")
+    if ad not in ("", "."):
+        parts = [_int(x) for x in ad.split(",")]
+        if len(parts) != 2 or None in parts:
+            return None, None, None, f"AD {ad[:40]!r} is not two read counts (ref,alt)"
+        depth = _int(value["DP"]) if value.get("DP", ".") not in ("", ".") else sum(parts)
+        alt = parts[1]
+        if depth is None or depth == 0 or alt > depth:
+            return None, None, None, (f"read counts {alt} of {depth}: an allele fraction needs "
+                                      "0 to depth alt reads and a depth above 0")
+        return alt, depth, None, None
+    af = value.get("AF", ".")
+    if af not in ("", "."):
+        try:
+            x = float(af)
+        except ValueError:
+            return None, None, None, f"AF {af[:40]!r} is not a number"
+        if not (finite(x) and 0 <= x <= 1):
+            return None, None, None, (f"AF {af[:40]} is outside 0 to 1: a VCF's AF is a "
+                                      "fraction (the column may be in percent)")
+        return None, None, round(x, 4), None
+    if any(k in keys for k in STRELKA):
+        notes.add("Strelka tier counts (TIR/TAR, AU/CU/GU/TU) are not read: allele fractions "
+                  "left empty")
+    return None, None, None, None
+
+
+def _vcf(lines: list[str], panel: set[str] | None, tumor_sample: str) -> dict:
     csq = next((ln for ln in lines if ln.startswith("##INFO=<ID=CSQ,")), None)
     if csq:
         fmt = csq.split("Format: ")[-1].split('"')[0].split("|")
@@ -124,19 +234,24 @@ def _vcf(lines: list[str], panel: set[str] | None) -> tuple[str, list[dict]]:
     if head is None or lines[head].split("\t")[:8] != VCF_COLUMNS:
         raise ValueError("the VCF has no tab-separated header line " + " ".join(VCF_COLUMNS))
     samples = lines[head].split("\t")[9:]
-    out = []
+    col = _tumor_column(lines[:head], samples, tumor_sample)
+    reference = next((ln.split("=", 1)[1] for ln in lines[:head]
+                      if ln.startswith("##reference=")), "")
+    out, notes, records, passed = [], set(), 0, 0
     for n, line in enumerate(lines[head + 1:], start=head + 2):
         if not line.strip():
             continue
-        if len(out) >= MAX_RECORDS:
+        records += 1
+        if records > MAX_RECORDS:
             raise ValueError(f"more than {MAX_RECORDS:,} variant records: filter the file first")
         f = line.split("\t")
         if len(f) < 8:
             out.append({"row": n, "reason": "fewer than the 8 VCF columns"})
             continue
         if f[6] not in ("PASS", "."):
-            out.append({"row": n, "reason": f"FILTER is {f[6]}: only PASS calls are kept"})
+            out.append({"row": n, "reason": f"FILTER is {f[6][:40]}: only PASS calls are kept"})
             continue
+        passed += 1
         info = dict(kv.partition("=")[::2] for kv in f[7].split(";"))
         if key not in info:
             out.append({"row": n, "reason": f"no {key} annotation on this record"})
@@ -146,12 +261,19 @@ def _vcf(lines: list[str], panel: set[str] | None) -> tuple[str, list[dict]]:
                  "canonical": canonical is not None and p[canonical:canonical + 1] == ["YES"]}
                 for p in (a.split("|") for a in info[key].split(","))
                 if len(p) > max(idx.values())]
-        # ponytail: allele fraction not read from a VCF (callers store it differently)
-        out.append(_pick(n, anns, panel, None, None))
-    return ", ".join(samples), out
+        alt = depth = vaf = reason = None
+        if col is not None and len(f) > 9 + col:
+            alt, depth, vaf, reason = _reads(f[8], f[9 + col], f[4], notes)
+        if reason:
+            out.append({"row": n, "reason": reason})
+            continue
+        out.append(_pick(n, anns, panel, alt, depth, vaf))
+    named = samples[col] if col is not None else ""
+    return {"named": named, "rows": out, "records": records, "passed": passed,
+            "build": build_name(reference), "notes": sorted(notes)}
 
 
-def _pick(n: int, anns: list[dict], panel: set[str] | None, alt, depth) -> dict:
+def _pick(n: int, anns: list[dict], panel: set[str] | None, alt, depth, vaf=None) -> dict:
     """A record's variant: its first protein-altering annotation (on the panel, when there is one)
     with a protein change, the canonical transcript first; else the reason it is not kept."""
     genes = list(dict.fromkeys(a["gene"] for a in anns if a["gene"]))
@@ -159,8 +281,8 @@ def _pick(n: int, anns: list[dict], panel: set[str] | None, alt, depth) -> dict:
     if not genes:
         return {"row": n, "reason": "no gene in the annotation"}
     if not on:
-        return {"row": n, "reason": f"{', '.join(genes)}: not on the panel "
-                                    f"({', '.join(sorted(panel))})"}
+        return {"row": n, "reason": f"{', '.join(genes)[:80]}: not on the panel "
+                                    f"({', '.join(sorted(panel))[:120]})"}
     altering = [a for a in on if set(a["consequence"].split("&")) & PROTEIN_ALTERING]
     if not altering:
         return {"row": n, "reason": f"{on[0]['gene']} {on[0]['consequence'] or 'no consequence'}"
@@ -171,12 +293,29 @@ def _pick(n: int, anns: list[dict], panel: set[str] | None, alt, depth) -> dict:
         return {"row": n, "reason": f"{altering[0]['gene']}: no protein change (HGVSp) in the "
                                     "annotation"}
     a, change = named[0], short_change(named[0]["hgvsp"])
-    vaf = round(alt / depth, 4) if alt is not None and depth else None
+    vaf = round(alt / depth, 4) if alt is not None and depth else vaf
     return {"row": n, "gene": a["gene"], "change": change, "variant": f"{a['gene']} {change}",
             "consequence": a["consequence"], "vaf": vaf, "alt": alt, "depth": depth}
 
 
-def _maf(lines: list[str], panel: set[str] | None) -> tuple[str, list[dict]]:
+def _maf_reads(r: dict) -> tuple:
+    """(alt, depth): ``t_depth``, else ``t_ref_count + t_alt_count``; (None, None) when the
+    columns are absent or empty; a count that is not a whole number gives (-1, depth)."""
+    raw_alt = r.get("t_alt_count", "").strip()
+    if raw_alt in ("", "NA", "."):
+        return None, None
+    alt = _int(raw_alt)
+    raw, ref = r.get("t_depth", "").strip(), r.get("t_ref_count", "").strip()
+    if raw not in ("", "NA", "."):
+        depth = _int(raw)
+    elif ref not in ("", "NA", "."):
+        depth = None if _int(ref) is None or alt is None else _int(ref) + alt
+    else:
+        return None, None  # no depth column: the allele fraction is not stated
+    return (-1 if alt is None else alt), depth
+
+
+def _maf(lines: list[str], panel: set[str] | None) -> dict:
     body = [(n, ln) for n, ln in enumerate(lines, start=1) if ln.strip() and ln[0] != "#"]
     head = body[0][1].split("\t") if body else []
     hgvsp = "HGVSp_Short" if "HGVSp_Short" in head else "HGVSp"
@@ -194,11 +333,8 @@ def _maf(lines: list[str], panel: set[str] | None) -> tuple[str, list[dict]]:
     out = []
     for n, r in records:
         cls, gene = r.get("Variant_Classification", ""), r.get("Hugo_Symbol", "")
-        try:
-            alt, depth = int(r["t_alt_count"]), int(r["t_depth"])
-        except (KeyError, ValueError):
-            alt = depth = None
-        if alt is not None and (depth == 0 or not 0 <= alt <= depth):
+        alt, depth = _maf_reads(r)
+        if alt is not None and (depth is None or depth == 0 or not 0 <= alt <= depth):
             out.append({"row": n, "reason": f"read counts {alt} of {depth}: an allele fraction "
                                             "needs 0 to depth alt reads and a depth above 0"})
             continue
@@ -208,7 +344,9 @@ def _maf(lines: list[str], panel: set[str] | None) -> tuple[str, list[dict]]:
                          "consequence": "missense_variant" if cls in MAF_ALTERING else cls}],
                     panel, alt, depth)
         out.append(row | {"consequence": cls} if "variant" in row else row)
-    return (samples[0] if samples else ""), out
+    build = next((b for _, r in records if (b := build_name(r.get("NCBI_Build", "")))), "")
+    return {"named": samples[0] if samples else "", "rows": out, "records": len(records),
+            "passed": len(records), "build": build, "notes": []}
 
 
 def _accepts(filename: str, head: bytes) -> bool:
@@ -221,4 +359,12 @@ ADAPTER = register(Adapter(
     KEY, "Sequencing results (VCF or MAF)", _accepts, read, example=EXAMPLE,
     example_name="tumor.maf",
     about="an annotated VCF (VEP or SnpEff) or a MAF, plain or gzip: one sequencing entry with "
-          "its protein-altering variants; every gene kept unless a panel is given"))
+          "its protein-altering variants and read counts; every gene kept unless a panel is "
+          "given",
+    options=(
+        Option("sample_type", "Sample type", "choice", SAMPLE_TYPES,
+               help="empty: not stated (never read as tissue); plasma opens the ctDNA workbench"),
+        Option("site", "Body site of the sample"),
+        Option("territory_mb", "Territory the assay covers (megabases)", "number",
+               help="for a burden rate; an assay named as an exome is read as 38 Mb"),
+        Option("tumor_sample", "Tumor sample column (a VCF with several samples)"))))

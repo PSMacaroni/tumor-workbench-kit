@@ -1,0 +1,280 @@
+"""Copy number: a segment file or a gene-level table, plain or gzip, as one sequencing entry with
+no variants (a copy-number test, not a variant test that found nothing).
+
+Segment files: IGV/DNAcopy ``.seg`` (``ID, chrom, loc.start, loc.end, num.mark, seg.mean``), GDC
+Copy Number Segment (``GDC_Aliquot, Chromosome, Start, End, Num_Probes, Segment_Mean``), both
+read as log2 ratios of tumor to normal; GDC ASCAT segments (``Chromosome, Start, End,
+Copy_Number, ...``), read as total copies. Gene level: GDC gene-level copy number (``gene_id,
+gene_name, chromosome, start, end, copy_number, ...``), total copies; cBioPortal discrete copy
+number, wide (``Hugo_Symbol`` [, ``Entrez_Gene_Id``] and one sample column) or long
+(``Hugo_Symbol, Sample_Id, Value``), calls from -2 to 2 as in GISTIC.
+
+Positions are read as the file gives them (1-based, start and end inside the segment); a
+``chr`` prefix is dropped. One sample per import. A row that cannot be read is refused with its
+line; the rows with no value at all are refused together, in one line.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+
+from tumorkit.intake import (
+    Adapter,
+    Option,
+    Rejected,
+    Result,
+    refused,
+    register,
+    resolve_when,
+)
+from tumorkit.intake.labs_csv import header
+from tumorkit.intake.variants import _unzip
+from tumorkit.model import SAMPLE_TYPES, Entry, finite
+
+KEY = "copy_number"
+MAX_SEGMENTS = 50_000
+MAX_GENES = 25_000
+BLANK = ("", "na", "nan", ".", "null", "none")
+_NUMBER = re.compile(r"[-+]?\d{1,12}(?:\.\d{1,12})?(?:[eE][-+]?\d{1,3})?")
+_POSITION = re.compile(r"\d{1,10}")
+IDS = ("id", "sample", "gdc_aliquot", "sample_id", "id.sample", "tumor_sample_barcode")
+EXAMPLE = (b"#Synthetic example, written by hand; not a real patient's segments.\n"
+           b"ID\tchrom\tloc.start\tloc.end\tnum.mark\tseg.mean\n"
+           b"SYNTHETIC-EXAMPLE-T1\t8\t127700000\t128000000\t40\t0.9\n"
+           b"SYNTHETIC-EXAMPLE-T1\t17\t39600000\t39800000\t35\t1.6\n")
+
+
+def _col(names: list[str], *wanted: str) -> int | None:
+    return next((names.index(w) for w in wanted if w in names), None)
+
+
+def chrom(text: str) -> str:
+    """A chromosome as the kit writes it: no ``chr`` prefix, ``MT`` for the mitochondrion."""
+    c = text.strip()
+    c = c[3:] if c.lower().startswith("chr") else c
+    return "MT" if c.upper() in ("M", "MT") else c.upper() if c.lower() in ("x", "y") else c
+
+
+def _layout(names: list[str]) -> dict:
+    """Which format the header is, and the columns to read."""
+    gene = _col(names, "gene_name", "hugo_symbol")
+    if gene is not None and "copy_number" in names:
+        return {"kind": "gene", "assay": "GDC gene-level copy number", "gene": gene,
+                "copies": names.index("copy_number"), "chrom": _col(names, "chromosome", "chrom"),
+                "start": _col(names, "start")}
+    if gene is not None and "value" in names and "sample_id" in names:
+        return {"kind": "call", "assay": "cBioPortal discrete copy number", "gene": gene,
+                "call": names.index("value"), "id": names.index("sample_id")}
+    if names[:1] == ["hugo_symbol"]:
+        samples = [i for i, n in enumerate(names) if n not in ("hugo_symbol", "entrez_gene_id",
+                                                               "cytoband")]
+        if len(samples) != 1:
+            raise ValueError(f"the table holds {len(samples)} sample columns: import one sample "
+                             "at a time")
+        return {"kind": "call", "assay": "cBioPortal discrete copy number", "gene": 0,
+                "call": samples[0], "named": samples[0]}
+    where = {"chrom": _col(names, "chrom", "chromosome", "chr"),
+             "start": _col(names, "loc.start", "start"), "end": _col(names, "loc.end", "end"),
+             "id": _col(names, *IDS)}
+    if None not in (where["chrom"], where["start"], where["end"]):
+        log2 = _col(names, "seg.mean", "segment_mean", "log2", "log2ratio")
+        if log2 is not None:
+            return {"kind": "segment", "assay": "segments (log2 ratio)", "log2": log2, **where}
+        if "copy_number" in names:
+            return {"kind": "segment", "assay": "GDC ASCAT segments (copies)",
+                    "copies": names.index("copy_number"), **where}
+    raise ValueError("not a copy-number file: expected a segment file (chrom, start, end and "
+                     "seg.mean, Segment_Mean or Copy_Number) or a gene table (gene_name and "
+                     "copy_number, or Hugo_Symbol with calls)")
+
+
+def _number(cell: str):
+    """A plain number, or None (refused: "6,500", "1e999", text)."""
+    t = cell.strip()
+    if not _NUMBER.fullmatch(t):
+        return None
+    x = float(t)
+    return x if finite(x) else None
+
+
+def _options(sample_type, purity, ploidy, estimates_source) -> dict:
+    out = {}
+    if sample_type not in (None, ""):
+        if sample_type not in SAMPLE_TYPES:
+            raise ValueError(f"sample type {str(sample_type)[:40]!r} is not one of "
+                             f"{', '.join(SAMPLE_TYPES)}")
+        out["sample_type"] = sample_type
+    for key, value, top in (("purity", purity, 1.0), ("ploidy", ploidy, 10.0)):
+        if value in (None, ""):
+            continue
+        try:
+            x = float(value)
+        except (TypeError, ValueError, OverflowError):
+            x = float("nan")
+        if not (finite(x) and 0 < x <= top):
+            hint = " (give a fraction: 0.6 for 60%)" if key == "purity" and finite(x) and x > 1 \
+                else ""
+            raise ValueError(f"{key} {str(value)[:40]!r} is not a number above 0 and at most "
+                             f"{top:g}{hint}")
+        out[key] = x
+    if "purity" in out and out.get("sample_type") == "plasma":
+        raise ValueError("a plasma sample states its tumor fraction, not a purity")
+    if estimates_source not in (None, ""):
+        if not isinstance(estimates_source, str):
+            raise ValueError("the estimates' source must be text")
+        out["estimates_source"] = estimates_source.strip()[:120]
+    return out
+
+
+def read(data, *, filename="", file=None, date=None, day=None, month=None, sample="",
+         sample_type="", purity=None, ploidy=None, estimates_source="") -> Result:
+    """One copy-number entry; each row not kept refused with its line."""
+    try:
+        when = resolve_when(file, date=date, day=day, month=month)
+        extra = _options(sample_type, purity, ploidy, estimates_source)
+        full = _unzip(data)
+        text, sep = header(full)
+        lines = text.splitlines()
+        first = full[:len(full) - len(text)].count("\n") + 1  # the header's line
+        names = [c.strip().lower() for c in lines[0].split(sep)] if lines else []
+        if not names or names == [""]:
+            raise ValueError("the file has no header line")
+        lay = _layout(names)
+        if "named" in lay:  # a wide table's one sample column, as the file spells it
+            lay["named"] = lines[0].split(sep)[lay["named"]].strip()[:64]
+        rows, out, named = _rows(lines[1:], sep, lay, first + 1)
+    except ValueError as err:
+        return refused(filename, str(err))
+    if not rows:
+        return refused(filename, "the file has a header but no row could be read" +
+                       (f" ({out.rejected[0].reason})" if out.rejected else ""))
+    key = "segments" if lay["kind"] == "segment" else "copy_number"
+    base = os.path.basename(filename)
+    name = sample or named or "sample not named in the file"
+    what = "segments" if key == "segments" else "genes"
+    out.entries.append(Entry(
+        kind="sequencing", name=name, result=f"{len(rows):,} {what}", date=when,
+        workbench="sequencing", source=f"{KEY}: {base}" if base else KEY,
+        details={"sample": sample or named or "", "assay": lay["assay"], "variants": [],
+                 key: rows, "rejected": len(out.rejected), **extra}))
+    return out
+
+
+def _rows(lines: list[str], sep: str, lay: dict, first: int) -> tuple:
+    """(rows, a Result holding the refusals, the sample the file names)."""
+    out, rows, seen, blank, ids = Result(), [], {}, [], set()
+    cap = MAX_SEGMENTS if lay["kind"] == "segment" else MAX_GENES
+    for n, line in enumerate(lines, start=first):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cells = line.split(sep)
+        sid = _at(cells, lay.get("id"))
+        if sid:
+            ids.add(sid[:64])
+            if len(ids) > 1:
+                both = ", ".join(sorted(ids))[:80]
+                raise ValueError(f"the file holds more than one sample ({both}): import one "
+                                 "sample at a time")
+        row, why = (_segment if lay["kind"] == "segment" else _gene)(cells, lay)
+        if why == "blank":
+            blank.append(n)
+            continue
+        if why:
+            out.rejected.append(Rejected(f"line {n}", why))
+            continue
+        if "gene" in row:
+            if row["gene"] in seen:
+                out.rejected.append(Rejected(f"line {n}", f"{row['gene'][:40]} repeats line "
+                                                          f"{seen[row['gene']]}"))
+                continue
+            seen[row["gene"]] = n
+        rows.append(row)
+        if len(rows) > cap:
+            raise ValueError(f"more than {cap:,} rows: keep the genes or segments you need first")
+    if blank:
+        out.rejected.append(Rejected(f"{len(blank):,} rows (first at line {blank[0]})",
+                                     "no value given"))
+    return rows, out, lay.get("named") or (next(iter(ids)) if ids else "")
+
+
+def _at(cells: list[str], i) -> str:
+    return cells[i].strip() if i is not None and i < len(cells) else ""
+
+
+def _segment(cells: list[str], lay: dict) -> tuple:
+    def cell(i):
+        return _at(cells, i)
+
+    c, s, e = chrom(cell(lay["chrom"])), cell(lay["start"]), cell(lay["end"])
+    raw = cell(lay["log2"] if "log2" in lay else lay["copies"])
+    if raw.lower() in BLANK:
+        return None, "blank"
+    if not c or len(c) > 10:
+        return None, "no chromosome"
+    if not (_POSITION.fullmatch(s) and _POSITION.fullmatch(e)):
+        return None, f"start {s[:20]!r} and end {e[:20]!r} are not positions"
+    start, end = int(s), int(e)
+    if not 1 <= start <= end:
+        return None, f"start {start} after end {end} (or below 1)"
+    x = _number(raw)
+    if x is None or ("copies" in lay and x < 0):
+        what = "log2 ratio" if "log2" in lay else "copy number of 0 or more"
+        return None, f"{raw[:40]!r} is not a {what}"
+    return {"chrom": c, "start": start, "end": end,
+            "log2" if "log2" in lay else "copies": x}, ""
+
+
+def _gene(cells: list[str], lay: dict) -> tuple:
+    def cell(i):
+        return _at(cells, i)
+
+    gene = cell(lay["gene"])
+    raw = cell(lay["copies"] if "copies" in lay else lay["call"])
+    if not gene or len(gene) > 40:
+        return None, "no gene symbol (or one over 40 characters)"
+    if raw.lower() in BLANK:
+        return None, "blank"
+    x = _number(raw)
+    row = {"gene": gene}
+    if "copies" in lay:
+        if x is None or x < 0:
+            return None, f"{gene[:40]}: copy number {raw[:40]!r} is not a number of 0 or more"
+        row["copies"] = x
+        c, s = chrom(cell(lay.get("chrom"))), cell(lay.get("start"))
+        if c:
+            row["chrom"] = c[:10]
+        if _POSITION.fullmatch(s) and int(s) >= 1:
+            row["start"] = int(s)
+    else:
+        if x is None or x != int(x) or not -2 <= x <= 2:
+            return None, f"{gene[:40]}: call {raw[:40]!r} is not a whole number from -2 to 2"
+        row["call"] = int(x)
+    return row, ""
+
+
+def _accepts(filename: str, head: bytes) -> bool:
+    name, low = filename.lower(), bytes(head[:4096]).lower()
+    return (name.endswith((".seg", ".seg.txt", ".seg.gz", ".cna.txt"))
+            or b"seg.mean" in low or b"segment_mean" in low
+            or (b"copy_number" in low and (b"chromosome" in low or b"gene_name" in low))
+            or (low.lstrip(b"#").startswith(b"hugo_symbol") and b"variant_classification" not in
+                low))
+
+
+ADAPTER = register(Adapter(
+    KEY, "Copy number (segments or gene level)", _accepts, read, example=EXAMPLE,
+    example_name="tumor.seg",
+    about="a segment file (IGV/DNAcopy SEG, GDC segments, GDC ASCAT) or a gene-level table (GDC "
+          "gene level, cBioPortal discrete calls), plain or gzip: one copy-number entry for one "
+          "sample",
+    options=(
+        Option("date", "Date", "date"),
+        Option("sample", "Sample name (empty: the file's)"),
+        Option("sample_type", "Sample type", "choice", SAMPLE_TYPES,
+               help="empty: not stated (never read as tissue)"),
+        Option("purity", "Tumor purity (a fraction, 0 to 1)", "number",
+               help="the share of tumor cells in the sample; 0.6 for 60%"),
+        Option("ploidy", "Tumor ploidy", "number", help="above 0, at most 10"),
+        Option("estimates_source", "Method behind purity and ploidy",
+               help="ABSOLUTE, ASCAT, a pathologist's estimate"))))
