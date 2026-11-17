@@ -35,18 +35,7 @@ No state reads as `measured` for a target and `present` otherwise. Any other wor
 role does not take, or a state that is not text, makes that lesion not evaluable, and `checks`
 lists it.
 
-Baseline disease of a course is what its baseline scan records in a state other than `absent`.
-A lesion the baseline lists as `absent`, in any role, is not baseline disease: if a later scan
-of that course records it present, too small, progressing, or measured above 0 (a node at 10 mm
-or more), it is a new lesion of that course (PD), and the rule names it ("absent at the course's
-baseline"). `checks` lists every lesion recorded absent at a baseline. This holds for course 1
-too.
-
-Within a course, a lesion present at the course's baseline in any role is never a new lesion of
-that course. One the baseline records as `new` is baseline disease and is followed as a
-non-target (it blocks a complete response while present, and listing it again is not
-progression); a baseline target or non-target later recorded as `new` keeps its baseline role.
-`checks` lists both.
+How a course's baseline disease is read, and when a lesion counts as new, is a kit choice (below).
 
 The `lesions_csv` route writes these entries from a CSV with one row per lesion per scan:
 `date` (or `day` / `month` in a relative file), `lesion`, `role`, and optionally `site`, `node`
@@ -116,6 +105,20 @@ say).
 
 ## Choices the paper leaves open, and what the kit does
 
+- **Baseline disease of a course** is what its baseline scan records in a state other than
+  `absent`. A lesion the baseline lists as `absent`, in any role, is not baseline disease: if a
+  later scan of that course records it with unequivocal progression, present, too small, or
+  measured above 0, it is a new lesion of that course (PD), and the rule names it ("absent at
+  the course's baseline"). This holds for course 1 too, and `checks` lists every lesion recorded
+  absent at a baseline. A stated unequivocal progression, or a lesion recorded as `new`, is not
+  unsaid by any measurement.
+- **The node exception:** a node seen again under 10 mm short axis, or too small to measure, is
+  not counted as a new lesion, because the paper treats a node under 10 mm short axis as
+  non-pathological (Eisenhauer et al., Eur J Cancer 2009, section 4.2, p. 232).
+- **Within a course, a lesion of its baseline disease is never a new lesion of that course.** One
+  the baseline records as `new` is baseline disease and is followed as a non-target (it blocks a
+  complete response while present, and listing it again is not progression); a baseline target
+  or non-target later recorded as `new` keeps its baseline role. `checks` lists both.
 - **Stable disease minimum.** The protocol sets it (in general not less than 6 to 8 weeks); the
   default 42 days is a placeholder and says so. It is counted from the start of the course's
   treatment when the baseline is on or before it, else from the baseline scan.

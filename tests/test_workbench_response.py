@@ -269,6 +269,22 @@ def test_a_lesion_absent_at_a_course_baseline_is_new_when_it_returns():
     assert response.timepoints(back)[0]["response"] == "PD"
 
 
+@pytest.mark.parametrize("later, expected", [
+    (les("N2", 8, node=True), "SD"),                                    # under 10 mm: normal
+    (les("N2", node=True, state="too small"), "SD"),                     # too small: normal
+    (les("N2", 12, node=True), "PD"),                                    # 10 mm or more
+    (les("B2", 3, role="non-target", state="unequivocal progression"), "PD"),  # the reader's call
+    (les("N3", 4, role="non-target", node=True, state="unequivocal progression"), "PD"),
+    (les("X1", 4, role="new", node=True), "PD")])                        # stated as new
+def test_a_lesion_absent_at_the_baseline_by_its_size_and_by_what_the_record_states(later,
+                                                                                   expected):
+    f = file_of(scan(0, les("T1", 40), les("N2", node=True, state="absent"),
+                     les("B2", role="non-target", state="absent"),
+                     les("N3", role="non-target", node=True, state="absent")),
+                scan(56, les("T1", 38), later))
+    assert response.timepoints(f)[0]["response"] == expected
+
+
 def test_a_new_lesion_at_a_course_baseline_is_followed_as_baseline_disease():
     """Line 1 progresses on 2026-05-01 by a new lesion X1; line 2 starts 2026-05-10 with that scan
     as its baseline. X1 listed again as new on 2026-07-01 is baseline disease of line 2, not a new

@@ -217,14 +217,15 @@ def _course(file, n: int, points: list, j: int, how: str, started, line) -> dict
 
 
 def _seen_again(x: dict) -> bool:
-    """A lesion the baseline recorded as absent, recorded here as disease: present, too small,
-    progressing, or measured above 0 (a node at 10 mm or more)."""
+    """A lesion the baseline recorded as absent, recorded here as disease: unequivocal
+    progression whatever its size; else present, too small or measured above 0, except a node
+    under 10 mm short axis (or too small to measure), which is normal (section 4.2)."""
     state = _state(x)
-    if state in ("present", "too small", "unequivocal progression"):
-        return not (x["node"] and x["mm"] is not None and x["mm"] < NODE_NORMAL_MM)
-    if state == "measured" and x["mm"]:
-        return not x["node"] or x["mm"] >= NODE_NORMAL_MM
-    return False
+    if state == "unequivocal progression":
+        return True  # the reader's call; no measurement unsays it
+    if x["node"] and (state == "too small" or (x["mm"] is not None and x["mm"] < NODE_NORMAL_MM)):
+        return False
+    return state in ("present", "too small") or (state == "measured" and bool(x["mm"]))
 
 
 def _as(roles: dict, x: dict) -> dict:
