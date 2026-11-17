@@ -36,6 +36,7 @@ ALONGSIDE = (
     "methylprednisolone", "ondansetron", "granisetron", "palonosetron", "aprepitant",
     "fosaprepitant", "filgrastim", "pegfilgrastim", "mesna", "dexrazoxane", "rasburicase",
     "allopurinol", "diphenhydramine", "famotidine", "folic acid", "cyanocobalamin",
+    "denosumab", "zoledronic acid", "pamidronate", "ibandronate",
 )
 _ENDOCRINE = (
     "letrozole", "anastrozole", "exemestane", "tamoxifen", "toremifene", "fulvestrant",
@@ -61,7 +62,7 @@ _SMALL_MOLECULE = (
     "avapritinib", "ripretinib", "selinexor", "belzutifan", "revumenib",
 )
 _ANTIBODY = (
-    "trastuzumab", "pertuzumab", "pembrolizumab", "atezolizumab", "denosumab",
+    "trastuzumab", "pertuzumab", "pembrolizumab", "atezolizumab",
     "margetuximab", "zanidatamab", "cetuximab", "panitumumab", "amivantamab", "bevacizumab",
     "ramucirumab", "aflibercept", "rituximab", "obinutuzumab", "ofatumumab", "daratumumab",
     "isatuximab", "elotuzumab", "nivolumab", "cemiplimab", "dostarlimab", "retifanlimab",
@@ -83,10 +84,9 @@ _CELLULAR_AND_RADIOLIGAND = (
     "talimogene laherparepvec", "sipuleucel-t", "lutetium lu 177 dotatate",
     "lutetium lu 177 vipivotide tetraxetan", "radium ra 223 dichloride",
 )
-_OTHER = ("zoledronic acid",)  # bone-modifying, held before v0.2
 
 GENERIC = (_CYTOTOXIC + ALONGSIDE + _ENDOCRINE + _SMALL_MOLECULE + _ANTIBODY + _CONJUGATE
-           + _CELLULAR_AND_RADIOLIGAND + _OTHER)
+           + _CELLULAR_AND_RADIOLIGAND)
 
 # alias (lower case) -> the generic name it is read as. Brand names are for recognition only;
 # the kit never shows one the record did not use. No alias has fewer than three characters and
@@ -185,7 +185,9 @@ ALIASES = {
     "zynyz": "retifanlimab", "loqtorzi": "toripalimab", "tevimbra": "tislelizumab",
     "tecentriq": "atezolizumab", "imfinzi": "durvalumab", "bavencio": "avelumab",
     "yervoy": "ipilimumab", "imjudo": "tremelimumab", "xgeva": "denosumab",
-    "prolia": "denosumab", "zometa": "zoledronic acid", "unituxin": "dinutuximab",
+    "prolia": "denosumab", "zometa": "zoledronic acid", "aredia": "pamidronate",
+    "boniva": "ibandronate", "pamidronic acid": "pamidronate", "ibandronic acid": "ibandronate",
+    "unituxin": "dinutuximab",
     "blincyto": "blinatumomab", "tecvayli": "teclistamab", "elrexfio": "elranatamab",
     "talvey": "talquetamab", "imdelltra": "tarlatamab", "columvi": "glofitamab",
     "epkinly": "epcoritamab", "lunsumio": "mosunetuzumab", "kimmtrak": "tebentafusp",
@@ -294,7 +296,7 @@ WORD_REGIMENS = ("chop", "epoch", "beam")
 # or more, so "rice" and "rec" stay words)
 REGIMEN_PREFIXES = {"r": "rituximab", "d": "daratumumab", "dara": "daratumumab"}
 # names that may carry the FDA's four-letter suffix (trastuzumab-dkst, bevacizumab-awwb)
-BIOLOGIC = _ANTIBODY + _CONJUGATE + ("filgrastim", "pegfilgrastim")
+BIOLOGIC = _ANTIBODY + _CONJUGATE + ("filgrastim", "pegfilgrastim", "denosumab")
 
 # class -> one-line definition. A class names what a drug acts on, never what it is for.
 DEFINITIONS = {
@@ -418,6 +420,7 @@ CLASSES = {
     "topoisomerase I inhibitor": ("irinotecan", "topotecan", "liposomal irinotecan"),
     "reduced folate": ("leucovorin", "levoleucovorin"),
     "corticosteroid": ("prednisone", "prednisolone", "dexamethasone", "methylprednisolone"),
+    "bone-modifying agent": ("denosumab", "zoledronic acid", "pamidronate", "ibandronate"),
 }
 # classes held back: each has a member the list held before v0.2, whose classes() result the
 # evolution workbench relies on staying as it was (doxorubicin, paclitaxel and pembrolizumab
@@ -443,7 +446,6 @@ HELD = {
     "GnRH agonist": ("goserelin", "leuprolide", "triptorelin"),
     "mTOR inhibitor": ("everolimus", "temsirolimus"),
     "AKT inhibitor": ("capivasertib",),
-    "bone-modifying agent": ("denosumab", "zoledronic acid"),
 }
 
 # words a course name holds that are not drug names, each with its reason. Taken from
@@ -457,6 +459,7 @@ _JOIN = "a joining word"
 _SALT = "a salt written after a drug's base name"
 _SETTING = "a word for the setting or line of a course"
 _TRIAL = "a trial label (control arm, arm A)"
+_DOSE = "a dose word"
 # the reasons that let a word stand beside a short regimen acronym ("AC x4", "Adjuvant AC",
 # "Control arm AC q3w"); a number, a unit, a dose or a route beside one does not ("MAP 65",
 # "500 mg PO AC")
@@ -464,14 +467,9 @@ BESIDE_A_REGIMEN = (_SCHEDULE, _SETTING, _COURSE, _TRIAL)
 NOT_DRUG_WORDS = {
     **dict.fromkeys(("weekly", "daily", "every", "biweekly", "monthly", "cycle", "cycles", "day",
                      "days", "week", "weeks", "maintenance", "induction", "consolidation",
-                     "twice", "once", "bid", "tid", "qid", "bd", "tds", "od", "dose-dense", "wk",
-                     "wks"), _SCHEDULE),
-    **dict.fromkeys(("dose", "doses", "high-dose", "low-dose"), "a dose word"),
-    # a prescription's timing: AC is "before meals" wherever it does not stand alone as the
-    # regimen AC (names are read first, so this applies only where the regimen guard refused it)
-    **dict.fromkeys(("ac", "pc", "hs", "prn"),
-                    _SCHEDULE + " (a prescription's timing: before or after meals, at bedtime, "
-                                "as needed)"),
+                     "twice", "once", "bid", "tid", "qid", "bd", "tds", "od", "dose-dense", "dd",
+                     "wk", "wks"), _SCHEDULE),
+    **dict.fromkeys(("dose", "doses", "high-dose", "low-dose"), _DOSE),
     **dict.fromkeys(("chemotherapy", "chemo", "radiotherapy", "radiation", "surgery",
                      "immunotherapy", "therapy", "treatment", "regimen"), _COURSE),
     **dict.fromkeys(("mg", "g", "mcg", "ug", "kg", "m2", "ml", "iu", "unit", "units", "auc"),
@@ -513,8 +511,21 @@ NOT_DRUG_SHAPES = (
 BEFORE_A_NUMBER = ("c", "d", "q", "x")
 ARM_LABEL = r"[a-z]|[0-9]{1,2}[a-z]?"
 # two words that together are not a drug name, with the reason
-NOT_DRUG_PAIRS = {("hyaluronidase", "human"): "the enzyme's full name (rituximab and "
-                                              "hyaluronidase human)"}
+NOT_DRUG_PAIRS = {
+    ("hyaluronidase", "human"): "the enzyme's full name (rituximab and hyaluronidase human)",
+    ("dose", "dense"): _SCHEDULE + " (dose dense)",
+}
+# a prescription's timing: before meals, after meals, at bedtime, as needed. Read as timing (and
+# dropped) only where its stretch of text also holds a dose, a unit or a route ("Ondansetron 8
+# mg PO AC"); anywhere else the word stays unread ("She received AC" keeps the AC). AC is read
+# as the regimen first, where it stands alone.
+TIMING = ("ac", "pc", "hs", "prn")
+TIMING_NEEDS = (_DOSE, _UNIT, _ROUTE, "a unit of time", "a dose (AUC5)",
+                "a dose or schedule fragment")
+# an alias read only where the same text also names its partner drug (by any of its names):
+# alias -> (generic name, partner). "ipi" alone is the International Prognostic Index (IPI score
+# 3, R-IPI); beside nivolumab it is ipilimumab (ipi/nivo).
+PARTNERED_ALIASES = {"ipi": ("ipilimumab", "nivolumab")}
 # shapes that start with a digit but are kept unread, never dropped as a dose, with the reason
 KEPT_SHAPES = (
     (r"[0-9]{1,2}-[a-z]{1,3}", "a drug code (9-ab), unless its letters are a unit (10-mg)"),

@@ -9,12 +9,12 @@ says only that the record names that drug.
 
 | | count | where |
 |---|---|---|
-| generic names (cytotoxics, endocrine, targeted small molecules, antibodies, conjugates, cellular and radioligand therapies, drugs given alongside) | 262 | `drugs_data.GENERIC` |
-| drugs given alongside (in the count above) | 21 | `drugs_data.ALONGSIDE` |
-| aliases (abbreviations, codes, other spellings, FDA-prefixed names, brand names) | 269 | `drugs_data.ALIASES` |
+| generic names (cytotoxics, endocrine, targeted small molecules, antibodies, conjugates, cellular and radioligand therapies, drugs given alongside) | 264 | `drugs_data.GENERIC` |
+| drugs given alongside (in the count above) | 25 | `drugs_data.ALONGSIDE` |
+| aliases (abbreviations, codes, other spellings, FDA-prefixed names, brand names) | 273 | `drugs_data.ALIASES` |
 | regimen acronyms and their variant spellings | 68 | `drugs_data.REGIMENS` |
-| classes in use, each with a one-line definition | 43 | `drugs_data.CLASSES`, `DEFINITIONS` |
-| classes held back (see below) | 14 | `drugs_data.HELD` |
+| classes in use, each with a one-line definition | 44 | `drugs_data.CLASSES`, `DEFINITIONS` |
+| classes held back (see below) | 13 | `drugs_data.HELD` |
 
 Names are generic base names, lower case, without a salt ("irinotecan", not "irinotecan
 hydrochloride"; a salt word after a name is read and dropped). They were written from the
@@ -62,22 +62,27 @@ It returns `agents`, `alongside`, `regimens`, `aliases` and `rest`.
   setting, course or trial word.
   - A stretch ends at `+ / , ; : ( ) [ ]`, a full stop, "and", "plus", "with", "then" or
     "followed by".
-  - A number, a unit, a dose or a route beside the acronym stops it, and so does another drug in
-    the same stretch unless only a hyphen stands between them.
+  - An anticancer agent beside the acronym does not stop it. A number, a unit, a dose, a
+    route, a drug given alongside or any other word does.
   - Read: "AC x4", "AC q3w", "EC x 4 cycles", "PCV", "Adjuvant AC", "Control arm AC x4",
-    "AC followed by paclitaxel".
+    "AC followed by paclitaxel", "dd AC", "dose-dense AC x4", "Rituximab CHOP",
+    "Rituximab EPOCH", "Docetaxel AC".
   - Not read: "MAP 65", "BP 120/80, MAP 65", "PCV 13", "VAC 125", "EC 50", "Epoch 2",
     "500 mg PO AC" (before meals), "Ondansetron 8 mg PO AC", "the cap was removed",
     "She received AC".
-  - Where the guard refuses AC, the word is read as a prescription's timing (before meals), as
-    are PC, HS and PRN: "Ondansetron 8 mg PO AC" reads ondansetron alongside and leaves nothing.
-    Another refused acronym stays in `rest` ("MAP 65" leaves `["MAP"]`).
+  - A refused acronym stays in `rest` as written ("MAP 65" leaves `["MAP"]`, "She received AC"
+    leaves `["She received AC"]`). The one exception is a prescription's timing (AC before
+    meals, PC, HS, PRN): it is read and dropped where its stretch also holds a dose, a unit or a
+    route, so "Ondansetron 8 mg PO AC" reads ondansetron alongside and leaves nothing.
   - No alias has fewer than three characters and none is an ordinary word or a common clinical
-    abbreviation. "ipi" was removed for the International Prognostic Index ("IPI score 3",
-    "R-IPI").
+    abbreviation.
+  - An alias that is also an ordinary abbreviation is read only beside its partner
+    (`drugs_data.PARTNERED_ALIASES`): "ipi" is ipilimumab where the same text names nivolumab
+    ("Ipi/nivo", "nivo/ipi", "Nivolumab + ipi"), and nothing in "IPI score 3" or "R-IPI high"
+    (the International Prognostic Index).
 - **Drugs given alongside** (`drugs_data.ALONGSIDE`: corticosteroids, folinic acid, antiemetics,
-  growth factors, mesna, dexrazoxane, rasburicase, allopurinol, folic acid and B12, the usual
-  premedications) are never agents, whether written out or named by a regimen acronym. They go
+  growth factors, bone agents (denosumab, zoledronic acid, pamidronate, ibandronate), mesna,
+  dexrazoxane, rasburicase, allopurinol, folic acid and B12, the usual premedications) are never agents, whether written out or named by a regimen acronym. They go
   to `alongside`.
   - So "FOLFOX" gives the agents fluorouracil and oxaliplatin, with leucovorin alongside; "VRd"
     gives bortezomib and lenalidomide, with dexamethasone alongside; "R-CHOP" gives rituximab,
@@ -85,9 +90,10 @@ It returns `agents`, `alongside`, `regimens`, `aliases` and `rest`.
   - This is how the kit counts them, not what they do. A corticosteroid is part of the treatment
     in myeloma and lymphoma regimens, and the kit still does not count it as an agent, so the
     same regimen written out or as its acronym reads the same drugs (and the treatment workbench
-    draws the same lines). A premedication never starts a line of therapy.
-  - Bone agents (denosumab, zoledronic acid) stay agents: the list held them before v0.2, and
-    other parts rely on `agents("denosumab") == ["denosumab"]`.
+    draws the same lines). A premedication never starts a line of therapy, and nor does a bone
+    agent started during endocrine therapy.
+  - `classes()` reads the agents and the drugs alongside, so "Denosumab" still gives
+    bone-modifying agent.
 - **`rest`** is what was not read, as a list of parts as written, one per run of neighbouring
   unread words.
   - "Docetaxel Ramucirumab study drug" gives `["study drug"]`, "Drugx followed by Drugy" gives
@@ -117,20 +123,20 @@ It returns `agents`, `alongside`, `regimens`, `aliases` and `rest`.
 - Acronyms with two meanings (TC, THP, GC, "T" alone), regimens written in numbers (7+3) and
   short abbreviations that clash with words (Pem, Bev, Cap) are left out.
 - "R" written straight onto a three-letter acronym ("RCVP") is not read; "R-CVP" and "R CVP" are.
-- "ipi" is not an alias, so "Ipi/nivo" reads nivolumab and leaves `["Ipi"]`.
-- Two drugs named in one stretch keep a short acronym beside them unread ("Rituximab CHOP" with a
-  space leaves `["CHOP"]`); a hyphen or a separator between them reads both.
+- A corticosteroid named alone is never an agent: a course recorded only as dexamethasone shows
+  no drug.
+- An acronym that means different drugs in different cancers (TC) is not held.
 
 ## Classes
 
-`drugs.classes(text)` gives the classes of the agents named (a drug given alongside adds none). A
+`drugs.classes(text)` gives the classes of the agents and of the drugs given alongside. A
 drug may have more than one class (imatinib: BCR-ABL inhibitor and KIT/PDGFRA inhibitor). Each
 class has a one-line definition of what the drug acts on, never of what it is for.
 
-Fourteen classes are written but held back in `drugs_data.HELD`: anthracycline, taxane, vinca
+Thirteen classes are written but held back in `drugs_data.HELD`: anthracycline, taxane, vinca
 alkaloid, alkylating agent, antimetabolite, HER2 antibody, HER2 tyrosine kinase inhibitor, PD-1
-inhibitor, PD-L1 inhibitor, antibody-drug conjugate, GnRH agonist, mTOR inhibitor, AKT inhibitor
-and bone-modifying agent. Each holds a name the list held before v0.2, and other parts rely on
+inhibitor, PD-L1 inhibitor, antibody-drug conjugate, GnRH agonist, mTOR inhibitor and AKT
+inhibitor. Each holds a name the list held before v0.2, and other parts rely on
 that name's `classes()` result staying as it was (doxorubicin, paclitaxel and pembrolizumab had no
 class). Moving a row into `CLASSES` is the lead's call.
 

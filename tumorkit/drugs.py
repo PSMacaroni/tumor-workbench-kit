@@ -32,14 +32,19 @@ How text is read (``read``), in short (docs/drugs.md has it in full):
   read only when it is the whole of its stretch of text, or everything else in the stretch is a
   schedule, cycle, setting, course or trial word ("AC x4", "Adjuvant AC", "Control arm AC q3w").
   A stretch ends at ``+ / , ; : ( ) [ ]``, a full stop, "and", "plus", "with", "then" or
-  "followed by". A number, unit, dose or route beside the acronym stops it ("MAP 65", "PCV 13",
-  "500 mg PO AC"), and so does another drug in the same stretch, unless only a hyphen stands
-  between them.
+  "followed by". An anticancer agent beside the acronym does not stop it ("Rituximab CHOP",
+  "Docetaxel AC"); a number, unit, dose, route, drug given alongside or any other word does
+  ("MAP 65", "PCV 13", "Ondansetron 8 mg PO AC"). A refused acronym stays in ``rest``, except
+  that AC, PC, HS and PRN are a prescription's timing where the stretch holds a dose, a unit or
+  a route.
 - The drugs in ``drugs_data.ALONGSIDE`` (corticosteroids, folinic acid, antiemetics, growth
-  factors, mesna and the like) are never agents, whether written out or named by a regimen
-  acronym: FOLFOX reads as fluorouracil and oxaliplatin, with leucovorin alongside. This is how
-  the kit counts them, not what they do (a corticosteroid is part of the treatment in myeloma and
-  lymphoma regimens): it makes a regimen written two ways read the same.
+  factors, bone agents, mesna and the like) are never agents, whether written out or named by a
+  regimen acronym: FOLFOX reads as fluorouracil and oxaliplatin, with leucovorin alongside. This
+  is how the kit counts them, not what they do (a corticosteroid is part of the treatment in
+  myeloma and lymphoma regimens): it makes a regimen written two ways read the same, and keeps a
+  premedication or a bone agent from starting a line of therapy. ``classes`` reads both.
+- An alias in ``drugs_data.PARTNERED_ALIASES`` is read only where the same text names its
+  partner: "ipi" is ipilimumab beside nivolumab ("ipi/nivo"), and nothing in "IPI score 3".
 """
 
 from __future__ import annotations
@@ -93,10 +98,11 @@ _REGIMEN_KEYS = {_canon(k): k for k in REGIMENS}
 
 
 @cache
-def _tables(cancer: str) -> tuple[re.Pattern, dict, dict, dict]:
+def _tables(cancer: str) -> tuple[re.Pattern, dict, dict, dict, list]:
     """The name pattern, the table of every name (name -> (components, kind, guarded, as
-    shown)), each name's compared form, and the classes of each generic name, for ``general``
-    and ``cancer``. Built once per cancer the data holds a row for."""
+    shown)), each name's compared form, the classes of each generic name, and the partnered
+    aliases' patterns, for ``general`` and ``cancer``. Built once per cancer the data holds a row
+    for."""
     by_name: dict[str, set] = {}
     for key in ("general", cancer):
         for cls, members in CLASSES.get(key, {}).items():
@@ -111,6 +117,11 @@ def _tables(cancer: str) -> tuple[re.Pattern, dict, dict, dict]:
                               len(k) <= 3 or k.lower() in data.WORD_REGIMENS, k)
                   for k, parts in REGIMENS.items()})
     canon = {_canon(n): n for n in table}
+    # an alias read only beside its partner: in the table, not in the pattern or ``canon``
+    partnered = []
+    for alias, (generic, partner) in data.PARTNERED_ALIASES.items():
+        table[alias] = ((generic,), "alias", False, alias)
+        partnered.append((re.compile(rf"\b{re.escape(alias)}\b", re.I), alias, partner))
     biologic = set(data.BIOLOGIC)
     four = "|".join(n for n in table if re.fullmatch("[a-z]{4}", n))
     suffix = rf"(?:-(?!(?:{four})\b)[a-z]{{4}}\b)?"
@@ -126,17 +137,17 @@ def _tables(cancer: str) -> tuple[re.Pattern, dict, dict, dict]:
     # grouped by first character (every name starts with a letter or digit), longest first in
     # each group, so a position is tried against one group rather than every name
     groups: dict[str, list] = {}
-    for n in sorted(table, key=len, reverse=True):
+    for n in sorted(set(table) - set(data.PARTNERED_ALIASES), key=len, reverse=True):
         groups.setdefault(n[0], []).append(alternative(n)[1:])
     names = "|".join(f"{c}(?:{'|'.join(rest)})" for c, rest in groups.items())
     regimens = sorted((n for n in table if table[n][1] == "regimen"), key=len, reverse=True)
     every = "|".join(alternative(n) for n in regimens)
     long = "|".join(alternative(n) for n in regimens if len(n) > 3)
     prefixed = rf"(?:r[\s-]|d-|dara-)(?:{every})|r(?:{long})"
-    return re.compile(rf"\b(?:{names}|{prefixed})\b", re.I), table, canon, by_name
+    return re.compile(rf"\b(?:{names}|{prefixed})\b", re.I), table, canon, by_name, partnered
 
 
-def _rows(cancer) -> tuple[re.Pattern, dict, dict, dict]:
+def _rows(cancer) -> tuple[re.Pattern, dict, dict, dict, list]:
     key = _key(cancer)
     return _tables(key if key in NAMES or key in CLASSES else "")
 
@@ -175,43 +186,52 @@ def _beside(why: str) -> bool:
     return any(why == b or why.startswith(b + " (") for b in data.BESIDE_A_REGIMEN)
 
 
-def _verdict(word: str) -> str:
-    """Whether a word (lower case) is unread, read as no drug, or read as a word that may stand
-    beside a short regimen acronym."""
+def _verdict(word: str) -> tuple[str, str]:
+    """(whether a word, lower case, is unread, read as no drug, or read as a word that may stand
+    beside a short regimen acronym; the reason, "" when there is none)."""
     if not any(ch.isalnum() for ch in word):
-        return BESIDE
+        return BESIDE, ""
     why = data.NOT_DRUG_WORDS.get(word)
     if why is not None:
-        return BESIDE if _beside(why) else READ
+        return (BESIDE if _beside(why) else READ), why
     if _CODE.fullmatch(word) and word.split("-")[1] not in data.NOT_DRUG_WORDS:
-        return UNREAD  # a drug code the list does not hold (10-mg is a dose, not a code)
+        return UNREAD, ""  # a drug code the list does not hold (10-mg is a dose, not a code)
     if _NUMBERS.fullmatch(word):
-        return UNREAD  # 7+3
+        return UNREAD, ""  # 7+3
     for shape, why in _SHAPES:
         if shape.fullmatch(word):
-            return BESIDE if _beside(why) else READ
-    return UNREAD
+            return (BESIDE if _beside(why) else READ), why
+    return UNREAD, ""
 
 
-def _words(text: str, at: int, to: int) -> list[tuple[str, str]]:
-    """The words of text[at:to], each with its verdict; a lone c, d, q or x before a number and
-    "arm" before a label are read with the word after them."""
+def _words(text: str, at: int, to: int) -> list[tuple[str, str, str]]:
+    """The words of text[at:to], each with its verdict and reason; a lone c, d, q or x before a
+    number, "arm" before a label and the pairs of ``NOT_DRUG_PAIRS`` are read as two words."""
     words = [w for w in (w.strip("-.'*") for w in _TOKEN.findall(text, at, to)) if w]
     out, k = [], 0
     while k < len(words):
         word = words[k].lower()
         after = words[k + 1].lower() if k + 1 < len(words) else ""
+        pair = data.NOT_DRUG_PAIRS.get((word, after))
         if ((word in data.BEFORE_A_NUMBER and after[:1].isdigit())
                 or (word == "arm" and _LABEL.fullmatch(after))):
-            out += [(words[k], BESIDE), (words[k + 1], BESIDE)]  # x 6, D 1, Arm A, Arm 2b
+            out += [(words[k], BESIDE, ""), (words[k + 1], BESIDE, "")]  # x 6, Arm A, Arm 2b
             k += 2
-        elif (word, after) in data.NOT_DRUG_PAIRS:
-            out += [(words[k], READ), (words[k + 1], READ)]
+        elif pair:
+            verdict = BESIDE if _beside(pair) else READ
+            out += [(words[k], verdict, pair), (words[k + 1], verdict, pair)]
             k += 2
         else:
-            out.append((words[k], _verdict(word)))
+            out.append((words[k], *_verdict(word)))
             k += 1
     return out
+
+
+def _timing(text: str, start: int, end: int, found: list) -> bool:
+    """Whether text[start:end] holds a dose, a unit or a route, so that AC, PC, HS or PRN in it
+    is a prescription's timing."""
+    return any(why.startswith(data.TIMING_NEEDS) for at, to in _gaps(start, end, found)
+               for _, _, why in _words(text, at, to) if why)
 
 
 def _gaps(start: int, end: int, found: list):
@@ -225,11 +245,16 @@ def _gaps(start: int, end: int, found: list):
 
 def _runs(text: str, start: int, end: int, found: list) -> list[list[str]]:
     """The unread words of text[start:end], as runs of neighbours: a name or a word that is read
-    ends a run."""
+    ends a run. AC, PC, HS and PRN are read as timing only beside a dose, a unit or a route."""
     runs = []
+    timing = None
     for at, to in _gaps(start, end, found):
         run = []
-        for word, verdict in _words(text, at, to):
+        for word, verdict, _ in _words(text, at, to):
+            if verdict == UNREAD and word.lower() in data.TIMING:
+                if timing is None:
+                    timing = _timing(text, start, end, found)
+                verdict = READ if timing else UNREAD
             if verdict == UNREAD:
                 run.append(word)
             elif run:
@@ -270,10 +295,11 @@ def _guard(text: str, start: int, end: int, found: list, table: dict) -> list:
         if not any(table[f[2]][2] for f in names):
             keep += names
             continue
+        # an agent beside the acronym does not stop it; a drug given alongside does
         alone = (all(v == BESIDE for at, to in _gaps(s0, e0, names)
-                     for _, v in _words(text, at, to))
-                 and all(text[a[1]:b[0]].strip() == "-"
-                         for a, b in zip(names, names[1:], strict=False)))
+                     for _, v, _ in _words(text, at, to))
+                 and not any(table[f[2]][1] != "regimen" and table[f[2]][0][0] in _ALONGSIDE
+                             for f in names))
         keep += names if alone else [f for f in names if not table[f[2]][2]]
     return keep
 
@@ -297,12 +323,18 @@ def read(text, cancer: str = "") -> dict:
     if not isinstance(text, str):
         return out
     text = text.replace("²", "2")
-    pattern, table, canon, _ = _rows(cancer)
+    pattern, table, canon, _, partnered = _rows(cancer)
     found = []
     for m in pattern.finditer(text):
         hit = _lookup(m.group(), table, canon)
         if hit:
             found.append((m.start(), m.end(), *hit))
+    named = {d for f in found for d in table[f[2]][0] + f[3]}
+    for alias_pattern, alias, partner in partnered:  # ipi only beside nivolumab
+        if partner in named:
+            # the pattern never matches it, and no name holds it as a word: no overlap
+            found += [(m.start(), m.end(), alias, ()) for m in alias_pattern.finditer(text)]
+            found.sort()
     kept, i = [], 0
     for start, end in _pieces(text, found):
         inside = []
@@ -337,13 +369,15 @@ def agents(text, cancer: str = "") -> list[str]:
 
 
 def classes(text, cancer: str = "") -> set[str]:
-    """The classes of the agents ``text`` names (a drug with no class here adds none)."""
+    """The classes of the agents and of the drugs given alongside that ``text`` names (a drug
+    with no class here adds none): "Denosumab" gives bone-modifying agent."""
     by_name = _rows(cancer)[3]
-    return {c for name in agents(text, cancer) for c in by_name.get(name, ())}
+    r = read(text, cancer)
+    return {c for name in r["agents"] + r["alongside"] for c in by_name.get(name, ())}
 
 
 def _hit(name):
-    _, table, canon, _ = _rows("")
+    _, table, canon, _, _ = _rows("")
     return (_lookup(name, table, canon), table) if isinstance(name, str) else (None, table)
 
 
