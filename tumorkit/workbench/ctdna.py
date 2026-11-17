@@ -266,9 +266,10 @@ def series(file: PatientFile) -> list[dict]:
                     "in_picture": o.get("in_picture", True), "pointer": ""})
             if any(x["detected"] for x in results):  # samples of one date are read together
                 for x in results:
-                    if x["call"] == CLEARED:
-                        x.update(call=NOT_DETECTED, rule=x["rule"] + "; not called cleared: "
-                                 "another sample of this date reports the variant")
+                    if x["call"] == CLEARED:  # its rule spoke of a run this date does not have
+                        x.update(call=NOT_DETECTED, rule=(
+                            f"below the stated detection limit of {pct(x['limit'])}; not "
+                            "called cleared: another sample of this date reports the variant"))
             _after(s, day, results)
             rows += results
     rows.sort(key=lambda r: (r["date"], r["gene"], r["change"]))

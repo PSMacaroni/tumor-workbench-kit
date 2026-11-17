@@ -243,8 +243,9 @@ def test_two_samples_of_one_date_are_read_together():
              plasma("2026-03-05", {}, tracked=[ESR], limit=0.005),
              plasma("2026-03-05", {ESR: 0.003}, limit=0.005))
     assert calls(g, ESR) == ["detected", "not detected", "not detected", ctdna.BELOW_LIMIT]
-    assert "not called cleared: another sample of this date reports the variant" in \
-        rows_of(g, ESR)[2]["rule"]
+    rule = rows_of(g, ESR)[2]["rule"]
+    assert "not called cleared: another sample of this date reports the variant" in rule
+    assert "consecutive" not in rule  # no run toward cleared is claimed for this date
 
 
 def test_a_value_is_not_said_twice_after_its_call():
