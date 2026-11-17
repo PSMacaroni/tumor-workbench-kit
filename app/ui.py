@@ -164,7 +164,7 @@ def strip(pairs) -> None:
     st.markdown(f'<div class="tk-strip">{cells}</div>', unsafe_allow_html=True)
 
 
-NO_ALERTS = "Nothing here needs attention."
+NO_ALERTS = "No alert is raised here."  # says no more than the kit knows
 
 
 def alerts(file, items, open_buttons: bool = False, key: str = "alert",

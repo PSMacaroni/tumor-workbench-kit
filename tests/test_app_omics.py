@@ -66,7 +66,7 @@ def test_a_disagreement_is_a_line_for_clinician_review_not_an_alert(tmp_path, mo
     page = text(at)
     assert not at.exception and "they disagree, for clinician review" in page
     assert "trust: weak" not in page  # a line for review, not an alert
-    assert "Nothing here needs attention." not in page  # never above a line that needs review
+    assert "No alert is raised here." not in page  # never above a line that needs review
     assert omics_view.NOT_ALERTED in page and omics_view.REVIEW_HEAD in page
     head = page.index(omics_view.REVIEW_HEAD)
     assert head < page.index("ER recorded positive", head) < page.index("Layers")
@@ -77,7 +77,7 @@ def test_a_disagreement_is_a_line_for_clinician_review_not_an_alert(tmp_path, mo
 def test_nothing_to_review_keeps_the_default_words(tmp_path, monkeypatch):
     f = make(om("rna", "z-score", {"ESR1": 2.1}, reference=REF), biomarkers={"ER": "positive"})
     page = text(run(tmp_path, monkeypatch, f))
-    assert "Nothing here needs attention." in page and omics_view.REVIEW_HEAD not in page
+    assert "No alert is raised here." in page and omics_view.REVIEW_HEAD not in page
 
 
 def test_a_stated_reference_on_tpm_and_no_rna_for_the_sets(tmp_path, monkeypatch):
