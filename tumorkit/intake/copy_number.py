@@ -31,7 +31,7 @@ from tumorkit.intake import (
     resolve_when,
 )
 from tumorkit.intake.labs_csv import header, number
-from tumorkit.intake.variants import unzip
+from tumorkit.intake.variants import decimal, unzip
 from tumorkit.model import LIST_CAPS, SAMPLE_TYPES, Entry, finite
 
 KEY = "copy_number"
@@ -101,12 +101,16 @@ def _layout(names: list[str]) -> dict:
 
 
 def _value(cell: str, sep: str):
-    """A cell's number as ``labs_csv.number`` reads it, or None ("6,500", "1e999", text)."""
+    """A cell's number, or None ("6,500", "1e999", text). A dot is always a decimal point here
+    ("1.234" and "8.000" are high copy numbers, never thousands); only a cell holding a comma
+    goes through ``labs_csv.number``'s decimal-comma rule."""
+    t = cell.strip()
+    if "," not in t:
+        return decimal(t)
     try:
-        x = float(number(cell, sep))
-    except (ValueError, OverflowError):
+        return decimal(number(t, sep))
+    except ValueError:
         return None
-    return x if finite(x) else None
 
 
 def _options(sample_type, purity, ploidy, estimates_source, genes) -> dict:
@@ -148,7 +152,7 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, sampl
     try:
         when = resolve_when(file, date=date, day=day, month=month)
         extra = _options(sample_type, purity, ploidy, estimates_source, genes)
-        keep = {g.strip() for g in genes if g.strip()} if genes else None
+        keep = {g.strip().upper() for g in genes if g.strip()} if genes else None  # any case
         full = unzip(data)
         text, sep = header(full)
         lines = text.splitlines()
@@ -166,6 +170,9 @@ def read(data, *, filename="", file=None, date=None, day=None, month=None, sampl
         return refused(filename, str(err))
     if keep and lay["kind"] == "segment":
         out.notes.append("the genes option applies to gene-level tables: every segment is kept")
+    if not rows and keep and lay["kind"] != "segment":
+        return refused(filename, f"none of the {len(keep)} genes given is in the file (the genes "
+                                 "option)")
     if not rows:
         return refused(filename, "the file has a header but no row could be read" +
                        (f" ({out.rejected[0].reason})" if out.rejected else ""))
@@ -194,7 +201,7 @@ def _rows(lines: list[str], sep: str, lay: dict, first: int, keep) -> tuple:
         if not line.strip() or line.startswith("#"):
             continue
         cells = line.split(sep)
-        if not segment and keep is not None and _at(cells, lay["gene"]) not in keep:
+        if not segment and keep is not None and _at(cells, lay["gene"]).upper() not in keep:
             continue  # left out by the genes option, before the cap is counted
         sid = _at(cells, lay.get("id"))
         if sid:

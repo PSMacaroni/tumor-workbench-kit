@@ -329,9 +329,11 @@ def _others(file: PatientFile, interest: set) -> list[Finding]:
     """One finding per copy-number entry for its amplified or deeply deleted genes outside the
     genes of interest: how many, the first few names, and where the calls come from."""
     out = []
+    tied = {i for t in genome.cn_ties(file) for i in t["entry_ids"]}
     for e in _cn_entries(file):
+        # a tied test's genes of interest get no finding of their own: they are counted here
         rows = [r for r in genome.landscape(e)
-                if r["call"] in (2, -2) and r["gene"] not in interest]
+                if r["call"] in (2, -2) and (e.id in tied or r["gene"] not in interest)]
         if not rows:
             continue
         names = ", ".join(r["gene"][:20] for r in rows[:OTHERS_SHOWN])
@@ -341,11 +343,17 @@ def _others(file: PatientFile, interest: set) -> list[Finding]:
                 "the rule's calls (placeholder cutoffs)" if sources == {"rule"} else
                 "the file's and the rule's calls")
         evidence = OBSERVED if all(r["evidence"] == OBSERVED for r in rows) else INFERENCE
+        which = ("genes amplified or deeply deleted in a tied test (none is picked for the gene "
+                 "findings)" if e.id in tied else
+                 "other genes amplified or deeply deleted, not among the genes of interest")
         out.append(Finding(
             f"seq:cn:others:{e.id}",
-            f"Sample {genome.sample_name(e)[:40]}: {len(rows):,} other genes amplified or deeply "
-            f"deleted ({names}{more}), by {said}; not among the genes of interest.", evidence,
-            "sequencing", (e.id,), {"value": len(rows)}))
+            f"Sample {genome.sample_name(e)[:40]}: {len(rows):,} {which} ({names}{more}), by "
+            f"{said}.", evidence, "sequencing", (e.id,), {"value": len(rows)}))
+    for t in genome.cn_ties(file):
+        out.append(Finding(f"seq:cn:tie:{t['entry_ids'][0]}",
+                           f"Sample {t['sample'][:40]}: {t['text']}.", OBSERVED, "sequencing",
+                           tuple(t["entry_ids"]), {}))
     return out
 
 
@@ -380,7 +388,7 @@ def findings(file: PatientFile) -> list[Finding]:
             rated = b["rate"] is not None
             detail = ({"value": b["rate"], "unit": "protein-altering calls per Mb",
                        "uncertainty": {"low": b["low"], "high": b["high"],
-                                       "method": "exact Poisson 95% interval (Garwood 1936)",
+                                       "method": b["interval_method"],
                                        "note": b["uncertainty"]}} if rated
                       else {"value": b["protein_altering"], "unit": "calls"})
             out.append(Finding(f"seq:burden:{e.id}", f"Sample {b['sample'][:40]}: {b['text']}.",

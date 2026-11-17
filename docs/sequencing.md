@@ -38,7 +38,7 @@ Evidence entries are saved in the file by the Evidence page; this workbench neve
 | Clonal range, cell fraction | model inference | the ABSOLUTE relation (Carter et al. 2012); needs purity, the gene's copies (at least 1) and read counts; the cell fraction with its range at the Wilson bounds; never for plasma. Copies and purity come from the variant test, else from the one copy-number test of the same sample and date; segments give no copies at a gene (copies are never derived from a log2 ratio) |
 | Copy-number call | observed: the file's own call, and 0 copies; model inference: the rule's other calls | deep deletion 0 copies (Van Loo 2010); loss, gain and amplification at twice the ploidy: placeholders; five levels as in GISTIC (Mermel 2011); the unrounded copies are shown beside the call |
 | Ploidy | model inference | the stated ploidy, else the median rule (the median gene copy number, only from a table of at least 500 genes on 10 chromosomes: placeholder), else not stated and no call by the rule; two estimates 1.5-fold apart: placeholder |
-| Burden | observed counts, model-inference rate | protein-altering calls that passed the file's filter (counted before any panel filter) per Mb of the stated territory, else 38 Mb for an exome (Chalmers 2017), with an exact Poisson 95% interval (Garwood 1936); KEYNOTE-158's 10 per Mb (Marabelle 2020, non-breast cohorts, an assay that also counts synonymous calls) shown, never applied |
+| Burden | observed counts, model-inference rate | protein-altering calls that passed the file's filter (counted before any panel filter) per Mb of the stated territory, else 38 Mb for an exome (Chalmers 2017), with a 95% Poisson interval (exact, Garwood 1936, up to 2,000 calls; Byar's approximation above, Breslow and Day 1987); a MAF with no FILTER column counts every record and says so; KEYNOTE-158's 10 per Mb (Marabelle 2020, non-breast cohorts, an assay that also counts synonymous calls) shown, never applied |
 | Pathways | hypothesis | `tumorkit.genesets.PATHWAYS[cancer]` with what each paper reports; mutation status (measured only where a panel lists the gene or a variant in it was reported) and copy-number status (measured only where a copy-number row exists) kept apart, else not measured; a cancer with no row gets none, and the page says so |
 
 ## Findings and alerts
@@ -60,8 +60,10 @@ and `DP` of the tumor column, else `AF` (a fraction; a value above 1 is refused 
 percent); the tumor column is the only sample, else the `tumor_sample` option, else
 `##tumor_sample=`; two samples and none named are refused. Strelka tier counts and
 multi-allelic records are not read (said in a note). MAF: `t_depth`, else `t_ref_count +
-t_alt_count`. Writes `counts` and `genome_build` (GRCh37 or GRCh38, from `##reference=` or
-`NCBI_Build`). Options: sample type, site, territory (Mb), tumor sample. A plasma sample opens
+t_alt_count`; a MAF's FILTER column is read by the VCF rule (PASS or "."), and without one
+`counts.filtered` is false. Writes `counts` and `genome_build` (GRCh37 or GRCh38 by the names a
+`##reference=` path or `NCBI_Build` holds; any other value is not stored, with a note). A
+VCF's AF is read with its dot as a decimal point. Options: sample type, site, territory (Mb), tumor sample. A plasma sample opens
 the ctDNA workbench. An empty panel is read as not stated: every gene is kept and the panel is
 written as null.
 
@@ -69,8 +71,10 @@ written as null.
 GDC gene-level copy number (copies), cBioPortal discrete calls (wide or long, -2 to 2). One sample
 per import; positions as the file gives them, a `chr` prefix dropped; at most 50,000 segments and
 50,000 genes (`model.LIST_CAPS`). Options: date, sample, sample type, purity, ploidy, the method behind them,
-and `genes` (keep only these, before the cap is counted; recorded as the test's `panel`). Quoted R
-headers are read. A sample name taken from the file gets a note: check it is not an identifier.
+and `genes` (keep only these, matched in any case, before the cap is counted; recorded as the test's `panel`). Quoted R
+headers are read. A dot is always a decimal point (1.234 is a high copy number); only a cell with a
+comma goes through the decimal-comma rule. Where one copy-number result per sample is needed and two
+tests share its latest date, none is picked and a finding says so. A sample name taken from the file gets a note: check it is not an identifier.
 
 ## Left out
 

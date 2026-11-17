@@ -170,7 +170,8 @@ def test_a_vcf_reads_ad_and_dp_of_the_named_tumor_column():
     assert e.name == "TUMOR" and e.details["genome_build"] == "GRCh38"
     # every passed record with a protein-altering consequence, refused rows included: the
     # burden counts calls, not the variants this route keeps
-    assert e.details["counts"] == {"records": 7, "passed": 6, "protein_altering": 6}
+    assert e.details["counts"] == {"records": 7, "passed": 6, "protein_altering": 6,
+                                   "filtered": True}
     assert any("came from the file" in n for n in r.notes)
     named = variants.read(two_col(fmt(PIK, "GT:AD", "0/0:9,0", "0/1:9,1"),
                                   extra=("##tumor_sample=TUMOR",)))
@@ -197,7 +198,8 @@ def test_a_maf_reads_ref_plus_alt_when_it_has_no_depth_and_its_build():
     assert [(v["alt"], v["depth"], v["vaf"]) for v in e.details["variants"]] == [
         (25, 100, 0.25), (None, None, None)]
     assert e.details["genome_build"] == "GRCh37"
-    assert e.details["counts"] == {"records": 2, "passed": 2, "protein_altering": 2}
+    assert e.details["counts"] == {"records": 2, "passed": 2, "protein_altering": 2,
+                                   "filtered": False}
 
 
 def test_the_options_fill_the_new_keys_and_plasma_opens_the_ctdna_workbench():
@@ -227,7 +229,13 @@ def test_builds_read_names_before_numbers_and_keep_another_assemblys_name():
     assert variants.build_name("/refs/v1.38/hg19.fa") == "GRCh37"
     assert variants.build_name("file:///x/GRCh38.fa") == "GRCh38"
     assert variants.build_name("37") == "GRCh37" and variants.build_name("") == ""
-    assert variants.build_name("file:///refs/T2T-CHM13v2.fa") == "T2T-CHM13v2.fa"
+    assert variants.build_name("file:///refs/T2T-CHM13v2.fa") == ""
+    assert "T2T-CHM13v2" in variants.build_note("file:///refs/T2T-CHM13v2.fa")
+    assert variants.build_name("Homo_sapiens_assembly38.fasta") == "GRCh38"
+    assert variants.build_name("human_g1k_v37.fasta") == "GRCh37"
+    for blank in (".", "NA", ""):
+        assert variants.build_name(blank) == "" and variants.build_note(blank) == ""
+    assert len(variants.build_note("x" * 300)) < 120  # quotes at most 40 characters
 
 
 def test_a_cna_table_is_not_offered_to_the_variants_route_and_counts_are_ascii():
@@ -240,6 +248,35 @@ def test_a_cna_table_is_not_offered_to_the_variants_route_and_counts_are_ascii()
     r = variants.read(vcf(rec("PASS", f"G|missense_variant|MODERATE|{long}|ENSP:p.H1R|YES")),
                       panel={"TP53"})
     assert len(r.rejected[0].reason) < 120  # outside text quoted at most 40 characters
+
+
+def test_a_mafs_filter_column_is_read_by_the_vcf_rule():
+    head = ("Hugo_Symbol\tVariant_Classification\tHGVSp_Short\tTumor_Sample_Barcode\t"
+            "t_alt_count\tt_depth\tFILTER\tNCBI_Build")
+    data = "\n".join([head, "PIK3CA\tMissense_Mutation\tp.H1047R\tS1\t30\t100\tPASS\t38",
+                      "ESR1\tMissense_Mutation\tp.Y537S\tS1\t5\t100\tcommon_variant\t38",
+                      "TP53\tMissense_Mutation\tp.R175H\tS1\t5\t100\t\t38"]).encode()
+    r = variants.read(data)
+    e = r.entries[0]
+    assert [v["gene"] for v in e.details["variants"]] == ["PIK3CA"]
+    assert [x.reason for x in r.rejected] == [
+        "FILTER is common_variant: only PASS calls are kept",
+        "FILTER is empty: only PASS calls are kept"]
+    assert e.details["counts"] == {"records": 3, "passed": 1, "protein_altering": 1,
+                                   "filtered": True}
+    assert e.details["genome_build"] == "GRCh38"
+    plain = variants.read(variants.ADAPTER.example)
+    assert plain.entries[0].details["counts"]["filtered"] is False
+    assert any("no FILTER column" in n for n in plain.notes)
+
+
+def test_a_vcf_af_is_read_with_its_dot_as_a_decimal_point():
+    for af, vaf in (("0.125", 0.125), (".5", 0.5), ("1.000", 1.0)):
+        r = variants.read(vcf(f"3\t1\t.\tA\tG\t50\tPASS\tCSQ={PIK}\tGT:AF\t0/1:{af}"))
+        assert r.entries[0].details["variants"][0]["vaf"] == vaf, af
+    for af in ("1.234", "1_0", "nan", "0,5"):
+        r = variants.read(vcf(f"3\t1\t.\tA\tG\t50\tPASS\tCSQ={PIK}\tGT:AF\t0/1:{af}"))
+        assert r.entries[0].details["variants"] == [], af
 
 
 def test_the_size_limit_and_a_large_file_stay_fast():

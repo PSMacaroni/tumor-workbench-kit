@@ -140,6 +140,26 @@ def test_the_genes_option_keeps_genes_before_the_cap_and_records_the_panel():
     assert "panel" not in seg.entries[0].details and any("gene-level" in n for n in seg.notes)
 
 
+def test_a_dot_is_always_a_decimal_point():
+    seg = copy_number.read(tsv("ID\tchrom\tloc.start\tloc.end\tnum.mark\tseg.mean",
+                               "S1\t1\t1\t9\t5\t1.234", "S1\t2\t1\t9\t5\t-1.250",
+                               "S1\t3\t1\t9\t5\t8.000", "S1\t4\t1\t9\t5\t6,500"))
+    assert [s["log2"] for s in seg.entries[0].details["segments"]] == [1.234, -1.25, 8.0]
+    assert "not a log2 ratio" in seg.rejected[0].reason  # a comma that may be thousands
+    genes = copy_number.read(tsv("gene_id\tgene_name\tchromosome\tstart\tend\tcopy_number",
+                                 "E1\tERBB2\tchr17\t5\t9\t8.000", "E2\tMYC\tchr8\t5\t9\t1.234"))
+    assert [g["copies"] for g in genes.entries[0].details["copy_number"]] == [8.0, 1.234]
+
+
+def test_the_genes_option_matches_any_case_and_names_itself_when_nothing_matches():
+    data = tsv("Hugo_Symbol\tS1", "ERBB2\t2", "MYC\t1")
+    e = copy_number.read(data, genes=["erbb2"]).entries[0]
+    assert e.details["copy_number"] == [{"gene": "ERBB2", "call": 2}]  # the file's spelling
+    assert e.details["panel"] == ["ERBB2"]
+    none = copy_number.read(data, genes=["ERBB3", "TP53"], filename="x.txt")
+    assert none.entries == [] and "none of the 2 genes given" in none.rejected[0].reason
+
+
 def test_a_name_from_the_file_is_noted_and_a_gzip_past_the_limit_is_refused():
     seg = (EXAMPLES / "copy_number_1.seg").read_bytes()
     assert any("came from the file" in n for n in copy_number.read(seg).notes)

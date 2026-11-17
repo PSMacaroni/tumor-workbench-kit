@@ -33,18 +33,6 @@ def _type(t: str) -> str:
     return t or "not stated"
 
 
-# a column header is shown as text, never escaped: characters Markdown would read are swapped for
-# look-alikes that it does not (a non-breaking hyphen, a one-dot leader, a ratio sign)
-_PLAIN = str.maketrans({"-": "‑", ".": "․", ":": "∶", "_": " "})
-
-
-def plain(text: str) -> str:
-    """Outside text for a column header: Markdown's characters swapped or dropped, so no escape
-    character can show."""
-    swapped = str(text).translate(_PLAIN)
-    return "".join(ch for ch in swapped if ch not in "\\`*[]{}()<>#+!|$~")
-
-
 def _chart(file, rows: list[dict]):
     df = pd.DataFrame(rows)
     df["points"] = df.groupby("variant")["vaf"].transform("size")
@@ -116,8 +104,9 @@ def _grid(file) -> None:
     if not lon["rows"]:
         return
     st.markdown("#### Across samples")
-    heads = [plain(f"{s['sample'][:24]} · {show_date(file, s['date'])} · "
-                   f"{_type(s['sample_type'])}") for s in lon["samples"]]
+    # a column header is plain text: the sample as it is written elsewhere, cut to 24 characters
+    heads = [f"{s['sample'][:24]} · {show_date(file, s['date'])} · {_type(s['sample_type'])}"
+             for s in lon["samples"]]
     heads = [h if heads.count(h) == 1 else f"{h} {s['entry_id']}"
              for h, s in zip(heads, lon["samples"], strict=True)]
 
@@ -271,7 +260,11 @@ def _pathways(file) -> None:
     ui.table([{"Pathway": ui.esc(p["pathway"]), "Altered": ui.esc(altered(p)),
                "Measured, not altered": ui.esc(", ".join(
                    f"{n['gene']} ({n['status']})" for n in p["genes"]
-                   if not n["statuses"] and n["status"] != "not measured")),
+                   if not n["statuses"] and not n["not_called"]
+                   and n["status"] != "not measured")),
+               "Copy number not called": ui.esc(", ".join(
+                   n["gene"] + ("" if n["copies"] is None else " ({:g} copies)".format(
+                       n["copies"])) for n in p["genes"] if n["gene"] in p["not_called"])),
                "Not measured": ui.esc(", ".join(p["unknown"])),
                "Sources": "  \n".join(f"{ui.esc(s['cite'])}: {ui.esc(s['says'])}"
                                       for s in p["sources"])} for p in paths])

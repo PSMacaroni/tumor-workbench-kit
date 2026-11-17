@@ -257,6 +257,29 @@ def test_two_samples_sharing_a_name_keep_their_own_keys():
     assert keys == ["seq:burden:e0001", "seq:burden:e0002"]
 
 
+def test_a_tie_of_copy_number_tests_is_said_and_each_test_still_counted():
+    def test(call):
+        return Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
+                     details={"sample": "CN1", "variants": [],
+                              "copy_number": [{"gene": "ERBB2", "call": call}]})
+    f = build(test(2), test(-2))
+    found = {x.key: x for x in sequencing.WORKBENCH.findings(f)}
+    assert "seq:cn:ERBB2" not in found and not [
+        a for a in sequencing.WORKBENCH.alerts(f) if a.key.startswith("seq:cn:")]
+    assert "none is picked (e0001, e0002)" in found["seq:cn:tie:e0001"].text
+    assert {"seq:cn:others:e0001", "seq:cn:others:e0002"} <= set(found)
+    assert "tied test" in found["seq:cn:others:e0001"].text
+
+
+def test_a_maf_without_a_filter_column_says_so_in_the_burden():
+    counts = {"records": 9, "passed": 9, "protein_altering": 3, "filtered": False}
+    f = build(typed("T1", "2026-01-10", [variant("PIK3CA", "p.H1047R", 0.3)], counts=counts,
+                    territory_mb=1.5))
+    burden = next(x for x in sequencing.WORKBENCH.findings(f) if x.key == "seq:burden:e0001")
+    assert "every record in the file (it has no filter column" in burden.text
+    assert "passed the file's filter" not in burden.text
+
+
 def test_withdrawn_entries_older_versions_and_hand_edited_details():
     f = two_samples()
     gone = add_version(f, withdraw=["e0001"], event="withdrawn", now=NOW)

@@ -52,9 +52,13 @@ ANN_FIELDS = {"gene": 3, "consequence": 1, "hgvsp": 10}  # SnpEff's fixed ANN la
 CSQ_NEEDS = ("SYMBOL", "Consequence", "HGVSp")
 VCF_COLUMNS = ["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"]
 STRELKA = ("TIR", "TAR", "AU", "CU", "GU", "TU")  # tier counts, not read
-# the explicit names of both builds are checked before a bare number ("v1.38/hg19.fa" is 37)
-NAMED_BUILDS = (("GRCh38", r"grch38|hg38"), ("GRCh37", r"grch37|hg19|hs37|\bb37\b"))
-BARE_BUILDS = (("GRCh38", r"\b38\b"), ("GRCh37", r"\b37\b"))
+# the names of each build that a reference path or a MAF's NCBI_Build holds; a value holding
+# names of both, or of neither, is not stored ("v1.38/hg19.fa" holds only a GRCh37 name)
+BUILD_NAMES = {"GRCh37": r"grch37|hg19|b37|hs37|assembly19|v37",
+               "GRCh38": r"grch38|hg38|hs38|assembly38"}
+BLANK_BUILD = ("", ".", "na", "n/a", "none", "null", "unknown", "-")
+_PLAIN_NUMBER = re.compile(r"[-+]?(?:[0-9]{1,15}(?:\.[0-9]{0,15})?|\.[0-9]{1,15})"
+                           r"(?:[eE][-+]?[0-9]{1,3})?")
 EXAMPLE = (b"#Synthetic example, written by hand; not a real patient's calls.\n"
            b"Hugo_Symbol\tVariant_Classification\tHGVSp_Short\tTumor_Sample_Barcode\tt_alt_count"
            b"\tt_depth\n"
@@ -72,15 +76,33 @@ def short_change(hgvsp: str) -> str | None:
 
 
 def build_name(text) -> str:
-    """"GRCh38" or "GRCh37" from a reference path or build name (hg38, hg19, b37, 37); another
-    assembly keeps its own name (a path's file name, at most 40 characters); "" for none."""
-    raw = str(text or "").strip()[:300]
-    t = raw.lower()
-    for rows in (NAMED_BUILDS, BARE_BUILDS):
-        found = next((name for name, pattern in rows if re.search(pattern, t)), "")
-        if found:
-            return found
-    return raw.rstrip("/").rsplit("/", 1)[-1][:40]
+    """"GRCh37" or "GRCh38" from a reference path or a build name (hg19, b37, hs37, v37,
+    assembly19; hg38, hs38, assembly38; a bare 37 or 38); "" for a blank value, one that names
+    both builds or neither (``build_note`` says which)."""
+    t = str(text or "").strip()[:300].lower()
+    if t in ("37", "38"):
+        return f"GRCh{t}"
+    found = [name for name, pattern in BUILD_NAMES.items() if re.search(pattern, t)]
+    return found[0] if len(found) == 1 else ""
+
+
+def build_note(text) -> str:
+    """A note for a stated build that is not stored; "" when there is nothing to say."""
+    raw = str(text or "").strip()
+    if raw.lower() in BLANK_BUILD or build_name(raw):
+        return ""
+    return (f"the genome build {raw[:40]!r} is not GRCh37 or GRCh38 by its name: it is not "
+            "stored")
+
+
+def decimal(text) -> float | None:
+    """A plain number as it stands, the dot always a decimal point ("1.234" is 1.234); None for
+    anything else (text, "1_0", "nan", a value too large for a float)."""
+    t = str(text).strip()
+    if not _PLAIN_NUMBER.fullmatch(t):
+        return None
+    x = float(t)
+    return x if finite(x) else None
 
 
 def unzip(data: bytes) -> str:
@@ -152,7 +174,8 @@ def read(data, *, filename="", file=None, panel=None, date=None, day=None, month
                "panel": None if keep is None else sorted(keep), "variants": kept,
                "rejected": len(out.rejected),
                "counts": {"records": got["records"], "passed": got["passed"],
-                          "protein_altering": got["altering"]}, **extra}
+                          "protein_altering": got["altering"], "filtered": got["filtered"]},
+               **extra}
     if got["build"]:
         details["genome_build"] = got["build"]
     if named and not sample:
@@ -212,11 +235,10 @@ def _reads(fmt: str, cell: str, alts: str, notes: set) -> tuple:
         return alt, depth, None, None
     af = value.get("AF", ".")
     if af not in ("", "."):
-        try:
-            x = float(af)
-        except ValueError:
+        x = decimal(af)
+        if x is None:
             return None, None, None, f"AF {af[:40]!r} is not a number"
-        if not (finite(x) and 0 <= x <= 1):
+        if not 0 <= x <= 1:
             return None, None, None, (f"AF {af[:40]} is outside 0 to 1: a VCF's AF is a "
                                       "fraction (the column may be in percent)")
         return None, None, round(x, 4), None
@@ -283,8 +305,10 @@ def _vcf(lines: list[str], panel: set[str] | None, tumor_sample: str) -> dict:
             continue
         out.append(_pick(n, anns, panel, alt, depth, vaf))
     named = samples[col] if col is not None else ""
+    notes |= {build_note(reference)} - {""}
     return {"named": named, "rows": out, "records": records, "passed": passed,
-            "altering": altering, "build": build_name(reference), "notes": sorted(notes)}
+            "altering": altering, "build": build_name(reference), "notes": sorted(notes),
+            "filtered": True}
 
 
 def _pick(n: int, anns: list[dict], panel: set[str] | None, alt, depth, vaf=None) -> dict:
@@ -345,9 +369,18 @@ def _maf(lines: list[str], panel: set[str] | None) -> dict:
     if len(samples) > 1:
         raise ValueError(f"the MAF holds {len(samples)} tumor samples ({', '.join(samples)[:40]}"
                          "): import one sample's calls at a time")
-    out = []
+    filtered = "FILTER" in head  # read by the VCF route's rule: PASS or "." passed
+    out, passed, altering = [], 0, 0
     for n, r in records:
         cls, gene = r.get("Variant_Classification", ""), r.get("Hugo_Symbol", "")
+        if filtered:
+            value = r.get("FILTER", "").strip()
+            if value not in ("PASS", "."):
+                out.append({"row": n, "reason": f"FILTER is {value[:40] or 'empty'}: only PASS "
+                                                "calls are kept"})
+                continue
+        passed += 1
+        altering += cls in MAF_ALTERING
         alt, depth = _maf_reads(r)
         if alt is not None and (depth is None or depth == 0 or not 0 <= alt <= depth):
             out.append({"row": n, "reason": f"read counts {alt} of {depth}: an allele fraction "
@@ -359,11 +392,14 @@ def _maf(lines: list[str], panel: set[str] | None) -> dict:
                          "consequence": "missense_variant" if cls in MAF_ALTERING else cls}],
                     panel, alt, depth)
         out.append(row | {"consequence": cls} if "variant" in row else row)
-    build = next((b for _, r in records if (b := build_name(r.get("NCBI_Build", "")))), "")
+    stated = next((r.get("NCBI_Build", "").strip() for _, r in records
+                   if r.get("NCBI_Build", "").strip().lower() not in BLANK_BUILD), "")
+    notes = [x for x in (build_note(stated),) if x]
+    if not filtered:
+        notes.append("the MAF has no FILTER column: every record is counted as passed")
     return {"named": samples[0] if samples else "", "rows": out, "records": len(records),
-            "passed": len(records), "build": build, "notes": [],
-            "altering": sum(r.get("Variant_Classification", "") in MAF_ALTERING
-                            for _, r in records)}
+            "passed": passed, "build": build_name(stated), "notes": notes,
+            "altering": altering, "filtered": filtered}
 
 
 def _accepts(filename: str, head: bytes) -> bool:

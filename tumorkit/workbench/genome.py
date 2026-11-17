@@ -60,8 +60,10 @@ KEYNOTE_SOURCE = Source(LITERATURE, "10 mutations per Mb on FoundationOne CDx in
                                     "cohorts: Marabelle et al. Lancet Oncol 2020;21:1353-1365, "
                                     "doi 10.1016/S1470-2045(20)30445-9; that assay counts "
                                     "synonymous calls too; shown, never applied")
-POISSON = Source(LITERATURE, "exact Poisson interval for a count, 95%: Garwood F, Biometrika "
-                             "1936;28:437-442")
+POISSON = Source(LITERATURE, "95% Poisson interval for a count: exact up to 2,000 (Garwood F, "
+                             "Biometrika 1936;28:437-442), above it Byar's approximation "
+                             "(Breslow NE, Day NE. Statistical Methods in Cancer Research, vol. "
+                             "II. IARC Scientific Publications 82, 1987)")
 PATHWAY_NOTE = ("A grouping of genes by pathway from the sources listed; arrows of signaling are "
                 "not drawn. Hypothesis: a hit on a pathway is not proof the pathway is active in "
                 "this tumor.")
@@ -260,12 +262,32 @@ def _poisson_cdf(k: int, mu: float) -> float:
     return min(1.0, total)
 
 
+EXACT_UP_TO = 2_000  # the exact sums are quick up to here; Byar's approximation above it
+Z95 = 1.959964
+
+
+def byar_interval(k: int) -> tuple[float, float]:
+    """Byar's approximation of the 95% Poisson interval for a count ``k`` of at least 1."""
+    lower = k * (1 - 1 / (9 * k) - Z95 / (3 * math.sqrt(k))) ** 3
+    upper = (k + 1) * (1 - 1 / (9 * (k + 1)) + Z95 / (3 * math.sqrt(k + 1))) ** 3
+    return lower, upper
+
+
+def interval_method(k) -> str:
+    """The method behind ``poisson_interval(k)``, in words."""
+    return ("exact Poisson 95% interval (Garwood 1936)" if whole(k) and k <= EXACT_UP_TO else
+            "Byar's approximation of the 95% Poisson interval (Breslow and Day 1987)")
+
+
 @lru_cache(maxsize=4096)  # a count is a small int; a page asks for the same ones often
 def poisson_interval(k: int, alpha: float = 0.05) -> tuple[float, float] | None:
-    """The exact (Garwood) 95% interval of a Poisson mean from a count ``k``, by bisection;
-    None for a count that is not a whole number."""
-    if not whole(k) or k > 1_000_000:
+    """The 95% interval of a Poisson mean from a count ``k``: exact (Garwood) by bisection up to
+    ``EXACT_UP_TO``, Byar's approximation above it; None for a count that is not a whole
+    number."""
+    if not whole(k):
         return None
+    if k > EXACT_UP_TO:
+        return byar_interval(k)
 
     def solve(target, below):  # the mean where P(X <= below) equals target
         lo, hi = 0.0, k + 10 * math.sqrt(k + 1) + 20
@@ -306,19 +328,24 @@ def burden(entry) -> dict:
     k = c["protein_altering"]
     rate = k / mb if mb else None
     iv = poisson_interval(k) if mb else None
+    filtered = c.get("filtered") is not False  # a MAF with no FILTER column says False
     text = (f"{k} protein-altering calls passed the file's filter (of {c['passed']} passed, "
+            f"{c['records']} records)" if filtered else
+            f"{k} protein-altering calls, every record in the file (it has no filter column; "
             f"{c['records']} records)")
     if rate is not None:
         text += (f": {rate:.2f} per megabase of the stated territory ({mb:g} Mb"
                  + (", the exome estimate" if src is not None else "") + ")"
-                 + (f", 95% interval {iv[0] / mb:.2f} to {iv[1] / mb:.2f}" if iv else ""))
+                 + (f", 95% interval {iv[0] / mb:.2f} to {iv[1] / mb:.2f}, "
+                    f"{interval_method(k)}" if iv else ""))
     else:
         text += "; no rate: the assay's territory is not stated"
     return base | {
         "measured": True, "records": c["records"], "passed": c["passed"],
         "protein_altering": k, "territory_mb": mb, "territory_source": src, "rate": rate,
         "low": iv[0] / mb if iv else None, "high": iv[1] / mb if iv else None,
-        "interval_source": POISSON,
+        "interval_source": POISSON, "interval_method": interval_method(k),
+        "filtered": filtered,
         "reference": {"rate": KEYNOTE_RATE, "source": KEYNOTE_SOURCE},
         "evidence": {"count": OBSERVED, "rate": INFERENCE}, "text": text,
         "uncertainty": "the rate depends on the caller's filters and the territory; a published "
@@ -342,8 +369,8 @@ def cn_match(file: PatientFile, entry) -> dict:
             and dna.is_copy_number(e) and sample_name(e) == name and e.date == day]
     if len(same) != 1:
         out["note"] = ("no copy-number test of this sample on this date" if not same else
-                       f"{len(same)} copy-number tests of this sample on this date: none is "
-                       "picked")
+                       f"{len(same)} copy-number tests of this sample on {day or 'no date'}; "
+                       f"none is picked ({', '.join(e.id for e in same)})")
         return out
     cn = same[0]
     if not own:
@@ -419,13 +446,43 @@ def allele_fractions(file: PatientFile, entry) -> list[dict]:
 
 # --------------------------------------------------------------------------- pathways
 
+def _latest_by_sample(file: PatientFile) -> tuple[dict, list[dict]]:
+    """(sample -> the one entry with gene-level copy number on that sample's latest date,
+    ties): when two or more entries of one sample share its latest date, none is picked and a
+    tie {sample, date, entry_ids, text} says so."""
+    by: dict[str, list] = {}
+    for e in dna.samples(file):
+        if landscape(e):
+            by.setdefault(sample_name(e), []).append(e)
+    picked, ties = {}, []
+    for name, entries in by.items():
+        last = entries[-1].date
+        same = [e for e in entries if e.date == last]
+        if len(same) == 1:
+            picked[name] = same[0]
+        else:
+            ids = [e.id for e in same]
+            ties.append({"sample": name, "date": last, "entry_ids": ids,
+                         "text": f"{len(same)} copy-number tests of this sample on "
+                                 f"{last or 'no date'}; none is picked ({', '.join(ids)})"})
+    return picked, ties
+
+
+def cn_ties(file: PatientFile) -> list[dict]:
+    """The samples whose latest copy-number result is two or more tests on one date."""
+    return _latest_by_sample(file)[1]
+
+
 def latest_cn(file: PatientFile) -> dict:
-    """gene -> landscape row, from the active entries with copy number in date order (a later
-    sample's row replaces an earlier one's)."""
+    """gene -> landscape row: per sample, its one copy-number test on its latest date (a tie
+    picks none, see ``cn_ties``); across samples, a later sample's row replaces an earlier
+    one's."""
+    picked, _ = _latest_by_sample(file)
     out = {}
     for e in dna.samples(file):
-        for r in landscape(e):
-            out[r["gene"]] = r | {"entry_id": e.id, "sample": sample_name(e)}
+        if picked.get(sample_name(e)) is e:
+            for r in landscape(e):
+                out[r["gene"]] = r | {"entry_id": e.id, "sample": sample_name(e)}
     return out
 
 
@@ -455,27 +512,39 @@ def pathway_map(file: PatientFile) -> list[dict]:
         nodes = []
         for g in pw.get("genes", ()):
             r = cn.get(g)
+            called = r is not None and r["call"] is not None
+            uncalled = r is not None and not called
             mutation = ("mutated" if g in hits else "not found" if g in panels
                         else "not measured")
-            copy = (r["call_text"] if r and r["call"] is not None else
-                    "measured, not called" if r else "not measured")
+            copies = "" if not r or r["copies"] is None else f" ({r['copies']:g} copies)"
+            copy = (r["call_text"] if called else
+                    f"copy number measured, not called{copies}" if uncalled else "not measured")
             marks = (["mutated"] if g in hits else []) + (
-                [r["call_text"]] if r and r["call"] in ALTERED else [])
-            status = (marks[0] if marks else
-                      "not altered" if mutation != "not measured" and r else
-                      "not mutated; copy number not measured" if mutation == "not found" else
-                      "no copy-number change; mutations not measured" if r else "not measured")
+                [r["call_text"]] if called and r["call"] in ALTERED else [])
+            if marks:
+                status = marks[0]
+            elif called:
+                status = ("not altered" if mutation != "not measured" else
+                          "no copy-number change; mutations not measured")
+            elif uncalled:
+                status = (copy + ("; not mutated" if mutation == "not found" else
+                                  "; mutations not measured"))
+            else:
+                status = ("not mutated; copy number not measured" if mutation == "not found"
+                          else "not measured")
             nodes.append({"gene": g, "status": status, "statuses": marks, "mutation": mutation,
-                          "copy_number": copy, "variants": hits.get(g, []),
+                          "copy_number": copy, "not_called": uncalled,
+                          "variants": hits.get(g, []),
                           "copies": r["copies"] if r else None,
-                          "call": r["call_text"] if r else None})
+                          "call": r["call_text"] if called else None})
         said = dict(says.get(name, ()))
         out.append({
             "pathway": name, "genes": nodes, "evidence": HYPOTHESIS,
             "altered": [f"{n['gene']} ({', '.join(n['statuses'])})" for n in nodes
                         if n["statuses"]],
             "unknown": [n["gene"] for n in nodes if n["status"] == "not measured"],
-            "sources": [genesets.reference(k) | {"says": said.get(k, "")}
+            "not_called": [n["gene"] for n in nodes if n["not_called"] and not n["statuses"]],
+            "sources":[genesets.reference(k) | {"says": said.get(k, "")}
                         for k in pw.get("sources", ()) if genesets.reference(k)]})
     return out
 
@@ -562,6 +631,10 @@ def search(file: PatientFile, query) -> dict:
                           "answer that"
         elif not out["genes"]:
             out["note"] = f"no measured gene is {q} here"
+        ties = cn_ties(file)
+        if ties:
+            out["note"] = "; ".join(([out["note"]] if out["note"] else [])
+                                    + [t["text"] for t in ties])
         return out
     if "burden" in q or q in ("tmb", "mutation load"):
         out["burden"] = [b for b in (burden(e) for e in tests) if b["measured"]]

@@ -206,6 +206,45 @@ def test_a_null_panel_measures_only_the_genes_it_reported():
     assert nodes["ERBB2"]["status"] == "not mutated; copy number not measured"
 
 
+def test_an_uncalled_copy_number_is_never_read_as_normal():
+    cn_test = seq("CN1", None, copy_number=[cn("ERBB2", 9)])  # no ploidy, a small table
+    for panel, tail in ((["ERBB2"], "; not mutated"), (None, "; mutations not measured")):
+        f = build(seq("T1", None, [var("PIK3CA", "p.H1047R")], panel=panel), cn_test)
+        her2 = next(p for p in genome.pathway_map(f) if p["pathway"] == "HER2 / RTK")
+        node = her2["genes"][0]
+        assert node["status"] == "copy number measured, not called (9 copies)" + tail
+        assert node["not_called"] and node["call"] is None and her2["not_called"] == ["ERBB2"]
+        assert her2["altered"] == [] and "ERBB2" not in her2["unknown"]
+
+
+def test_byars_approximation_above_the_exact_range():
+    import time
+    exact = genome.poisson_interval(2_000)
+    approx = genome.byar_interval(2_000)
+    assert all(abs(a - b) / b < 5e-4 for a, b in zip(exact, approx, strict=True))
+    start = time.monotonic()
+    lo, hi = genome.poisson_interval(10_000_000)
+    assert time.monotonic() - start < 0.5 and lo < 10_000_000 < hi
+    assert "Byar" in genome.interval_method(2_001) and "Garwood" in genome.interval_method(2_000)
+    big = genome.burden(seq("T", None, territory_mb=30.0,
+                            counts={"records": 10**7, "passed": 10**7, "protein_altering": 10**7}))
+    assert "Byar" in big["text"] and big["low"] is not None
+
+
+def test_two_copy_number_tests_on_one_date_pick_none():
+    a = seq("CN1", "2026-02-01", copy_number=[cn("ERBB2", call=2)])
+    b = seq("CN1", "2026-02-01", copy_number=[cn("ERBB2", call=0)])
+    earlier = seq("CN1", "2026-01-01", copy_number=[cn("MYC", call=2)])
+    other = seq("CN2", "2026-02-01", copy_number=[cn("CDKN2A", call=-2)])
+    f = build(earlier, a, b, other)
+    assert set(genome.latest_cn(f)) == {"CDKN2A"}  # CN1's latest date ties: none is picked
+    ties = genome.cn_ties(f)
+    assert ties == [{"sample": "CN1", "date": "2026-02-01", "entry_ids": ["e0002", "e0003"],
+                     "text": "2 copy-number tests of this sample on 2026-02-01; none is picked "
+                             "(e0002, e0003)"}]
+    assert "none is picked" in genome.search(f, "amplified")["note"]
+
+
 def test_evidence_entries_are_read_by_gene_change_and_cancer():
     f = build(seq("T1", None, [var("PIK3CA", "p.H1047R")]),
               evidence("civic", "EID1", level="A", significance="sensitivity/response",
