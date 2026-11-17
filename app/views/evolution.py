@@ -9,29 +9,20 @@ import streamlit as st
 from app import ui
 from tumorkit import dna
 from tumorkit.model import show_date
-from tumorkit.workbench import REGISTRY
 from tumorkit.workbench import evolution as evo
 
 ABOUT = ("The record read as a history of the tumor. What a cited source observed under a drug "
          "class this patient has had is a hypothesis, for clinician review: it never says what "
          "to give. Clonal order and cell fractions are model inferences, computed only when the "
-         "sample states its purity and the file gives the gene's copies.")
-REVIEW_HEAD = "For clinician review (observed changes a cited source links to a drug class)"
-NOT_ALERTED = ("No alert is raised here: an observation is alerted once in the app, and the "
-               "lines below are alerted on another page or rest on no recorded drug of the "
-               "row's class before them.")
-
-
-def _date(file, day) -> str:
-    return ui.code(show_date(file, day)) if day else ui.code("no date")
-
-
-def _num(x, digits: int = 2) -> str:
-    return "" if x is None else f"{x:.{digits}f}"
+         "sample's purity is stated and the file gives the gene's copies.")
+REVIEW_HEAD = "For clinician review (observed changes a cited source links to a recorded class)"
+NOT_ALERTED = ("No alert is raised here for the lines below: each is a change in the gene that "
+               "is not read as the event, an observation another page calls, or one not first "
+               "seen after a drug of the row's class.")
 
 
 def _item(file, it: dict) -> None:
-    with st.expander(f"{it['event']} · {it['status'][:80]}"):
+    with st.expander(ui.esc(f"{it['event']} · {it['status'][:80]}")):
         st.markdown(f"{ui.evidence(it['evidence'])} {ui.chip(it['strength'])} "
                     f"{ui.chip('for clinician review', 'orange')}")
         st.markdown(f"**Status:** {ui.esc(it['status'])}")
@@ -47,16 +38,22 @@ def _item(file, it: dict) -> None:
                    "Source": ui.esc(f"{e['source']['cite']}, {e['source']['journal']}, PMID "
                                     f"{e['source']['pmid']}, doi {e['source']['doi']}")}
                   for e in it["support"]])
+        if it["context"]:
+            st.markdown("**Related, about another class or setting:**")
+            ui.table([{"Says": ui.esc(e["says"]),
+                       "Source": ui.esc(f"{e['source']['cite']}, PMID {e['source']['pmid']}")}
+                      for e in it["context"]])
         if it["against"]:
             st.markdown("**Against, or limits:**")
             ui.table([{"Says": ui.esc(a["says"]),
                        "Here": "applies to this file" if a["applies_here"] else "",
                        "Source": ui.esc(f"{a['source']['cite']}, PMID {a['source']['pmid']}")}
                       for a in it["against"]])
+        for line in it["called_elsewhere"]:
+            st.caption(ui.esc(f"{line}: alerted there, not here."))
         if it["watch"]:
-            st.caption(ui.esc("The same change under the same drug class is a row of the "
-                              "Sequencing page's watch list (" + "; ".join(it["watch"]) + "); it "
-                              "is alerted there and on the ctDNA page, not here."))
+            st.caption(ui.esc("The Sequencing page's watch list holds this gene under the same "
+                              "drug class (" + "; ".join(it["watch"]) + ")."))
         if it["civic"]:
             ui.table([{"CIViC item": ui.code(c["ref"]), "Level": ui.esc(c["level"]),
                        "Profile": ui.esc(c["profile"]), "Significance": ui.esc(c["significance"]),
@@ -94,28 +91,17 @@ def _dynamics(file) -> None:
         st.caption("No variant is reported by more than one sample of this file.")
         return
     ui.table([{"Variant": ui.code(f"{r['gene']} {r['change']}"),
-               "Samples": "  \n".join(
-                   f"{ui.esc(p['sample_type'] or 'type not stated')} {_date(file, p['date'])}: "
-                   + ui.esc(p["call"]
-                            + (f", allele fraction {p['vaf']:.3f}" if p["vaf"] is not None else "")
-                            + (f", cell fraction {p['ccf']:.2f} ({p['ccf_low']:.2f} to "
-                               f"{p['ccf_high']:.2f})" if p["ccf"] is not None else
-                               f", no cell fraction: {p['ccf_why']}"))
-                   for p in r["points"][:8])} for r in rows[:200]])
+               "Samples": "  \n".join(ui.esc(evo.point_text(file, p)) for p in r["points"][:8])}
+              for r in rows[:200]])
     st.caption("A plasma call is the ctDNA page's. A tissue sample that did not report a variant "
                "is not shown: not looked for, or below what its assay detects, never the variant "
                "going away.")
 
 
 def render(file, store) -> None:
-    wb = REGISTRY["evolution"]  # registered by importing evolution, before WORKBENCHES lists it
     hs = evo.hypotheses(file)
-    to_review = [it for it in hs["items"] if it["seen"]]
-    alerts = wb.alerts(file)
-    ui.header(file, wb.title)
-    st.markdown(f"{ui.esc(ABOUT)} {ui.chip(wb.status)}")
-    st.markdown("#### Look here first")
-    ui.alerts(file, alerts, empty=NOT_ALERTED if to_review else ui.NO_ALERTS)
+    to_review = [it for it in hs["items"] if it["seen"] or it["review"]]
+    wb = ui.top(file, "evolution", ABOUT, empty=NOT_ALERTED if to_review else ui.NO_ALERTS)
     if to_review:
         st.markdown(f"#### {REVIEW_HEAD}")
         for it in to_review:
@@ -145,7 +131,4 @@ def render(file, store) -> None:
                "Sources": ui.esc("; ".join(f"{s['cite']}, PMID {s['pmid']}"
                                            for s in c["sources"]) or "a rule of this view")}
               for c in evo.constraints()])
-    st.markdown("#### Details")
-    ui.findings(file, wb.findings(file))
-    st.markdown("#### Sources")
-    ui.sources(wb)
+    ui.bottom(file, wb)

@@ -43,7 +43,7 @@ def test_the_page_of_a_file_that_raises_every_row(tmp_path, monkeypatch):
                  "watch list", "not this patient's probability"):
         assert said in page, said
     assert "trust: " in page  # the alerts are drawn
-    assert not ADVICE.search(page.replace("Switch to fulvestrant", "")), ADVICE.search(page)
+    assert not ADVICE.search(page), ADVICE.search(page)
 
 
 def test_the_clonal_order_and_cell_fractions_are_drawn_as_inferences(tmp_path, monkeypatch):
@@ -67,8 +67,9 @@ def test_another_cancer_says_why_it_has_no_hypothesis(tmp_path, monkeypatch):
 
 
 def test_an_observation_without_an_alert_is_a_line_for_review(tmp_path, monkeypatch):
-    f = make(rx("letrozole", "2025-01-10"), seq("2025-06-01", ("ESR1", "p.Y537S", 50, 200)),
+    f = make(rx("letrozole", "2025-01-10"), seq("2025-06-01", ("ESR1", "p.P222S", 50, 200)),
              biomarkers={"ER": "positive"})
     page = text(run(tmp_path, monkeypatch, f))
+    assert "a change in the gene: ESR1 p.P222S" in page
     assert evo_view.REVIEW_HEAD in page and evo_view.NOT_ALERTED in page
     assert "No alert is raised here." not in page  # never above a line that needs review

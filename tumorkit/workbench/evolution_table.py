@@ -152,14 +152,23 @@ STRENGTH = {1: "randomized trials", 2: "trial cohorts or meta-analyses",
             3: "clinical cohorts", 4: "case series or laboratory models"}
 NOT_STATED = "not stated in the abstract"
 # a row's subtype is read with these groups: a group is positive when any member is stated
-# positive, negative when every member is stated negative (MuFFLe++ evolution._documented)
+# positive, negative when every member is stated negative (MuFFLe++ evolution._documented); a
+# statement of the group itself ("hormone receptor positive") counts too
 RECEPTOR_GROUPS = {"breast": {"HR": ("ER", "PR"), "HER2": ("HER2",)}}
 GROUP_NAMES = {"HR": "hormone receptor", "HER2": "HER2"}
+# the names a profile or a report gives a marker, lower case, a trailing " status" dropped
+MARKER_NAMES = {"breast": {
+    "er": "ER", "estrogen receptor": "ER", "oestrogen receptor": "ER", "esr1 protein": "ER",
+    "pr": "PR", "pgr": "PR", "progesterone receptor": "PR",
+    "her2": "HER2", "her2/neu": "HER2", "her-2": "HER2", "her2 neu": "HER2", "erbb2": "HER2",
+    "hr": "HR", "hormone receptor": "HR", "hormone receptors": "HR"}}
 HR_POS, HR_POS_HER2_NEG, HER2_POS = {"HR": True}, {"HR": True, "HER2": False}, {"HER2": True}
 CTDNA = "ctDNA with matched white-cell sequencing"
-# the ligand-binding-domain hotspots the cited abstracts name (L536Q, Y537S/N/C, D538G), in the
-# kit's short protein form: an ESR1 change elsewhere does not count as the LBD event
-ESR1_LBD = r"^ESR1 p\.[A-Z]53[678][A-Z]$"
+# the ligand-binding-domain changes the cited abstracts name, in the kit's short protein form:
+# Toy et al. 2013 Y537S, Y537N, D538G; Robinson et al. 2013 L536Q, Y537S, Y537C, D538G. Another
+# ESR1 change is a change in the gene, for review, not the event
+ESR1_LBD = ("p.L536Q", "p.Y537S", "p.Y537N", "p.Y537C", "p.D538G")
+ESR1_F404 = ("p.F404L", "p.F404I", "p.F404V")  # Kingston et al. 2024
 _ENDOCRINE = list(ENDOCRINE["breast"])
 
 
@@ -169,19 +178,22 @@ def _e(source: str, says: str, cohort: str = "", frequency: str = "") -> dict:
             "frequency": frequency or NOT_STATED}
 
 
-# Each row: id, event, genes, under (drug classes), needs (genes that must hold an observed
-# change), subtype, strength, observed_as (a regex on "GENE p.CHANGE" that counts as the event;
-# "" any change of the row's genes; None never: a fusion or a reversion is not told apart by gene
-# and change), cn (gene -> the copy-number calls that count as the event, as the file calls
-# them), civic (a regex on a saved CIViC item's profile; None: no item matched), seen_as,
-# found_by, setting, support, against.
+# Each row: id, event, genes, under (drug classes: a row with any is raised only when a course of
+# one is recorded), needs (genes that must hold an observed change), subtype, strength, fits
+# (which observed change is the event: "loss" a nonsense, frameshift or splice-site change; a
+# tuple of the changes the sources name; "any" any change that alters the protein; "review" none
+# is the event, a change in the gene is a line for review; None nothing in the record is read as
+# it), with (another change of the row's genes the event needs beside it), cn (gene -> the stated
+# copy-number calls that are the event), cn_review (calls that are only a line for review),
+# not_read (why a fits-None row is not read), civic (a regex on a saved CIViC item's profile),
+# seen_as, found_by, setting, support (sources about the row's class or setting), context
+# (related sources about another class or setting: shown, never cited by an alert), against.
 _BREAST: list[dict] = [
     {"id": "esr1-ai", "event": "ESR1 ligand-binding-domain mutation", "genes": ["ESR1"],
      "under": ["aromatase inhibitor"], "needs": [], "subtype": HR_POS, "strength": 1,
-     "observed_as": ESR1_LBD, "cn": {},
-     "seen_as": "an ESR1 change at codon 536, 537 or 538 (the hotspots the cited abstracts name: "
-                "L536Q, Y537S/N/C, D538G) in a sequencing entry dated on or after a recorded "
-                "aromatase inhibitor",
+     "fits": ESR1_LBD,
+     "seen_as": "an ESR1 change the cited abstracts name (L536Q, Y537S, Y537N, Y537C, D538G) "
+                "first reported by a sample taken after a recorded aromatase inhibitor began",
      "found_by": CTDNA + " (every 2 to 3 months in SERENA-6), or sequencing of a progressing "
                  "lesion",
      "setting": "aromatase-inhibitor therapy for metastatic disease, before progression: the "
@@ -203,7 +215,8 @@ _BREAST: list[dict] = [
             "with anti-estrogens and estrogen deprivation", "11 patients with ER-positive "
             "metastatic breast cancer (exome and transcriptome)", "6 of 11"),
          _e("bidard2022", "A rising ESR1 mutation was found in blood during first-line aromatase "
-            "inhibitor plus palbociclib, before progression on imaging", "randomized phase 3: "
+            "inhibitor plus palbociclib; the 172 randomized patients had it before progression "
+            "on imaging", "randomized phase 3: "
             "1,017 monitored, 172 randomized", "279 of 1,017 (27%) developed a rising ESR1 "
             "mutation"),
          _e("bidard2025", "ESR1 mutations were described as the most common mechanism of "
@@ -224,9 +237,9 @@ _BREAST: list[dict] = [
      ]},
     {"id": "esr1-serd", "event": "New ESR1 mutation (notably Y537S) under fulvestrant",
      "genes": ["ESR1"], "under": ["SERD"], "needs": [], "subtype": HR_POS, "strength": 2,
-     "observed_as": ESR1_LBD, "cn": {},
-     "seen_as": "an ESR1 change at codon 536 to 538 in a sequencing entry dated on or after a "
-                "recorded SERD, not reported by an earlier sample",
+     "fits": ESR1_LBD,
+     "seen_as": "an ESR1 change the cited abstracts name (L536Q, Y537S, Y537N, Y537C, D538G) "
+                "first reported by a sample taken after a recorded SERD began",
      "found_by": "paired ctDNA at baseline and at the end of treatment (PALOMA-3)",
      "setting": "progression on fulvestrant, with or without a CDK4/6 inhibitor; in PALOMA-3 it "
                 "was common in patients progressing later and uncommon in those progressing "
@@ -244,10 +257,11 @@ _BREAST: list[dict] = [
      ]},
     {"id": "esr1-f404", "event": "ESR1 F404 mutation in cis with an activating ESR1 mutation",
      "genes": ["ESR1"], "under": ["SERD"], "needs": ["ESR1"], "subtype": HR_POS, "strength": 2,
-     "observed_as": r"^ESR1 p\.F404", "cn": {},
-     "seen_as": "an ESR1 F404 change (F404L, F404I, F404V) beside an activating ESR1 change, in a "
-                "sequencing entry dated on or after a recorded SERD (whether the two are in cis "
-                "is not read here)",
+     "fits": ESR1_F404, "with": ESR1_LBD + ("p.E380Q",),
+     "seen_as": "an ESR1 F404 change (F404L, F404I, F404V) first reported by a sample taken "
+                "after a recorded SERD began, in a file that also holds an activating ESR1 "
+                "change (L536Q, Y537S, Y537N, Y537C, D538G or E380Q); whether the two are in cis "
+                "is not read from the record",
      "found_by": "ctDNA covering ESR1 codon 404, with matched white-cell sequencing "
                  "(PlasmaMATCH)",
      "setting": "fulvestrant once an activating ESR1 mutation is present",
@@ -261,9 +275,10 @@ _BREAST: list[dict] = [
      "against": []},
     {"id": "rb1-cdk46", "event": "RB1 loss-of-function mutation", "genes": ["RB1"],
      "under": ["CDK4/6 inhibitor"], "needs": [], "subtype": HR_POS, "strength": 2,
-     "observed_as": "", "cn": {},
-     "seen_as": "an RB1 change in a sequencing entry dated on or after a recorded CDK4/6 "
-                "inhibitor (whether the change is loss-of-function is not judged here)",
+     "fits": "loss", "cn": {"RB1": (-2,)},
+     "seen_as": "a nonsense, frameshift or splice-site RB1 change, or an RB1 deep deletion as "
+                "the file calls it, first reported by a sample taken after a recorded CDK4/6 "
+                "inhibitor began; another RB1 change is a line for review",
      "found_by": CTDNA + ", or sequencing of a progressing lesion",
      "setting": "progression on a CDK4/6 inhibitor (after 5, 8 and 13 months in Condorelli et "
                 "al.'s three patients)",
@@ -288,9 +303,10 @@ _BREAST: list[dict] = [
      ]},
     {"id": "fat1-cdk46", "event": "FAT1 loss-of-function mutation", "genes": ["FAT1"],
      "under": ["CDK4/6 inhibitor"], "needs": [], "subtype": HR_POS, "strength": 3,
-     "observed_as": "", "cn": {},
-     "seen_as": "a FAT1 change in a sequencing entry dated on or after a recorded CDK4/6 "
-                "inhibitor; a panel that does not list FAT1 cannot show it",
+     "fits": "loss", "cn": {"FAT1": (-2,)},
+     "seen_as": "a nonsense, frameshift or splice-site FAT1 change, or a FAT1 deep deletion as "
+                "the file calls it, first reported by a sample taken after a recorded CDK4/6 "
+                "inhibitor began; a panel that does not list FAT1 cannot show it",
      "found_by": "sequencing of tumors treated with CDK4/6 inhibitors",
      "setting": "progression on a CDK4/6 inhibitor",
      "civic": r"\bFAT1\b",
@@ -302,11 +318,11 @@ _BREAST: list[dict] = [
      "against": []},
     {"id": "akt1-cdk46", "event": "Activating AKT1 alteration", "genes": ["AKT1"],
      "under": ["CDK4/6 inhibitor"], "needs": [], "subtype": HR_POS, "strength": 3,
-     "observed_as": "", "cn": {},
-     "seen_as": "an AKT1 change in a sequencing entry dated on or after a recorded CDK4/6 "
-                "inhibitor (whether it activates AKT1 is not judged here)",
-     "found_by": "exome sequencing of tumors exposed to CDK4/6 inhibitors; panels of advanced "
-                 "breast cancer samples",
+     "fits": "review",
+     "seen_as": "an activating AKT1 change first reported by a sample taken after a recorded "
+                "CDK4/6 inhibitor began; the abstracts name no change, so an AKT1 change is a "
+                "line for review and never read as the event",
+     "found_by": "exome sequencing of tumors exposed to CDK4/6 inhibitors",
      "setting": "progression on a CDK4/6 inhibitor",
      "civic": r"\bAKT1\b",
      "support": [
@@ -314,6 +330,8 @@ _BREAST: list[dict] = [
             "(with RB1 loss, activating RAS, AURKA, CCNE2, ERBB2 and FGFR2 alterations, and loss "
             "of ER expression)", "exome sequencing of 59 tumors exposed to CDK4/6 inhibitors",
             "the eight mechanisms together in 66% of resistant tumors"),
+     ],
+     "context": [
          _e("pearson2020", "AKT1 mutations were enriched in advanced compared with primary "
             "breast cancer", "ABC-Bio: 210 advanced breast cancer samples, 41-gene panel",
             "7.14% of samples"),
@@ -327,9 +345,11 @@ _BREAST: list[dict] = [
      ]},
     {"id": "pten-loss", "event": "PTEN loss", "genes": ["PTEN"],
      "under": ["CDK4/6 inhibitor", "PI3Kα inhibitor"], "needs": [], "subtype": HR_POS,
-     "strength": 2, "observed_as": "", "cn": {"PTEN": (-2, -1)},
-     "seen_as": "a PTEN change, or a PTEN deep deletion or loss as the file calls it, in a "
-                "sequencing entry dated on or after a recorded CDK4/6 or PI3Kα inhibitor",
+     "strength": 2, "fits": "loss", "cn": {"PTEN": (-2,)}, "cn_review": {"PTEN": (-1,)},
+     "seen_as": "a nonsense, frameshift or splice-site PTEN change, or a PTEN deep deletion as "
+                "the file calls it, first reported by a sample taken after a recorded CDK4/6 or "
+                "PI3Kα inhibitor began; a loss of one copy is a line for review (the sources "
+                "describe copy loss with further alterations or lost expression)",
      "found_by": "tumor and plasma sequencing; serial biopsies and rapid autopsies, with copy "
                  "loss and lost expression read on biopsies",
      "setting": "progression on a CDK4/6 inhibitor or a PI3Kα inhibitor; Costa et al. describe "
@@ -355,10 +375,10 @@ _BREAST: list[dict] = [
     {"id": "brca-reversion", "event": "BRCA1/2 reversion (a secondary mutation restoring the "
      "protein)", "genes": ["BRCA1", "BRCA2"], "under": ["PARP inhibitor", "platinum"],
      "needs": ["BRCA1", "BRCA2"], "subtype": {}, "strength": 3,
-     "observed_as": None, "cn": {},  # a reversion is not told from the first change by name
+     "fits": None,
+     "not_read": "a reversion is not told from another BRCA1/2 change by gene and change",
      "seen_as": "a second BRCA1 or BRCA2 change, in a sample after a recorded PARP inhibitor or "
-                "platinum, that restores the reading frame; this table cannot tell a reversion "
-                "from another change by gene and change, so it never marks it as seen",
+                "platinum, that restores the reading frame",
      "found_by": CTDNA + "; RAD51 foci on biopsies for restored homologous recombination",
      "setting": "PARP-inhibitor or platinum therapy: in 10 of Harvey-Jones et al.'s patients the "
                 "reversion was in ctDNA before clinical progression",
@@ -379,17 +399,19 @@ _BREAST: list[dict] = [
      ]},
     {"id": "erbb2-endocrine", "event": "Activating ERBB2 (HER2) mutation", "genes": ["ERBB2"],
      "under": _ENDOCRINE, "needs": [], "subtype": HR_POS, "strength": 3,
-     "observed_as": "", "cn": {},
-     "seen_as": "an ERBB2 change (a mutation, not an amplification) in a sequencing entry dated "
-                "on or after a recorded endocrine therapy (whether it activates is not judged "
-                "here)",
+     "fits": "review",
+     "seen_as": "an activating ERBB2 mutation (not an amplification) first reported by a sample "
+                "taken after a recorded endocrine therapy began; the abstracts name no change, "
+                "so an ERBB2 change is a line for review and never read as the event",
      "found_by": CTDNA + ", or sequencing of a progressing lesion",
      "setting": "after resistance to endocrine therapy; Nayar et al.'s models were also "
                 "resistant to palbociclib",
      "civic": r"\bERBB2 (?!Amplification|Overexpression|Expression)[A-Z]",
-     "support": [
+     "context": [
          _e("pearson2020", "HER2 mutations were enriched in advanced compared with primary "
             "breast cancer", "ABC-Bio: 210 advanced breast cancer samples", "6.19% of samples"),
+     ],
+     "support": [
          _e("nayar2019", "Activating HER2 mutations in metastatic biopsies after resistance to "
             "aromatase inhibitors, tamoxifen or fulvestrant, absent from the treatment-naive "
             "primary in 4 of 5 and mutually exclusive with ESR1 mutations; resistant to "
@@ -402,9 +424,10 @@ _BREAST: list[dict] = [
      "against": []},
     {"id": "nf1-endocrine", "event": "NF1 loss-of-function mutation", "genes": ["NF1"],
      "under": _ENDOCRINE, "needs": [], "subtype": HR_POS, "strength": 3,
-     "observed_as": "", "cn": {},
-     "seen_as": "an NF1 change in a sequencing entry dated on or after a recorded endocrine "
-                "therapy (whether it is loss-of-function is not judged here)",
+     "fits": "loss", "cn": {"NF1": (-2,)},
+     "seen_as": "a nonsense, frameshift or splice-site NF1 change, or an NF1 deep deletion as "
+                "the file calls it, first reported by a sample taken after a recorded endocrine "
+                "therapy began; another NF1 change is a line for review",
      "found_by": CTDNA + ", or sequencing of a progressing lesion",
      "setting": "after resistance to endocrine therapy",
      "civic": r"\bNF1\b",
@@ -417,6 +440,8 @@ _BREAST: list[dict] = [
             "endocrine-resistant tumors and, with the other MAPK alterations, mutually exclusive "
             "with ESR1 mutations", "1,918 breast cancers, 692 previously exposed to hormonal "
             "therapy", "with the other MAPK and ER-regulator alterations, 22% of tumors"),
+     ],
+     "context": [
          _e("bertucci2019", "NF1 was mutated more often in HR-positive, HER2-negative metastatic "
             "cancers than in early cancers and was associated with poor outcome",
             "617 metastatic breast cancers, 381 HR-positive and HER2-negative"),
@@ -425,9 +450,10 @@ _BREAST: list[dict] = [
     {"id": "fgfr-endocrine", "event": "FGFR pathway alteration (FGFR1, FGFR2 or FGF3 "
      "amplification; FGFR2 mutation)", "genes": ["FGFR1", "FGFR2", "FGF3"],
      "under": _ENDOCRINE, "needs": [], "subtype": HR_POS, "strength": 3,
-     "observed_as": r"^FGFR2 ", "cn": {"FGFR1": (2,), "FGFR2": (2,), "FGF3": (2,)},
-     "seen_as": "an FGFR1, FGFR2 or FGF3 amplification as the file calls it, or an FGFR2 change, "
-                "in a sequencing entry dated on or after a recorded endocrine therapy",
+     "fits": "review", "cn": {"FGFR1": (2,), "FGFR2": (2,), "FGF3": (2,)},
+     "seen_as": "an FGFR1, FGFR2 or FGF3 amplification as the file calls it, first reported by a "
+                "sample taken after a recorded endocrine therapy began; an FGFR2 mutation is a "
+                "line for review (the abstract names none)",
      "found_by": "exome sequencing of paired biopsies before and after resistance",
      "setting": "after resistance to ER-directed therapy; Mao et al. saw cross-resistance to "
                 "palbociclib in cell models",
@@ -437,6 +463,8 @@ _BREAST: list[dict] = [
             "acquired or enriched under ER-directed therapy", "paired pre- and post-resistance "
             "biopsies from 60 patients (exome)", "24 of 60 (40%) after resistance; 12 of the 24 "
             "acquired or enriched"),
+     ],
+     "context": [
          _e("wander2020", "Activating FGFR2 alterations were among eight CDK4/6-inhibitor "
             "resistance mechanisms", "exome sequencing of 59 tumors exposed to CDK4/6 "
             "inhibitors"),
@@ -444,10 +472,10 @@ _BREAST: list[dict] = [
      "against": []},
     {"id": "esr1-fusion", "event": "ESR1 fusion (a rearrangement that loses the ligand-binding "
      "domain)", "genes": ["ESR1"], "under": _ENDOCRINE, "needs": [], "subtype": HR_POS,
-     "strength": 3, "observed_as": None, "cn": {},  # no point mutation is a fusion
-     "seen_as": "an ESR1 rearrangement reported by an assay that calls rearrangements; the kit's "
-                "sequencing entries hold point changes and copy number, so it is never marked as "
-                "seen here",
+     "strength": 3, "fits": None,
+     "not_read": "the kit's sequencing entries hold point changes and copy number, not "
+                 "rearrangements",
+     "seen_as": "an ESR1 rearrangement reported by an assay that calls rearrangements",
      "found_by": "mate-pair, RNA and targeted DNA sequencing able to call rearrangements; a "
                  "test for ESR1 point mutations alone does not report them",
      "setting": "endocrine therapy for metastatic disease; the authors suggest the enrichment "
@@ -464,9 +492,10 @@ _BREAST: list[dict] = [
      "against": []},
     {"id": "arid1a-endocrine", "event": "ARID1A inactivating mutation", "genes": ["ARID1A"],
      "under": _ENDOCRINE, "needs": [], "subtype": HR_POS, "strength": 3,
-     "observed_as": "", "cn": {},
-     "seen_as": "an ARID1A change in a sequencing entry dated on or after a recorded endocrine "
-                "therapy (whether it inactivates ARID1A is not judged here)",
+     "fits": "loss", "cn": {"ARID1A": (-2,)},
+     "seen_as": "a nonsense, frameshift or splice-site ARID1A change, or an ARID1A deep deletion "
+                "as the file calls it, first reported by a sample taken after a recorded "
+                "endocrine therapy began; another ARID1A change is a line for review",
      "found_by": "sequencing of advanced endocrine-resistant tumors; a CRISPR screen",
      "setting": "after resistance to endocrine therapy; the mechanism was shown for ER "
                 "degraders such as fulvestrant",
@@ -477,14 +506,18 @@ _BREAST: list[dict] = [
             "degraders by a change from ER-dependent luminal to ER-independent basal-like "
             "cells", "advanced endocrine-resistant ER-positive breast cancers and a CRISPR "
             "screen", "'high frequency' (no rate in the abstract)"),
+     ],
+     "context": [
          _e("yates2017", "Most distant metastases had acquired driver mutations not seen in "
             "the primary, including mutations inactivating SWI-SNF", "299 samples from 170 "
             "patients with relapsed or metastatic breast cancer"),
      ],
      "against": []},
     {"id": "er-loss", "event": "Loss of ER positivity in a metastasis (receptor conversion)",
-     "genes": [], "under": [], "needs": [], "subtype": HR_POS, "strength": 2,
-     "observed_as": None, "cn": {},
+     # any subtype: after a conversion the latest statement is negative, so HR_POS would hide it
+     "genes": [], "under": [], "needs": [], "subtype": {}, "strength": 2,
+     "fits": None, "receptor": "ER",
+     "not_read": "a receptor change is the Documents page's to show, and it lists no ER change",
      "seen_as": "a report on a new or progressing lesion stating ER negative after an earlier "
                 "report stating ER positive (the Documents page lists each report's statement)",
      "found_by": "IHC for ER on paired primary tumors and metastases",
@@ -496,6 +529,8 @@ _BREAST: list[dict] = [
             "22.5% (95% CI 16.4 to 30.0%)"),
          _e("aurilio2014", "Pooled ER shift from positive to negative between primary and "
             "recurrent tumors", "meta-analysis of 48 articles (4,200 tumors for ER)", "24%"),
+     ],
+     "context": [
          _e("wander2020", "Loss of ER expression was one of eight CDK4/6-inhibitor resistance "
             "mechanisms", "exome sequencing of 59 tumors exposed to CDK4/6 inhibitors"),
      ],
@@ -505,7 +540,9 @@ _BREAST: list[dict] = [
      ]},
     {"id": "her2-change", "event": "HER2 status change in a metastasis (gain or loss)",
      "genes": [], "under": [], "needs": [], "subtype": {}, "strength": 2,
-     "observed_as": None, "cn": {},
+     "fits": None, "receptor": "HER2",
+     "not_read": "a receptor change is the Documents page's to show, and it lists no HER2 "
+                 "change",
      "seen_as": "a report on a new lesion stating a HER2 status other than an earlier report's "
                 "(the Documents page lists each report's statement)",
      "found_by": "IHC and in situ hybridization for HER2 on paired primary tumors and "
@@ -527,7 +564,8 @@ _BREAST: list[dict] = [
      "early HR-positive, HER2-negative disease", "genes": ["TP53", "ESR1", "GATA3", "KMT2C",
                                                          "NCOR1", "AKT1", "NF1", "RIC8A", "RB1"],
      "under": [], "needs": [], "subtype": HR_POS_HER2_NEG, "strength": 3,
-     "observed_as": "", "cn": {},
+     "fits": None,
+     "not_read": "the kit's sequencing entries do not say whether a sample is of a metastasis",
      "seen_as": "a change in one of these genes in a sample of a metastasis, not reported by an "
                 "earlier sample",
      "found_by": "sequencing of metastatic biopsies against other patients' early cancers",
@@ -556,9 +594,9 @@ _BREAST: list[dict] = [
      ]},
     {"id": "tp53-subtype", "event": "TP53 mutation: frequent in basal-like and HER2-amplified "
      "tumors", "genes": ["TP53"], "under": [], "needs": ["TP53"], "subtype": {}, "strength": 3,
-     "observed_as": "", "cn": {},
-     "seen_as": "a TP53 change in a sequencing entry (the row is about the subtypes in which it "
-                "is frequent)",
+     "fits": "any",
+     "seen_as": "a TP53 change that alters the protein, in a sequencing entry (the row is about "
+                "the subtypes in which it is frequent)",
      "found_by": "sequencing of primary tumors grouped by subtype",
      "setting": "diagnosis: the subtype decides which rows of this table apply",
      "civic": r"\bTP53\b",
@@ -579,10 +617,15 @@ _BREAST: list[dict] = [
          _e("shah2012", "In some tumors the clonal frequencies of TP53, PIK3CA and PTEN "
             "mutations were incompatible with founder status"),
      ]},
+]
+
+# rows held back until the drug class they need is live in tumorkit.drugs (now in
+# drugs_data.HELD); nothing reads them: a row with no class to raise it would read as "this drug
+# may not work for this tumor" for a patient who never had it
+HELD_ROWS = {"breast": [
     {"id": "pik3ca-her2", "event": "PIK3CA mutation in HER2-positive disease: fewer complete "
-     "responses to HER2-targeted therapy", "genes": ["PIK3CA"], "under": [],
-     "needs": ["PIK3CA"], "subtype": HER2_POS, "strength": 2,
-     "observed_as": "", "cn": {},
+     "responses to HER2-targeted therapy", "genes": ["PIK3CA"], "under": ["HER2 antibody"],
+     "needs": ["PIK3CA"], "subtype": HER2_POS, "strength": 2, "fits": "any",
      "seen_as": "a PIK3CA change in a tumor whose HER2 status is positive (the HER2 status "
                 "decides whether this row applies)",
      "found_by": "tumor sequencing in neoadjuvant trials of HER2-targeted therapy",
@@ -601,7 +644,7 @@ _BREAST: list[dict] = [
          _e("loibl2014", "Disease-free and overall survival did not differ significantly "
             "between mutant and wild type"),
      ]},
-]
+]}
 
 TABLE = {"breast": _BREAST}
 

@@ -40,7 +40,8 @@ def test_order_from_allele_fractions_without_purity():
     assert rel[("GENE1 A1B", "GENE5 I5J")]["relation"] == "copy number differs"
     linear = out["orderings"][0]
     assert linear.index("GENE1 A1B") < linear.index("GENE2 C2D = GENE3 E3F")
-    assert any(o.startswith("Branching: GENE2 C2D and GENE4 G4H") for o in out["orderings"])
+    assert any(o.startswith("Branching possible: GENE2 C2D and GENE4 G4H")
+               for o in out["orderings"])
     assert any(o.startswith("Either order: GENE1 A1B and GENE5 I5J") for o in out["orderings"])
     assert "only lower bounds" in out["assumptions"]
 
@@ -174,3 +175,5 @@ def test_five_thousand_variants_compare_pairs_among_the_highest_only():
     assert len(out["variants"]) == 5000 and len(out["pairs"]) == n * (n - 1) // 2
     assert out["notes"] == [f"pairs are compared among the {ev.PAIR_LIMIT} highest of 5000 "
                             "variants"]
+    assert f"{5000 - n} lower variants not shown" in out["orderings"][0]
+    assert len(out["orderings"][0]) < 2000  # the linear line holds the 30 shown, not 5,000

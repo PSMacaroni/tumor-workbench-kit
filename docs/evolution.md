@@ -11,7 +11,8 @@ a patient file as a history of the tumor:
   a drug to give or a test to order.
 - **Clonal order** of one sample's mutations, and **each variant across samples** with its cancer
   cell fraction. Labeled **model inference**, with assumptions and 95% intervals. Computed only
-  when the sample states its purity and the file gives the gene's copies.
+  when a purity is stated (the sample's own, or the copy-number test's of the same sample and
+  date) and the file gives the gene's copies.
 - **The rules the view applies** (`constraints()`), each with its sources.
 
 Only breast cancer has a table. A file of any other cancer gets no hypothesis, and the page says
@@ -22,9 +23,10 @@ why. Clonal order and cell fractions work for every cancer.
 | What | From |
 |---|---|
 | Treatments, with drugs and classes | `treatment.courses(file)`, then `tumorkit.drugs.classes` for each drug. A brand ("Femara") or a regimen acronym ("AC") reads as it does on the Treatment page |
-| Receptor status | the profile's `biomarkers` and the documents workbench's facts (`documents.facts`). A group is positive when any member is stated positive and negative when every member is stated negative (breast: hormone receptor = ER, PR; HER2 = HER2). When one report states two values, or two sources disagree, the status is not settled and the note names each statement |
-| Observed changes | every active sequencing entry's variants (tissue, plasma and not stated) |
-| Copy-number events | `genome.landscape`, only calls the file states or 0 copies. A call made by rule from copies and ploidy is an inference, so it does not count as seeing an event |
+| Receptor status | the profile's `biomarkers` and the documents workbench's facts (`documents.facts`, `documents.within`, `documents.changes`). Names are read as a form or a report gives them ("ER status", "Estrogen receptor", "HER2/neu", "Hormone receptor": `MARKER_NAMES`). Per marker the latest dated statement is read, and an earlier one that differs is history, said in the note. Statements read together that differ (the same date, or undated, the profile included) settle nothing, and the note names each. A fact one report states with two values is not stated. A group is positive when any member is stated positive, negative when every member is (breast: hormone receptor = ER, PR, or a hormone-receptor statement; HER2 = HER2) |
+| Observed changes | every active sequencing entry's variants. A plasma variant counts only where `ctdna.series` calls it detected and informative and in the tumor's picture. A synonymous, intronic (outside the canonical splice site), untranslated or `p.?` change is left out |
+| Copy-number events | `genome.landscape`, only calls the file states or 0 copies. A call made by rule from copies and ploidy is an inference, so it does not count as seeing an event. Copy number is never alerted here: the Sequencing page alerts amplifications and deep deletions |
+| What other pages call | Sequencing's rule (a variant first seen after the first tissue or not-stated sample, through `sequencing.variants`) and ctDNA's calls (`new`, `rising` in `ctdna.series`) |
 | Setting of a course | before or after the first new site recorded on imaging (`read.new_sites`), and the course's stated intent ("adjuvant") |
 | Purity, copies, intervals, cell fractions | `genome.allele_fractions` and `genome.cn_match`: the entry's own purity and copies, else the copy-number test of the same sample on the same date. These call `tumorkit.dna.wilson`, `clonal_range` and `ccf` |
 | Plasma calls | `ctdna.series`. A plasma point keeps the ctDNA page's call ("not found (no detection limit stated)" is never shown as "not detected") and its informative flag |
@@ -32,25 +34,40 @@ why. Clonal order and cell fractions work for every cancer.
 
 ## Alerts: one per observation across the app
 
+A row with drug classes is raised only when a course of one is recorded. Each raised row judges
+the file's changes by its own rule (`fits`):
+
+| `fits` | The event | Any other change in the gene |
+|---|---|---|
+| `"loss"` (RB1, FAT1, PTEN, NF1, ARID1A) | a nonsense, frameshift or canonical splice-site change, by its consequence or its protein form (`*`, `fs`, `c.N+1/+2/-1/-2`), or a stated deep deletion | a line for review |
+| a tuple (the ESR1 rows) | a change the sources name; F404 also needs an activating ESR1 change in the file (L536Q, Y537S, Y537N, Y537C, D538G or E380Q), and cis is not read | a line for review |
+| `"any"` (TP53) | any change that alters the protein | |
+| `"review"` (AKT1, ERBB2, FGFR2 mutation) | none: the abstracts name no change; an FGFR amplification the file states is the FGFR row's event | a line for review |
+| `None` (fusion, reversion, receptor conversion, metastatic drivers) | not read from the record; `not_read` says why | the item names the changes in its genes |
+
 An alert is raised only when all of these hold:
 
-1. A row counts a change in the file as its event (`observed_as`, `cn`).
-2. The change is dated on or after the start of a recorded drug of the row's class.
-3. The row is not a sequencing watch-list row (the same gene under the same class). The item
-   names that watch-list row instead.
-4. No sequencing or ctDNA alert already names the observation (`seq:<gene>:<change>:new`,
-   `seq:cn:<gene>:<call>`, `ctdna:<gene>:<change>:new|rising`, `ctdna:trigger:<gene>:<change>`).
+1. The observation is the row's event by that rule, and it is not copy number.
+2. Its first observation is in a sample taken after a recorded drug of the row's class began. A
+   sample on the drug's start day is the baseline.
+3. No other page's own rule calls it, whether or not that page's alert is live today: Sequencing's
+   "first seen in a later sample", ctDNA's "new" or "rising". A watch-list row alone suppresses
+   nothing; the item names it.
 
+So what is left for this page is the change first seen after the drug with no earlier sample to
+compare, for example tissue ESR1 Y537S after an aromatase inhibitor, which no other page alerts.
 The alert is labeled hypothesis, with consequence 2, and its threshold is the literature it
 cites. Trust is moderate for evidence from trials, trial cohorts or meta-analyses on a file whose
-receptor status meets the row; it is weak otherwise. A change found before any drug of the class
-is not alerted as acquired under it. A fusion and a BRCA reversion are never marked as seen,
-because gene and change alone cannot tell them apart from other changes.
+receptor status meets the row; it is weak otherwise. Every line for review and every hypothesis
+stays on the page whether or not an alert is raised.
 
 ## Clonal order
 
 `clonal(variants, purity=None)` adapts MuFFLe++ `evolution.clonal`. It assumes each mutation sits
-on one copy of its gene. With a purity, each variant's measure is its cancer cell fraction
+on one copy of its gene and that no mutation is lost or arises twice. The 95% intervals are per
+variant, so the two lower bounds the nesting rule adds are each one-sided, not a joint bound.
+That two cell fractions whose lower bounds sum past 1 share cells is arithmetic (the pigeonhole
+principle), not a cited result. With a purity, each variant's measure is its cancer cell fraction
 (`dna.ccf`) at the allele fraction and at its 95% Wilson bounds. Without a purity, the measure is
 the lower bound copies × allele fraction. Rules for a pair of variants:
 
@@ -59,37 +76,57 @@ the lower bound copies × allele fraction. Rules for a pair of variants:
 - A fraction too high for one mutant copy leaves the nesting open.
 - Without a purity, different copy numbers at the two genes break the comparison.
 
-Pairs are compared among the 30 highest variants only. A variant without read counts or copies
-is listed in `missing`. `clonal_of(file, entry)` works on one sample and says what is missing when
-it cannot compute. The workbench only computes for a sample that states its purity.
+Pairs are compared, and the linear order is written, among the 30 highest variants only. A pair
+that leaves room for separate subclones reads "Branching possible". A variant without read
+counts or copies is listed in `missing`. `clonal_of(file, entry)` works on one sample and says
+what is missing when it cannot compute. It computes only with a purity, the sample's own or that
+of the copy-number test of the same sample and date.
 
 ## The table (breast)
 
-Every PMID and DOI was checked against PubMed on 2026-10-20 (MuFFLe++). The test
-`test_the_stored_pmid_and_doi_pairs_are_pubmeds` checks the stored pairs offline. Rows were
-reworded so that they state what each abstract reports. The PADA-1 and SERENA-6 rows describe
-the ESR1 event only, without the randomized treatment comparison.
+What was checked, and when:
 
-| Row | Raised by | Sources |
+- MuFFLe++ checked every PMID and DOI against PubMed (NCBI E-utilities) on 2026-10-20.
+- The kit's review re-checked 25 of the 37 live against PubMed on 2026-11-17: PMID, DOI, title,
+  and each row's claim and numbers. That includes every source behind a row that can raise an
+  alert.
+- Twelve were carried over from MuFFLe++ without a live recheck: harveyjones2024, waks2020,
+  hartmaier2018, lefebvre2016, angus2019, dumay2013, bertheau2013, shah2012, silwalpandit2014,
+  yates2015, gerstung2020 and razavi2019. None is behind a row that can alert.
+- The test `test_the_stored_pmid_and_doi_pairs_are_pubmeds` checks the stored pairs offline.
+
+Rows were reworded so that they state what each abstract reports. The PADA-1 and SERENA-6 rows
+describe the ESR1 event only, without the randomized treatment comparison. A source about another
+class or setting than the row's is listed as related context (`context`), shown on the page and
+never cited by an alert.
+
+| Row | Raised by | Sources (related context in brackets) |
 |---|---|---|
 | ESR1 ligand-binding-domain mutation | aromatase inhibitor; HR positive | schiavon2015, fribbens2016, toy2013, robinson2013, bidard2022, bidard2025, razavi2020 |
 | New ESR1 mutation (notably Y537S) under fulvestrant | SERD; HR positive | oleary2018 |
 | ESR1 F404 mutation in cis with an activating ESR1 mutation | SERD; an observed ESR1 change | kingston2024 |
 | RB1 loss-of-function mutation | CDK4/6 inhibitor | oleary2018, condorelli2018, li2018, wander2020, costa2020 |
 | FAT1 loss-of-function mutation | CDK4/6 inhibitor | li2018 |
-| Activating AKT1 alteration | CDK4/6 inhibitor | wander2020, pearson2020, bertucci2019 |
+| Activating AKT1 alteration | CDK4/6 inhibitor | wander2020 (pearson2020, bertucci2019) |
 | PTEN loss | CDK4/6 or PI3Kα inhibitor | razavi2020, costa2020, juric2015 |
 | BRCA1/2 reversion (a secondary mutation restoring the protein) | PARP inhibitor or platinum; an observed BRCA1/2 change | harveyjones2024, waks2020 |
-| Activating ERBB2 (HER2) mutation | endocrine therapy | pearson2020, nayar2019, razavi2018 |
-| NF1 loss-of-function mutation | endocrine therapy | pearson2020, razavi2018, bertucci2019 |
-| FGFR pathway alteration (FGFR1, FGFR2 or FGF3 amplification; FGFR2 mutation) | endocrine therapy | mao2020, wander2020 |
+| Activating ERBB2 (HER2) mutation | endocrine therapy | nayar2019, razavi2018 (pearson2020) |
+| NF1 loss-of-function mutation | endocrine therapy | pearson2020, razavi2018 (bertucci2019) |
+| FGFR pathway alteration (FGFR1, FGFR2 or FGF3 amplification; FGFR2 mutation) | endocrine therapy | mao2020 (wander2020) |
 | ESR1 fusion (a rearrangement that loses the ligand-binding domain) | endocrine therapy | hartmaier2018 |
-| ARID1A inactivating mutation | endocrine therapy | xu2020, yates2017 |
-| Loss of ER positivity in a metastasis (receptor conversion) | HR positive | schrijver2018, aurilio2014, wander2020 |
+| ARID1A inactivating mutation | endocrine therapy | xu2020 (yates2017) |
+| Loss of ER positivity in a metastasis (receptor conversion) | any breast file | schrijver2018, aurilio2014 (wander2020) |
 | HER2 status change in a metastasis (gain or loss) | any breast file | schrijver2018, aurilio2014 |
 | Drivers mutated more often in metastatic than in early HR-positive, HER2-negative disease | HR positive, HER2 negative | bertucci2019, lefebvre2016, angus2019, yates2017 |
 | TP53 mutation: frequent in basal-like and HER2-amplified tumors | an observed TP53 change | dumay2013, bertheau2013, shah2012, silwalpandit2014 |
-| PIK3CA mutation in HER2-positive disease: fewer complete responses to HER2-targeted therapy | an observed PIK3CA change; HER2 positive | majewski2015, loibl2014 |
+
+Held back (`HELD_ROWS`, read by nothing) until its drug class is live in `tumorkit.drugs`. Without
+a class to raise it, the row would read as "this drug may not work" for a patient who never had
+it:
+
+| Row | Needs | Sources |
+|---|---|---|
+| PIK3CA mutation in HER2-positive disease: fewer complete responses to HER2-targeted therapy | the class "HER2 antibody" (now in `drugs_data.HELD`); an observed PIK3CA change; HER2 positive | majewski2015, loibl2014 |
 
 The rows are ordered by a fixed rule, not a probability. A recorded treatment of the row's class
 counts most, then an observed change, then the receptor status. Ties go to the latest matching

@@ -80,15 +80,15 @@ def scan(date, *sites) -> Entry:
 
 
 EVERY_GENE = (("ESR1", "p.Y537S"), ("ESR1", "p.F404L"), ("RB1", "p.R552*"), ("FAT1", "p.Q123*"),
-              ("AKT1", "p.E17K"), ("PTEN", "p.R130Q"), ("BRCA1", "p.E23fs"),
+              ("AKT1", "p.E17K"), ("PTEN", "p.R233*"), ("BRCA1", "p.E23fs"),
               ("ERBB2", "p.L755S"), ("NF1", "p.R1362*"), ("FGFR2", "p.N549K"),
               ("ARID1A", "p.Q372*"), ("TP53", "p.R175H"), ("PIK3CA", "p.H1047R"))
 
 
 def every_row() -> PatientFile:
     """A breast file that raises every row of the table: ER positive, HER2 not stated (so the
-    HER2-positive and HER2-negative rows are both conditional), a drug of every class the table
-    names, and one tissue sample after all of them holding a change in every gene."""
+    HER2-negative row is conditional), a drug of every class the table names, and one tissue
+    sample after all of them holding a change in every gene."""
     return make(
         rx("Femara", "2025-01-10", intent="metastatic"), rx("Faslodex", "2025-03-01"),
         rx("Ibrance", "2025-03-01"), rx("alpelisib", "2025-05-01"),
@@ -113,8 +113,11 @@ def test_every_row_has_verified_sources_and_the_words_it_needs():
             s = table.source(e["source"])
             assert re.fullmatch(r"\d{7,8}", s["pmid"]) and s["doi"].startswith("10.")
             assert e["says"].strip() and s["title"] and s["cite"], row["id"]
-        assert row["observed_as"] is None or isinstance(row["observed_as"], str)
-    used = {e["source"] for r in rows for e in r["support"] + r["against"]}
+        assert row["fits"] in (None, "loss", "any", "review") or isinstance(row["fits"], tuple)
+        assert row["fits"] is not None or row["not_read"], row["id"]
+    held = [r for rows_ in table.HELD_ROWS.values() for r in rows_]
+    used = {e["source"] for r in rows + held
+            for e in r["support"] + r.get("context", []) + r["against"]}
     used |= {s for c in table.CONSTRAINTS for s in c["sources"]}
     assert used == set(table.SOURCES)  # no source cited without a row, none listed unused
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", table.VERIFIED)
@@ -155,12 +158,27 @@ def test_a_file_that_raises_every_row():
     by = {it["id"]: it for it in hs["items"]}
     assert any("letrozole (aromatase inhibitor) recorded from 2025-01-10" in w
                for w in by["esr1-ai"]["why"])  # Femara is read as letrozole
-    assert by["esr1-ai"]["status"].startswith("observed: ESR1 p.Y537S in sample S1")
+    seq_id = every_row().entries[-1].id
+    assert by["esr1-ai"]["status"].startswith(
+        f"rests on ESR1 p.Y537S, observed (Sequencing, {seq_id}): a change the sources name; "
+        "a change in the gene: ESR1 p.F404L")
+    assert by["rb1-cdk46"]["status"].endswith("whether it removes the gene's function is not "
+                                              "judged")
+    assert "a change in the gene: AKT1 p.E17K" in by["akt1-cdk46"]["status"]
+    assert by["akt1-cdk46"]["seen"] == []  # the abstracts name no activating change
     assert by["esr1-fusion"]["status"].startswith("not read from the record")  # never a fusion
     assert by["brca-reversion"]["seen"] == []  # the first BRCA1 change is not a reversion
-    assert any("applies if HER2 positive" in w for w in by["pik3ca-her2"]["why"])
+    assert by["metastatic-drivers"]["seen"] == []  # a metastasis sample is not read
+    assert any("applies if HER2 negative" in w for w in by["metastatic-drivers"]["why"])
     assert any("hormone receptor positive: stated in the profile" in w
-               for w in by["er-loss"]["why"])
+               for w in by["esr1-ai"]["why"])
+    assert "pik3ca-her2" not in by  # held until its drug class is live
+
+
+def test_a_finding_rests_on_an_observation_without_repeating_it():
+    for x in ev.findings(every_row()):
+        if x.evidence == HYPOTHESIS:
+            assert "sample S1" not in x.text and "2025-09-01" not in x.text, x.text
 
 
 def test_no_finding_or_alert_recommends_anything():
@@ -168,7 +186,7 @@ def test_no_finding_or_alert_recommends_anything():
     for f in files:
         for t in texts(f):
             assert not ADVICE.search(t), (f.id, t)
-    assert len(ev.alerts(every_row())) >= 8  # the check ran over real alert text
+    assert len(ev.alerts(every_row())) >= 7  # the check ran over real alert text
 
 
 def test_the_ranking_puts_the_latest_matching_treatment_first():
@@ -183,41 +201,66 @@ def test_a_receptor_negative_file_rules_rows_out_and_says_why():
     f = make(rx("letrozole", "2025-01-10"), biomarkers={"ER": "negative", "PR": "negative"})
     skipped = {s["id"]: s["reason"] for s in ev.hypotheses(f)["not_raised"]}
     assert "needs hormone receptor positive" in skipped["esr1-ai"]
-    assert "hormone receptor negative (stated in the profile)" in skipped["er-loss"]
+    assert "hormone receptor negative (stated in the profile)" in skipped["metastatic-drivers"]
+    assert "er-loss" not in skipped  # a conversion is read whatever the latest status
 
 
-def test_a_report_that_states_a_receptor_twice_settles_nothing():
+def test_a_report_that_states_a_receptor_twice_states_nothing():
     f = make(doc("2025-01-02", ("ER", "positive"), ("ER", "negative")),
              rx("letrozole", "2025-01-10"))
     ctx = ev.context(f)
-    assert ctx["receptors"]["HR"] is None
-    assert "conflicting statements" in ctx["receptor_from"]["HR"]
-    assert any("ER positive and negative" in n and "none is picked" in n
-               for n in ctx["receptor_notes"])
+    assert ctx["receptors"]["HR"] is None and ctx["receptor_from"]["HR"] == "not stated"
+    assert any("states two values" in n and "not stating it" in n for n in ctx["receptor_notes"])
     by = {it["id"]: it for it in ev.hypotheses(f)["items"]}
-    assert any(w.startswith("applies if hormone receptor positive: conflicting")
+    assert any(w == "applies if hormone receptor positive: not stated"
                for w in by["esr1-ai"]["why"])
 
 
-def test_two_sources_that_disagree_are_named_and_none_is_picked():
-    f = make(doc("2025-01-02", ("ER", "negative"), ("PR", "negative")),
+def test_statements_read_together_that_disagree_settle_nothing():
+    undated = make(doc(None, ("ER", "negative"), ("PR", "negative")),
+                   biomarkers={"ER": "positive"})
+    ctx = ev.context(undated)
+    assert ctx["receptors"]["HR"] is None and ctx["receptor_from"]["HR"] == "conflicting statements"
+    note = " ".join(ctx["receptor_notes"])
+    assert "the profile states ER positive" in note and "ER negative" in note
+    same_day = make(doc("2025-01-02", ("ER", "negative")), doc("2025-01-02", ("ER", "positive")))
+    assert ev.context(same_day)["receptors"]["HR"] is None
+    agree = make(doc("2025-01-02", ("ER", "positive")), biomarkers={"ER": "positive"})
+    assert ev.context(agree)["receptors"]["HR"] is True
+
+
+def test_a_dated_change_is_history_not_a_disagreement():
+    f = make(doc("2024-01-05", ("ER", "positive"), ("PR", "positive")),
+             doc("2025-06-01", ("ER", "negative"), ("PR", "negative")),
              biomarkers={"ER": "positive"})
     ctx = ev.context(f)
-    assert ctx["receptors"]["HR"] is None
-    note = " ".join(ctx["receptor_notes"])
-    assert "the profile states ER positive" in note and "ER negative, PR negative" in note
-    # documents that agree with the profile settle it
-    g = make(doc("2025-01-02", ("ER", "positive")), biomarkers={"ER": "positive"})
-    assert ev.context(g)["receptors"]["HR"] is True
-    assert "the profile" in ev.context(g)["receptor_from"]["HR"]
+    assert ctx["receptors"]["HR"] is False  # the latest dated statements
+    assert any("history" in n and "latest dated statement is read" in n
+               for n in ctx["receptor_notes"])
+    by = {it["id"]: it for it in ev.hypotheses(f)["items"]}
+    assert "the Documents page lists ER changing from positive" in by["er-loss"]["status"]
+    assert ev.alerts(f) == []
+
+
+def test_receptor_names_as_a_form_or_a_report_gives_them():
+    f = make(doc("2025-01-02", ("HR", "positive"), ("HER2", "negative")))
+    assert ev.context(f)["receptors"] == {"HR": True, "HER2": False}
+    g = make(biomarkers={"ER status": "positive", "HER2/neu": "negative"})
+    assert ev.context(g)["receptors"] == {"HR": True, "HER2": False}
+    h = make(biomarkers={"Estrogen receptor:": "negative", "Progesterone receptor": "negative"})
+    assert ev.context(h)["receptors"]["HR"] is False
 
 
 def test_only_the_cited_esr1_hotspots_count_as_the_lbd_event():
     f = make(rx("letrozole", "2025-01-10"), seq("2025-06-01", ("ESR1", "p.P222S", 50, 200)),
              biomarkers={"ER": "positive"})
     by = {it["id"]: it for it in ev.hypotheses(f)["items"]}
-    assert by["esr1-ai"]["seen"] == [] and by["esr1-ai"]["status"] == "not observed in this file"
-    assert by["metastatic-drivers"]["seen"]  # any ESR1 change counts there
+    assert by["esr1-ai"]["seen"] == [] and by["esr1-ai"]["review"]
+    assert "a change in the gene: ESR1 p.P222S" in by["esr1-ai"]["status"]
+    assert ev.alerts(f) == []  # a line for review, never an alert
+    g = make(rx("letrozole", "2025-01-10"), seq("2025-06-01", ("ESR1", "p.E537S", 50, 200)),
+             biomarkers={"ER": "positive"})
+    assert next(i for i in ev.hypotheses(g)["items"] if i["id"] == "esr1-ai")["seen"] == []
 
 
 def test_a_treatment_named_by_brand_or_acronym_reads_as_its_drugs():
@@ -289,7 +332,8 @@ def test_an_alert_is_an_observed_change_after_a_drug_of_its_class():
     alerts = ev.alerts(every_row())
     keyed = {a.key: a for a in alerts}
     assert "evo:esr1-serd:ESR1:p.Y537S" in keyed and "evo:rb1-cdk46:RB1:p.R552*" in keyed
-    assert not any(k.startswith("evo:esr1-ai:") for k in keyed)  # the watch list's row
+    assert not any(k.startswith("evo:esr1-ai:") for k in keyed)  # Y537S once, by its latest row
+    assert {k.split(":")[2] for k in keyed} == {"ESR1", "RB1", "FAT1", "PTEN", "NF1", "ARID1A"}
     assert len({(a.key.split(":")[2], a.key.split(":")[3]) for a in alerts}) == len(alerts)
     for a in alerts:
         assert a.evidence == HYPOTHESIS and a.consequence == 2 and a.trust in ("weak", "moderate")
@@ -299,12 +343,140 @@ def test_an_alert_is_an_observed_change_after_a_drug_of_its_class():
     assert keyed["evo:fat1-cdk46:FAT1:p.Q123*"].trust == "weak"  # clinical cohorts
 
 
-def test_the_watch_list_row_is_named_not_alerted_again():
-    f = make(rx("letrozole", "2025-01-10"), seq("2025-06-01", ("ESR1", "p.Y537S", 50, 200)),
-             biomarkers={"ER": "positive"})
+def test_tissue_esr1_after_an_aromatase_inhibitor_is_alerted_here_once():
+    """No other page alerts it (Sequencing's watch list raises no alert, ctDNA reads plasma)."""
+    f = make(rx("letrozole + palbociclib", "2025-01-10"),
+             seq("2025-06-01", ("ESR1", "p.Y537S", 50, 200)), biomarkers={"ER": "positive"})
     it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "esr1-ai")
     assert it["watch"] and all("Bidard" in w for w in it["watch"])
+    assert it["called_elsewhere"] == []
+    assert [a.key for a in ev.alerts(f)] == ["evo:esr1-ai:ESR1:p.Y537S"]
+
+
+def test_silent_intronic_and_unknown_changes_are_not_seen():
+    for change, consequence in (("p.R552=", ""), ("c.1215+5G>A", ""), ("p.?", ""),
+                                ("p.R552*", "synonymous_variant"), ("c.100-30C>T", "Intron")):
+        e = seq("2025-09-01", ("RB1", change, 120, 400))
+        e.details["variants"][0]["consequence"] = consequence  # an entry not yet in a file
+        f = make(rx("palbociclib", "2025-03-01"), e, biomarkers={"ER": "positive"})
+        it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "rb1-cdk46")
+        assert it["seen"] == [] and it["review"] == [] and ev.alerts(f) == [], change
+
+
+def test_a_missense_change_is_a_line_for_review_and_a_splice_change_is_the_event():
+    def rb1(change, consequence=""):
+        e = seq("2025-09-01", ("RB1", change, 120, 400))
+        e.details["variants"][0]["consequence"] = consequence
+        return make(rx("palbociclib", "2025-03-01"), e, biomarkers={"ER": "positive"})
+
+    f = rb1("p.R552Q", "missense_variant")
+    it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "rb1-cdk46")
+    assert it["review"] and not it["seen"] and ev.alerts(f) == []
+    assert "whether it is the event described is not judged" in it["status"]
+    for change, consequence in (("c.1215+1G>A", ""), ("c.1654C>T", "stop_gained"),
+                                ("p.K103Nfs*5", ""), ("c.940-2A>G", "Splice_Site")):
+        assert [a.key.split(":")[3] for a in ev.alerts(rb1(change, consequence))] == [change]
+
+
+def test_a_plasma_value_ctdna_sets_aside_is_not_seen():
+    f = make(rx("palbociclib", "2025-03-01"),
+             seq("2025-09-01", ("RB1", "p.R552*", 3, 1000), sample="P1", sample_type="plasma",
+                 detection_limit=0.01), biomarkers={"ER": "positive"})
+    it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "rb1-cdk46")
+    assert it["seen"] == [] and ev.alerts(f) == []
+
+
+def test_a_plasma_variant_ctdna_calls_new_stays_ctdnas_at_every_version():
+    track = {"tracked": [{"gene": "RB1", "change": "p.R552*"}], "detection_limit": 0.005}
+    f = make(rx("palbociclib", "2025-03-01"), biomarkers={"ER": "positive"})
+    f = add_version(f, [seq("2025-04-01", sample="P0", sample_type="plasma", **track)], "P0",
+                    now=NOW)
+    f = add_version(f, [seq("2025-06-01", ("RB1", "p.R552*", 30, 1000), sample="P1",
+                            sample_type="plasma", **track)], "P1", now=NOW)
+    f = add_version(f, [seq("2025-08-01", ("RB1", "p.R552*", 32, 1000), sample="P2",
+                            sample_type="plasma", **track)], "P2", now=NOW)
+    from tumorkit.workbench import ctdna
+    assert any(a.key.startswith("ctdna:RB1:p.R552*:new") for a in ctdna.alerts(f.at(4)))
+    assert not any(a.key.startswith("ctdna:RB1:p.R552*:new") for a in ctdna.alerts(f))
+    for n in (2, 3, 4, 5):
+        assert ev.alerts(f.at(n)) == [], n
+    it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "rb1-cdk46")
+    assert it["seen"] and "the ctDNA page calls it new" in it["called_elsewhere"][0]
+    # with no earlier informative draw, ctDNA's first call is "detected", not new: alerted here
+    g = make(rx("palbociclib", "2025-03-01"),
+             seq("2025-06-01", ("RB1", "p.R552*", 30, 1000), sample="P1", sample_type="plasma",
+                 detection_limit=0.005), biomarkers={"ER": "positive"})
+    assert [a.key for a in ev.alerts(g)] == ["evo:rb1-cdk46:RB1:p.R552*"]
+
+
+def test_a_sample_on_the_drugs_start_day_is_the_baseline():
+    f = make(rx("palbociclib", "2025-03-01"), seq("2025-03-01", ("RB1", "p.R552*", 120, 400)),
+             biomarkers={"ER": "positive"})
     assert ev.alerts(f) == []
+
+
+def test_a_single_f404_change_is_not_the_compound_event():
+    def esr1(*changes):
+        return make(rx("fulvestrant", "2025-03-01"),
+                    seq("2025-09-01", *[("ESR1", c, 100, 400) for c in changes]),
+                    biomarkers={"ER": "positive"})
+    alone = next(i for i in ev.hypotheses(esr1("p.F404L"))["items"] if i["id"] == "esr1-f404")
+    assert alone["seen"] == [] and alone["review"]
+    both = next(i for i in ev.hypotheses(esr1("p.F404L", "p.E380Q"))["items"]
+                if i["id"] == "esr1-f404")
+    assert [o["change"] for o in both["seen"]] == ["p.F404L"]
+    assert "not read from the record" in both["seen_as"]  # cis is not read
+
+
+def test_a_row_with_a_drug_class_is_never_raised_without_a_course_of_it():
+    f = make(seq("2025-09-01", ("RB1", "p.R552*", 120, 400), ("PIK3CA", "p.H1047R", 90, 400)),
+             biomarkers={"ER": "positive", "HER2": "positive"})
+    hs = ev.hypotheses(f)
+    raised = {it["id"] for it in hs["items"]}
+    assert not raised & {r["id"] for r in table.TABLE["breast"] if r["under"]}
+    skipped = {s["id"]: s["reason"] for s in hs["not_raised"]}
+    assert "no treatment recorded, and none is assumed" in skipped["rb1-cdk46"]
+
+
+def test_no_change_is_alerted_by_two_workbenches():
+    """Across every registered workbench, one alert per (gene, change)."""
+    from tumorkit import workbench
+
+    def gene_change(wb: str, key: str):
+        p = key.split(":")
+        if wb == "sequencing" and p[-1] == "new" and len(p) == 4:
+            return p[1], p[2]
+        if wb == "ctdna" and p[1] == "trigger":
+            return p[2], p[3]
+        if wb == "ctdna" and len(p) >= 4 and p[1] not in ("ch", "shedding", "mr"):
+            return p[1], p[2]
+        if wb == "evolution":
+            return p[2], p[3]
+        return None
+
+    track = {"tracked": [{"gene": "RB1", "change": "p.R552*"}], "detection_limit": 0.005}
+    probes = [
+        every_row(),
+        make(rx("letrozole + palbociclib", "2025-01-10"),
+             seq("2025-06-01", ("ESR1", "p.Y537S", 50, 200)), biomarkers={"ER": "positive"}),
+        make(rx("palbociclib", "2025-03-01"),
+             seq("2025-04-01", sample="P0", sample_type="plasma", **track),
+             seq("2025-06-01", ("RB1", "p.R552*", 30, 1000), sample="P1", sample_type="plasma",
+                 **track),
+             seq("2025-09-01", ("RB1", "p.R552*", 120, 400), sample="T1"),
+             biomarkers={"ER": "positive"}),
+        make(rx("palbociclib", "2025-03-01"), seq("2025-02-01", ("TP53", "p.R175H", 100, 400)),
+             seq("2025-09-01", ("RB1", "p.R552*", 120, 400), sample="S2"),
+             biomarkers={"ER": "positive"}),
+    ] + synthetic.build()
+    for f in probes:
+        by: dict = {}
+        for key, wb in workbench.load_all().items():
+            for a in wb.alerts(f):
+                gc = gene_change(key, a.key)
+                if gc:
+                    by.setdefault(gc, set()).add(key)
+        assert all(len(w) == 1 for w in by.values()), (f.id, by)
 
 
 def test_an_observation_another_page_alerts_is_not_alerted_here():
@@ -336,6 +508,8 @@ def test_a_stated_copy_number_call_counts_and_a_rules_call_does_not():
     assert ev.alerts(file(call=-2)) == []  # the sequencing page alerts a PTEN deep deletion
     ruled = next(i for i in ev.hypotheses(file(copies=1.0))["items"] if i["id"] == "pten-loss")
     assert ruled["seen"] == []  # copies against ploidy is the rule's call, an inference
+    one = next(i for i in ev.hypotheses(file(call=-1))["items"] if i["id"] == "pten-loss")
+    assert one["seen"] == [] and one["review"] and ev.alerts(file(call=-1)) == []
 
 
 def test_the_workbench_registers_with_its_contract():
