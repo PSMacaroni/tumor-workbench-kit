@@ -174,10 +174,10 @@ def test_a_short_acronym_beside_a_number_a_dose_or_a_drug_is_not_a_regimen(text)
 def test_ac_on_a_prescription_is_before_meals():
     r = drugs.read("Ondansetron 8 mg PO AC")
     assert (r["agents"], r["alongside"], r["rest"]) == ([], ["ondansetron"], [])
-    assert drugs.read("500 mg PO AC")["rest"] == []
+    assert drugs.read("500 mg PO AC")["rest"] == ["AC"]  # no drug in its stretch: kept
     # elsewhere a refused acronym stays in rest, timing word or not
     assert drugs.read("She received AC")["rest"] == ["She received AC"]
-    assert drugs.read("MAP 65")["rest"] == ["MAP"] and drugs.read("PRN")["rest"] == ["PRN"]
+    assert drugs.read("MAP 65")["rest"] == ["MAP 65"] and drugs.read("PRN")["rest"] == ["PRN"]
 
 
 @pytest.mark.parametrize("text", ["Denosumab", "Zoledronic acid 4 mg IV", "Xgeva", "Prolia",
@@ -202,7 +202,7 @@ def test_an_agent_or_a_schedule_word_beside_a_short_acronym_does_not_stop_it(tex
 
 
 @pytest.mark.parametrize("text", ["Ipi/nivo", "Ipi + nivo", "nivo/ipi", "Nivolumab + ipi",
-                                  "ipi then Opdivo"])
+                                  "Ipi-nivo", "Ipi and nivolumab", "Opdivo, ipi"])
 def test_ipi_is_ipilimumab_beside_nivolumab(text):
     r = drugs.read(text)
     assert set(r["agents"]) == {"ipilimumab", "nivolumab"} and r["rest"] == []
@@ -424,6 +424,84 @@ def test_the_small_gaps():
     assert drugs.read("Rituximab and hyaluronidase human")["rest"] == []
     assert drugs.read("Cytarabine 7+3")["rest"] == ["7+3"]
     assert drugs.classes("Sunitinib") >= {"KIT/PDGFRA inhibitor"}
+
+
+# fix round 2: every sentence the re-review probed
+AC_DRUGS = ["doxorubicin", "cyclophosphamide"]
+
+
+@pytest.mark.parametrize("text, agents", [
+    ("AC 60/600 mg/m2", AC_DRUGS), ("AC 60/600 mg/m2 q2w x4", AC_DRUGS), ("AC 60/600", AC_DRUGS),
+    ("AC 60 mg/m2", AC_DRUGS), ("EC 90/600", ["epirubicin", "cyclophosphamide"]),
+    ("Docetaxel AC", ["docetaxel", *AC_DRUGS]),
+    ("Rituximab CHOP", ["rituximab", "cyclophosphamide", "doxorubicin", "vincristine"]),
+    ("AC x4", AC_DRUGS), ("AC q3w", AC_DRUGS), ("dd AC", AC_DRUGS),
+    ("AC chemotherapy", AC_DRUGS), ("Adjuvant chemotherapy (AC x4)", AC_DRUGS),
+    ("Docetaxel (AC)", ["docetaxel", *AC_DRUGS]),
+    ("Doxil", ["pegylated liposomal doxorubicin"]),
+    ("Liposomal doxorubicin", ["pegylated liposomal doxorubicin"]),
+    ("Doxorubicin liposomal", ["pegylated liposomal doxorubicin"]),
+    ("PEGylated doxorubicin", ["pegylated liposomal doxorubicin"]),
+    ("PLD 40 mg/m2", ["pegylated liposomal doxorubicin"]),
+    ("Irinotecan liposomal", ["liposomal irinotecan"]),
+    ("Nanoliposomal irinotecan", ["liposomal irinotecan"]),
+    ("trastuzumab–deruxtecan", ["trastuzumab deruxtecan"]),
+    ("trastuzumab—deruxtecan", ["trastuzumab deruxtecan"]),
+    ("trastuzumab‑deruxtecan", ["trastuzumab deruxtecan"]),
+    ("Week 5-FU", ["fluorouracil"]), ("5 FU 400 mg/m2", ["fluorouracil"]),
+    ("Bevacizumab-awwb", ["bevacizumab"]), ("Rituximab-abbs", ["rituximab"]),
+    ("Pegfilgrastim-jmdb", []), ("Trastuzumab-dkst", ["trastuzumab"])])
+def test_what_round_2_must_read(text, agents):
+    r = drugs.read(text)
+    assert (r["agents"], r["rest"]) == (agents, []), text
+
+
+@pytest.mark.parametrize("text, rest", [
+    ("AC 4", ["AC 4"]), ("MAP 65", ["MAP 65"]), ("PCV 13", ["PCV 13"]),
+    ("She received AC", ["She received AC"]), ("500 mg PO AC", ["AC"]), ("PRN", ["PRN"]),
+    ("BEAM radiation", ["BEAM"]), ("Beam radiotherapy", ["Beam"]), ("VAC therapy", ["VAC"]),
+    ("ICE therapy", ["ICE"]), ("Mean arterial pressure (MAP)", ["Mean arterial pressure", "MAP"]),
+    ("packed cell volume (PCV)", ["packed cell volume", "PCV"]),
+    ("acromioclavicular (AC) joint", ["acromioclavicular", "AC", "joint"]),
+    ("Dr. Beam", ["Dr Beam"]), ("Dr. Chop", ["Dr Chop"]), ("Mr. Ice", ["Mr Ice"]),
+    ("Week 5 FU visit", ["FU visit"]), ("Day 5 FU", ["FU"]),
+    ("Liposomal cytarabine", ["Liposomal cytarabine"]),
+    ("Liposomal vincristine", ["Liposomal vincristine"]),
+    ("Cytarabine liposome", ["Cytarabine liposome"]),
+    ("IPI score 3", ["IPI score"]), ("LV function", ["LV function"])])
+def test_what_round_2_must_not_read_and_keeps_in_rest(text, rest):
+    r = drugs.read(text)
+    assert (r["agents"], r["regimens"], r["rest"]) == ([], [], rest), text
+
+
+@pytest.mark.parametrize("text, agents, alongside", [
+    ("Ondansetron PRN", [], ["ondansetron"]), ("Ondansetron 8 mg PO AC", [], ["ondansetron"]),
+    ("Letrozole daily HS", ["letrozole"], []), ("Capecitabine BID AC", ["capecitabine"], []),
+    ("Abiraterone daily AC", ["abiraterone"], []), ("Lapatinib daily AC", ["lapatinib"], []),
+    ("Docetaxel week 5 FU", ["docetaxel"], []),
+    ("IPI 3, on nivolumab", ["nivolumab"], []), ("Nivolumab (IPI 2)", ["nivolumab"], []),
+    ("R-IPI high; nivolumab", ["nivolumab"], []),
+    ("IPI score 3. Started nivolumab.", ["nivolumab"], []),
+    ("5FU/LV", ["fluorouracil"], ["leucovorin"]), ("5-FU + LV", ["fluorouracil"], ["leucovorin"]),
+    ("Rituximab-Bend", ["rituximab"], []), ("Bevacizumab-Cape", ["bevacizumab"], []),
+    ("Pembrolizumab-Carb", ["pembrolizumab"], []), ("Trastuzumab-Pert", ["trastuzumab"], [])])
+def test_what_round_2_reads_beside_a_drug(text, agents, alongside):
+    r = drugs.read(text)
+    assert (r["agents"], r["alongside"]) == (agents, alongside), text
+    assert ("ipilimumab" not in r["agents"]) and r["regimens"] == []
+    if text.endswith(("-Bend", "-Cape", "-Carb", "-Pert")):
+        assert r["rest"] == [text.split("-")[1]]  # a drug's abbreviation is never a suffix
+    elif "IPI" not in text and "FU" not in text.split()[-1:]:
+        assert r["rest"] == [], text
+
+
+@pytest.mark.parametrize("text", [
+    "Benadryl", "Pepcid", "Solu-Medrol", "Medrol", "Hydrocortisone", "G-CSF", "GCSF", "Udenyca",
+    "Zarxio", "Granix", "Aloxi", "Kytril", "Akynzeo", "Fusilev", "Reclast", "Wyost",
+    "Sargramostim", "Clodronate", "Alendronate", "tbo-filgrastim"])
+def test_the_premedications_and_bone_agents_a_record_names_are_given_alongside(text):
+    r = drugs.read(text)
+    assert r["agents"] == [] and len(r["alongside"]) == 1 and r["rest"] == [], text
 
 
 def test_new_lookups():

@@ -36,7 +36,10 @@ ALONGSIDE = (
     "methylprednisolone", "ondansetron", "granisetron", "palonosetron", "aprepitant",
     "fosaprepitant", "filgrastim", "pegfilgrastim", "mesna", "dexrazoxane", "rasburicase",
     "allopurinol", "diphenhydramine", "famotidine", "folic acid", "cyanocobalamin",
-    "denosumab", "zoledronic acid", "pamidronate", "ibandronate",
+    "denosumab", "zoledronic acid", "pamidronate", "ibandronate", "clodronate", "alendronate",
+    "hydrocortisone", "sargramostim", "tbo-filgrastim", "netupitant",
+    # a class written as a drug ("G-CSF"): which growth factor the record does not say
+    "granulocyte colony-stimulating factor",
 )
 _ENDOCRINE = (
     "letrozole", "anastrozole", "exemestane", "tamoxifen", "toremifene", "fulvestrant",
@@ -114,7 +117,15 @@ ALIASES = {
     "doxil": "pegylated liposomal doxorubicin", "caelyx": "pegylated liposomal doxorubicin",
     "doxorubicin hydrochloride liposome": "pegylated liposomal doxorubicin",
     "onivyde": "liposomal irinotecan", "irinotecan liposome": "liposomal irinotecan",
-    "nal-iri": "liposomal irinotecan",
+    "nal-iri": "liposomal irinotecan", "irinotecan liposomal": "liposomal irinotecan",
+    "nanoliposomal irinotecan": "liposomal irinotecan",
+    # a record that says only "liposomal" is read as the pegylated product: the kit does not
+    # tell the two apart
+    "liposomal doxorubicin": "pegylated liposomal doxorubicin",
+    "doxorubicin liposomal": "pegylated liposomal doxorubicin",
+    "doxorubicin liposome": "pegylated liposomal doxorubicin",
+    "pegylated doxorubicin": "pegylated liposomal doxorubicin",
+    "pld": "pegylated liposomal doxorubicin",
     # the FDA's prefixed names, whole and short (a four-letter suffix after a biologic is read by
     # drugs.py)
     "ado-trastuzumab emtansine": "trastuzumab emtansine",
@@ -135,6 +146,17 @@ ALIASES = {
     "hydrea": "hydroxyurea", "trisenox": "arsenic trioxide", "oncaspar": "pegaspargase",
     "decadron": "dexamethasone", "zofran": "ondansetron", "emend": "aprepitant",
     "neupogen": "filgrastim", "neulasta": "pegfilgrastim", "vitamin b12": "cyanocobalamin",
+    "benadryl": "diphenhydramine", "pepcid": "famotidine", "solu-medrol": "methylprednisolone",
+    "medrol": "methylprednisolone", "solu-cortef": "hydrocortisone", "cortef": "hydrocortisone",
+    "g-csf": "granulocyte colony-stimulating factor",
+    "gcsf": "granulocyte colony-stimulating factor", "udenyca": "pegfilgrastim",
+    "fulphila": "pegfilgrastim", "zarxio": "filgrastim", "granix": "tbo-filgrastim",
+    "leukine": "sargramostim", "aloxi": "palonosetron", "kytril": "granisetron",
+    # Akynzeo is netupitant with palonosetron; an alias names one drug, so it reads netupitant
+    "akynzeo": "netupitant", "fusilev": "levoleucovorin", "khapzory": "levoleucovorin",
+    "zinecard": "dexrazoxane", "elitek": "rasburicase", "zyloprim": "allopurinol",
+    "mesnex": "mesna", "reclast": "zoledronic acid", "wyost": "denosumab",
+    "fosamax": "alendronate", "bonefos": "clodronate",
     # brand names: endocrine
     "femara": "letrozole", "arimidex": "anastrozole", "aromasin": "exemestane",
     "nolvadex": "tamoxifen", "fareston": "toremifene", "faslodex": "fulvestrant",
@@ -296,7 +318,7 @@ WORD_REGIMENS = ("chop", "epoch", "beam")
 # or more, so "rice" and "rec" stay words)
 REGIMEN_PREFIXES = {"r": "rituximab", "d": "daratumumab", "dara": "daratumumab"}
 # names that may carry the FDA's four-letter suffix (trastuzumab-dkst, bevacizumab-awwb)
-BIOLOGIC = _ANTIBODY + _CONJUGATE + ("filgrastim", "pegfilgrastim", "denosumab")
+BIOLOGIC = _ANTIBODY + _CONJUGATE + ("filgrastim", "pegfilgrastim", "denosumab", "sargramostim")
 
 # class -> one-line definition. A class names what a drug acts on, never what it is for.
 DEFINITIONS = {
@@ -419,8 +441,10 @@ CLASSES = {
     "hedgehog inhibitor": ("vismodegib", "sonidegib"),
     "topoisomerase I inhibitor": ("irinotecan", "topotecan", "liposomal irinotecan"),
     "reduced folate": ("leucovorin", "levoleucovorin"),
-    "corticosteroid": ("prednisone", "prednisolone", "dexamethasone", "methylprednisolone"),
-    "bone-modifying agent": ("denosumab", "zoledronic acid", "pamidronate", "ibandronate"),
+    "corticosteroid": ("prednisone", "prednisolone", "dexamethasone", "methylprednisolone",
+                       "hydrocortisone"),
+    "bone-modifying agent": ("denosumab", "zoledronic acid", "pamidronate", "ibandronate",
+                             "clodronate", "alendronate"),
 }
 # classes held back: each has a member the list held before v0.2, whose classes() result the
 # evolution workbench relies on staying as it was (doxorubicin, paclitaxel and pembrolizumab
@@ -460,18 +484,25 @@ _SALT = "a salt written after a drug's base name"
 _SETTING = "a word for the setting or line of a course"
 _TRIAL = "a trial label (control arm, arm A)"
 _DOSE = "a dose word"
+_CHEMO = "a word for chemotherapy or a regimen"
 # the reasons that let a word stand beside a short regimen acronym ("AC x4", "Adjuvant AC",
-# "Control arm AC q3w"); a number, a unit, a dose or a route beside one does not ("MAP 65",
-# "500 mg PO AC")
-BESIDE_A_REGIMEN = (_SCHEDULE, _SETTING, _COURSE, _TRIAL)
+# "Control arm AC q3w", "AC chemotherapy"); a number, a unit, a dose, a route, a dosing
+# frequency or another course word beside one does not ("MAP 65", "500 mg PO AC", "VAC therapy")
+BESIDE_A_REGIMEN = (_SCHEDULE, _SETTING, _CHEMO, _TRIAL)
 NOT_DRUG_WORDS = {
-    **dict.fromkeys(("weekly", "daily", "every", "biweekly", "monthly", "cycle", "cycles", "day",
+    **dict.fromkeys(("weekly", "every", "biweekly", "monthly", "cycle", "cycles", "day",
                      "days", "week", "weeks", "maintenance", "induction", "consolidation",
-                     "twice", "once", "bid", "tid", "qid", "bd", "tds", "od", "dose-dense", "dd",
-                     "wk", "wks"), _SCHEDULE),
+                     "dose-dense", "dd", "wk", "wks"), _SCHEDULE),
+    # a dosing frequency, kept apart from cycle words: beside one, AC is a prescription's timing
+    # ("Capecitabine BID AC"), never the regimen
+    **dict.fromkeys(("daily", "twice", "once", "bid", "tid", "qid", "bd", "tds", "od"),
+                    "a dosing frequency"),
     **dict.fromkeys(("dose", "doses", "high-dose", "low-dose"), _DOSE),
-    **dict.fromkeys(("chemotherapy", "chemo", "radiotherapy", "radiation", "surgery",
-                     "immunotherapy", "therapy", "treatment", "regimen"), _COURSE),
+    # only these course words may stand beside a short acronym ("AC chemotherapy"); "BEAM
+    # radiation" and "VAC therapy" mean something else
+    **dict.fromkeys(("chemotherapy", "chemo", "regimen"), _CHEMO),
+    **dict.fromkeys(("radiotherapy", "radiation", "surgery", "immunotherapy", "therapy",
+                     "treatment"), _COURSE),
     **dict.fromkeys(("mg", "g", "mcg", "ug", "kg", "m2", "ml", "iu", "unit", "units", "auc"),
                     _UNIT),
     **dict.fromkeys(("h", "hr", "hrs", "hour", "hours", "min", "minutes"), "a unit of time"),
@@ -516,16 +547,28 @@ NOT_DRUG_PAIRS = {
     ("dose", "dense"): _SCHEDULE + " (dose dense)",
 }
 # a prescription's timing: before meals, after meals, at bedtime, as needed. Read as timing (and
-# dropped) only where its stretch of text also holds a dose, a unit or a route ("Ondansetron 8
-# mg PO AC"); anywhere else the word stays unread ("She received AC" keeps the AC). AC is read
-# as the regimen first, where it stands alone.
+# dropped) only where its stretch of text names a drug, an agent or one given alongside
+# ("Ondansetron PRN", "Letrozole daily HS", "Capecitabine BID AC"); with no drug in its stretch
+# the word stays in rest ("She received AC", "500 mg PO AC"). AC is read as the regimen first,
+# where it stands alone or carries its doses (AC 60/600).
 TIMING = ("ac", "pc", "hs", "prn")
-TIMING_NEEDS = (_DOSE, _UNIT, _ROUTE, "a unit of time", "a dose (AUC5)",
-                "a dose or schedule fragment")
-# an alias read only where the same text also names its partner drug (by any of its names):
-# alias -> (generic name, partner). "ipi" alone is the International Prognostic Index (IPI score
-# 3, R-IPI); beside nivolumab it is ipilimumab (ipi/nivo).
-PARTNERED_ALIASES = {"ipi": ("ipilimumab", "nivolumab")}
+# an alias read only where it is joined to its partner drug, by + / , a hyphen or "and" and
+# nothing else (ipi/nivo, 5FU/LV): alias -> (generic name, partner). It is guarded as a short
+# acronym is, so a number or a score word beside it stops it. "ipi" alone is the International
+# Prognostic Index (IPI score 3, R-IPI); "LV" alone is the left ventricle.
+PARTNERED_ALIASES = {"ipi": ("ipilimumab", "nivolumab"), "lv": ("leucovorin", "fluorouracil")}
+PARTNER_JOIN = r"\s*(?:[+/,-]|and)\s*"
+# a word beside a drug's name that makes it another product: the phrase is never read as the
+# plain drug ("Liposomal cytarabine" stays in rest); the liposomal products the list holds are
+# names of their own (pegylated liposomal doxorubicin, liposomal irinotecan)
+FORMULATIONS = ("liposomal", "liposome", "liposomes", "pegylated", "nanoliposomal")
+# where an alias written with a space for its hyphen means something else: alias -> (words just
+# before it, words just after it) that stop the spaced form ("Week 5 FU visit": follow-up)
+SPACED_FORM_STOPS = {"5-fu": (("week", "weeks", "day", "days", "cycle", "cycles", "month",
+                               "months", "year", "years", "visit", "visits"),
+                              ("visit", "visits"))}
+# the full stop after these titles ends no stretch of text ("Dr. Beam" is a name)
+TITLES = ("dr", "mr", "mrs", "ms", "prof")
 # shapes that start with a digit but are kept unread, never dropped as a dose, with the reason
 KEPT_SHAPES = (
     (r"[0-9]{1,2}-[a-z]{1,3}", "a drug code (9-ab), unless its letters are a unit (10-mg)"),
