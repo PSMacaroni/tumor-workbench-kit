@@ -17,23 +17,26 @@ def test_a_sentence_links_to_the_entry_and_the_finding_behind_it():
     refs = {r["ref"]: r for r in out["refs"]}
     assert {"e0032", "seq:ESR1:p.Y537S", "seq:ESR1:p.Y537S:new"} <= set(refs)
     assert "seq:PIK3CA:p.H1047R" not in refs  # it shares the date, not the variant
-    assert all(r["evidence"] == "observed" for r in out["refs"])
+    # the entry, the finding and the alert are observed; the resistance routes that name the
+    # variant seen are linked too, after them and with their own label
+    assert all(r["evidence"] == "observed" for r in out["refs"] if not r["ref"].startswith("evo:"))
+    assert all(r["evidence"] == "hypothesis" for r in out["refs"] if r["ref"].startswith("evo:"))
+    order = [r["evidence"] for r in out["refs"]]
+    assert order == sorted(order, key=["observed", "model inference", "hypothesis"].index)
     assert refs["e0032"]["tool"] == "timeline"
     assert out["entries"][0] == "e0032"
 
 
-def test_a_hypothesis_that_quotes_an_observation_is_not_linked_to_the_observation():
+def test_refs_are_listed_observed_first_whatever_order_the_results_came_in():
     results = [{"tool": "findings", "items": [
+        {"ref": "evo:esr1", "evidence": "hypothesis", "entry_ids": ["e0033", "e0032"],
+         "text": "ESR1 p.Y537S, seen on 2026-02-26, is described as a route of resistance"},
         {"ref": "seq:ESR1:p.Y537S", "evidence": "observed",
-         "text": "ESR1 p.Y537S in plasma on 2026-02-26", "entry_ids": ["e0032"]},
-        {"ref": "evo:esr1", "evidence": "hypothesis", "entry_ids": ["e0032"],
-         "text": "ESR1 p.Y537S, seen on 2026-02-26, is described as a route of resistance"}]}]
-    seen = one("Plasma sequencing of 2026-02-26 found ESR1 p.Y537S.", results)
-    assert [r["ref"] for r in seen["refs"]] == ["seq:ESR1:p.Y537S"]
-    # a sentence about the hypothesis itself holds an anchor only the hypothesis has
-    said = one('ESR1 p.Y537S is described as a "route of resistance".', results)
-    assert {r["ref"]: r["evidence"] for r in said["refs"]} == {
-        "seq:ESR1:p.Y537S": "observed", "evo:esr1": "hypothesis"}
+         "text": "ESR1 p.Y537S in plasma on 2026-02-26", "entry_ids": ["e0032"]}]}]
+    out = one("Plasma sequencing of 2026-02-26 found ESR1 p.Y537S.", results)
+    assert [(r["ref"], r["evidence"]) for r in out["refs"]] == [
+        ("seq:ESR1:p.Y537S", "observed"), ("evo:esr1", "hypothesis")]
+    assert out["entries"] == ["e0032", "e0033"]  # the observation's entry leads
 
 
 def test_a_shared_date_alone_does_not_link_every_value_of_that_day():
