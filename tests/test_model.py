@@ -299,7 +299,8 @@ def test_the_wave_2_keys_load_when_good_and_when_absent():
              ("sequencing", {**SEQ, "detection_limit": 0.999}),
              ("sequencing", _seg(start=10, end=10)),  # one base: start == end
              ("sequencing", {**SEQ, "detection_limit": None, "purity": None, "ploidy": None,
-                             "tumor_fraction": None, "territory_mb": None, "counts": None})]
+                             "tumor_fraction": None, "territory_mb": None, "counts": None}),
+             ("sequencing", {**SEQ, "counts": {**SEQ["counts"], "filtered": False}})]
     for name in SEQ:  # each optional key absent
         if name != "variants":
             goods.append(("sequencing", _without(SEQ, name)))
@@ -386,6 +387,8 @@ BAD_WAVE_2 = [  # (kind, details, the key the refusal names)
      "details.counts"),
     ("sequencing", {**SEQ, "counts": {"records": 10, "passed": 4, "protein_altering": -1}},
      "details.counts"),
+    ("sequencing", {**SEQ, "counts": {"records": 10, "passed": 4, "protein_altering": 2,
+                                      "filtered": "yes"}}, "details.counts.filtered"),
     ("sequencing", {**SEQ, "tracked": "ESR1"}, "details.tracked"),
     ("sequencing", {**SEQ, "tracked": None}, "details.tracked"),
     ("sequencing", {**SEQ, "tracked": [{"gene": "ESR1"}]}, "details.tracked[0]"),

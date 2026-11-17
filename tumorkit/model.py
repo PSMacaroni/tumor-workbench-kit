@@ -17,7 +17,8 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
     sequencing   sample, assay, panel, variants [{gene, change, consequence, vaf, alt, depth}],
                  rejected; optional: sample_type (tissue, plasma, other), site, genome_build,
                  detection_limit, tracked [{gene, change, depth}], purity, ploidy, tumor_fraction,
-                 estimates_source, territory_mb, counts {records, passed, protein_altering},
+                 estimates_source, territory_mb,
+                 counts {records, passed, protein_altering, filtered},
                  copy_number [{gene, copies, call, chrom, start}],
                  segments [{chrom, start, end, log2, copies}]
                  (assay is the assay's name; panel is the sorted gene symbols tested, never
@@ -40,8 +41,10 @@ What ``Entry.details`` holds for each kind is the contract between routes and wo
                  (Missense_Mutation). counts: records is the variant records in the file, passed
                  those whose FILTER is PASS (all, when the file has no FILTER), protein_altering
                  those passed with a protein-altering consequence; each is counted before any
-                 panel filter. call is the discrete call as in GISTIC: -2 deep deletion,
-                 -1 loss, 0 neutral, 1 gain, 2 amplification. copies is the tumour cells' own
+                 panel filter; filtered, when given, says whether the file had a FILTER column
+                 (false: every record was counted as passed). call is the discrete call as in
+                 GISTIC: -2 deep deletion, -1 loss, 0 neutral, 1 gain, 2 amplification. copies is
+                 the tumour cells' own
                  total copy number at that gene or segment (2 = two copies), as a caller that
                  corrects for purity gives it, never derived from log2; log2 is the log2 ratio
                  of tumour to normal, a SEG file's seg.mean. A copy_number row's chrom and start
@@ -525,6 +528,8 @@ def _check_details(kind: str, d: dict) -> None:
                  "counts", "records, passed and protein_altering as whole numbers")
             need(c["protein_altering"] <= c["passed"] <= c["records"], "counts",
                  "protein_altering at most passed, passed at most records")
+            need(c.get("filtered") is None or isinstance(c["filtered"], bool), "counts.filtered",
+                 "true or false, when given")
         for i, t in enumerate(_list(d, "tracked", need)):
             need(isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("gene", "change")),
                  f"tracked[{i}]", "an object with gene and change")
