@@ -98,9 +98,9 @@ def rule_for(cancer: str) -> LineRule:
     return next((r for r in RULES if name in {_plain(c) for c in r.cancers}), DEFAULT)
 
 
-def _drugs(name, given, cancer: str) -> tuple[list[str], str, list[str]]:
-    """(the drugs, how they were got, the drugs given alongside that the course names).
-    ``given`` (details.drugs) when it names a drug. Else the
+def _drugs(name, given, cancer: str) -> tuple[list[str], str, list[str], list[str]]:
+    """(the drugs, how they were got, the drugs given alongside that the course names, the words
+    of the course name left unread). ``given`` (details.drugs) when it names a drug. Else the
     course name is read by the kit's one reader of drug names (``tumorkit.drugs.read``): the
     anticancer agents it recognises (an alias as its generic name, a regimen as its drugs), and
     each part it could not read kept as one more drug name, so a drug the list does not hold is
@@ -121,16 +121,17 @@ def _drugs(name, given, cancer: str) -> tuple[list[str], str, list[str]]:
             elif not got["alongside"]:  # a name the reader does not know is kept as stated;
                 stated.append(" ".join(n.lower().split()))  # one given alongside is no drug
     if stated:
-        return list(dict.fromkeys(stated)), DRUGS_STATED, list(dict.fromkeys(beside))
+        return list(dict.fromkeys(stated)), DRUGS_STATED, list(dict.fromkeys(beside)), []
     got = read(name, cancer)
     known = list(got["agents"])
+    unknown = [u for u in (" ".join(part.lower().split()) for part in got["rest"]) if u]
     # when the record states only drugs given alongside, the name may add an agent but never
-    # an unread word ("Course 2" must not become a drug)
-    unknown = [] if beside else [" ".join(part.lower().split()) for part in got["rest"]]
-    out = list(dict.fromkeys(known + [u for u in unknown if u]))
+    # an unread word ("Course 2" must not become a drug): those words are said, not kept
+    unread = unknown if beside else []
+    out = list(dict.fromkeys(known + ([] if beside else unknown)))
     how = (DRUGS_NONE if not out else DRUGS_PARTLY if known and unknown
            else DRUGS_RECOGNISED if known else DRUGS_SPLIT)
-    return out, how, list(dict.fromkeys(beside + got["alongside"]))
+    return out, how, list(dict.fromkeys(beside + got["alongside"])), unread
 
 
 def _only_alongside(c: dict) -> str:
@@ -148,6 +149,9 @@ def _name_note(c: dict, line: dict | None = None) -> str:
         said.append("no anticancer drug name could be read from the course name"
                     + (f" ({beside} is counted as given alongside)" if beside else "")
                     + ", so it was placed by its dates alone")
+    if c["unread"]:
+        said.append(f"{', '.join(u[:40] for u in c['unread'])} in the course name was not read "
+                    "as a drug: details.drugs states only drugs given alongside")
     unsure = [x["id"] for x in [c] + (line["courses"] if line else [])
               if x["drugs_from"] in (DRUGS_PARTLY, DRUGS_SPLIT)]
     if unsure:
@@ -165,10 +169,10 @@ def courses(file: PatientFile) -> list[dict]:
     for e in by_date(x for x in file.active if x.kind == "treatment"):
         d = e.details if isinstance(e.details, dict) else {}
         line, stop, intent = d.get("line"), d.get("stopped_for"), d.get("intent")
-        drugs, drugs_from, alongside = _drugs(e.name, d.get("drugs"), file.cancer)
+        drugs, drugs_from, alongside, unread = _drugs(e.name, d.get("drugs"), file.cancer)
         out.append({
             "id": e.id, "name": e.name, "drugs": drugs, "drugs_from": drugs_from,
-            "alongside": alongside,
+            "alongside": alongside, "unread": unread,
             "start": e.date if is_date(e.date) else None,
             "end": e.end_date if is_date(e.end_date) else NO_STOP,
             "intent": intent.strip() if isinstance(intent, str) else "",
@@ -187,11 +191,16 @@ def _end(line: dict):
     drugs given alongside is in the line but adds no dates to it (a bone agent with no stop date
     beside a line that stopped must not keep the line open), unless the line holds nothing
     else."""
-    dated = [c for c in line["courses"] if c["start"]]
-    ends = [c["end"] for c in [c for c in dated if not _only_alongside(c)] or dated]
+    ends = [c["end"] for c in _own(line) if c["start"]]
     if not ends:
         return None
     return NO_STOP if NO_STOP in ends else max(ends)
+
+
+def _own(line: dict) -> list[dict]:
+    """The courses that give a line its dates: those that are not only drugs given alongside,
+    or every course when the line holds nothing else."""
+    return [c for c in line["courses"] if not _only_alongside(c)] or line["courses"]
 
 
 def _new_line_because(line: dict, c: dict, rule: LineRule) -> str:
@@ -233,7 +242,7 @@ def lines(file: PatientFile) -> list[dict]:
             stated[c["line"]] = _line(c["line"], STATED, c)
     out = list(stated.values())
     for x in out:
-        dated = [c["start"] for c in x["courses"] if c["start"]]
+        dated = [c["start"] for c in _own(x) if c["start"]]
         x["start"] = min(dated) if dated else None
         x["drugs"] = list(dict.fromkeys(d for c in x["courses"] for d in c["drugs"]))
     unstated = [c for c in cs if c["line"] is None and c["start"]]

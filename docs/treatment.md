@@ -35,15 +35,17 @@ Otherwise the course name is read by the kit's one reader of drug names, `tumork
   corticosteroid, folinic acid, a growth factor) is not a line's drug, however it is named: in
   a course name, inside a regimen acronym, or stated in `details.drugs`. So "FOLFOX" reads as
   fluorouracil and oxaliplatin, "R-CHOP" as four drugs without the prednisone, and a regimen
-  written out and then named by its acronym is one line. A course that names only such a drug is
-  treated like a course with no drug: it is placed by its dates, and its reason says no
-  anticancer drug name could be read.
+  written out and then named by its acronym is one line. A course that names only such a drug
+  has no drug of its own: it never starts a line and adds no dates to the line it joins (see
+  "How a line is decided"), and its reason says which drug it names.
 - A name stated in `details.drugs` goes through the same reader, so a stated "Herceptin" and a
   course named "Herceptin" are one drug. A stated name the reader does not know is kept as
   stated. A stated name that names a drug given alongside and no agent is not a drug of the
   course, whatever else it says ("pegfilgrastim on-body injector"). When every stated name is
   such a drug, the course name may still add an agent it names, but never an unread word, so a
-  course called "Course 2" that states dexamethasone has no drug.
+  course called "Course 2" that states dexamethasone has no drug. The words left unread are
+  kept in the course's `unread` and named in the reason ("drugx in the course name was not read
+  as a drug"), and `drugs_from` then says "partly recognised in the name".
 - Each part of the name the reader could not read is kept as one more drug name, so a drug the
   list does not hold is not lost.
 
@@ -64,21 +66,24 @@ the line's reason says so.
 
 One limit that stating the drugs does not lift: a drug the kit counts as given alongside is
 never a line's drug, even where it is the treatment (a myeloma course recorded only as
-dexamethasone). Such a course is listed under its name with no drug and is placed by its dates:
-it joins the line running at its start, and it never starts a line (below). That is how the kit
-counts drugs so that one regimen written several ways reads the same; it says nothing about
-what the drug does.
+dexamethasone). Such a course is listed under its name with no drug: it joins the line running
+at its start, adds no dates to it, and never starts a line (below). That is how the kit counts
+drugs so that one regimen written several ways reads the same; it says nothing about what the
+drug does.
 
-A course of local treatment recorded as a treatment entry ("Radiotherapy", "Surgery") is
-different: the reader cannot tell it from a course whose drugs are not named ("Chemotherapy"),
-so with no line to join it still starts one, with no drug named and its reason saying so. Record
-it as an event, or state `details.line`, to keep it out of the count.
+A course with no drug that is not a drug given alongside is different. A course of local
+treatment recorded as a treatment entry ("Radiotherapy", "Surgery") cannot be told from a
+course whose drugs are not named ("Chemotherapy"), so it is placed by its dates like any other
+course: with no line to join it starts one, with no drug named and its reason saying so; and
+when it joins a line it adds its dates to that line, so "Radiotherapy" recorded to a later date
+moves the line's end, and "Chemotherapy" with no stop date keeps the line open. Record a local
+treatment as an event, or state `details.line` or `details.drugs`, to keep it out of the count.
 
 ## The functions
 
 | Function | Returns |
 |---|---|
-| `courses(file)` | each active treatment entry: name, drugs and `drugs_from` (above), `alongside` (the drugs it names that are counted as given alongside), start, end or "no stop date recorded", intent, the stated line, why it stopped, the entry id |
+| `courses(file)` | each active treatment entry: name, drugs and `drugs_from` (above), `alongside` (the drugs it names that are counted as given alongside), `unread` (words of its name left unread when `details.drugs` states only such drugs), start, end or "no stop date recorded", intent, the stated line, why it stopped, the entry id |
 | `lines(file)` | the lines in order of their start: number, label, drugs, start, end or "no stop date recorded", the courses in it, how it was decided, its evidence label, the reasons for each placement, its `uncertainty_note`, and a note when only some courses state a line |
 | `durations(file)` | per line: days on treatment, days to the next line's start (or "open"), and why a course was left out of the arithmetic; after the lines, each course that is in no line, with its reason |
 | `swimmer(file)` | `bars` (the dated lines) and `marks` (typed events, response time points, raised marker alerts), each with date, day, label, entry ids and `on_line` (the bar running at its date) |

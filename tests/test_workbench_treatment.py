@@ -57,8 +57,9 @@ def test_a_course_from_each_entry():
     a, b = treatment.courses(f)
     assert a == {"id": "e0001", "name": "Carboplatin + Paclitaxel/ Pembrolizumab, ",
                  "drugs": ["carboplatin", "paclitaxel", "pembrolizumab"],
-                 "drugs_from": "recognised in the name", "alongside": [], "start": day(0),
-                 "end": day(90), "intent": "palliative", "line": 1, "stopped_for": "progression"}
+                 "drugs_from": "recognised in the name", "alongside": [], "unread": [],
+                 "start": day(0), "end": day(90), "intent": "palliative", "line": 1,
+                 "stopped_for": "progression"}
     assert b["drugs"] == ["letrozole", "palbociclib"] and b["drugs_from"] == "stated"
     assert b["end"] == NO_STOP
     assert b["line"] is None and b["stopped_for"] is None and b["intent"] == ""
@@ -326,6 +327,15 @@ def test_a_course_given_alongside_adds_no_dates_to_its_line():
     assert (line["number"], line["end"]) == (2, day(30))
     assert "no drug named (denosumab: counted as given alongside)" in \
         treatment.findings(only)[0].text
+    # a stated line takes its dates from its anticancer courses, as a reconstructed one does
+    stated = make(tx("Denosumab", -60, line=1), tx("Letrozole", 0, 100, line=1))
+    [line] = treatment.lines(stated)
+    assert (line["start"], line["end"]) == (day(0), day(100))
+    assert treatment.durations(stated)[0]["days_on_treatment"] == 100
+    # and has no dates when its only anticancer course has none: the bone agent's are not lent
+    undated = make(tx("Denosumab", 0, 500, line=1), tx("Letrozole", None, line=1))
+    [line] = treatment.lines(undated)
+    assert line["start"] is None and treatment.swimmer(undated)["bars"] == []
 
 
 def test_stated_drugs_given_alongside_never_make_the_course_name_a_drug():
@@ -336,6 +346,13 @@ def test_stated_drugs_given_alongside_never_make_the_course_name_a_drug():
     assert line["drugs"] == ["letrozole"]
     assert [(c["drugs"], c["drugs_from"]) for c in treatment.courses(f)[1:]] == \
         [([], "no drug name read")] * 3
+    # the name's other words are said in the reason, neither kept as a drug nor dropped silently
+    g = make(tx("Letrozole + Drugx", 0, drugs=["Dexamethasone"]))
+    [c] = treatment.courses(g)
+    assert (c["drugs"], c["drugs_from"], c["unread"]) == (
+        ["letrozole"], "partly recognised in the name", ["drugx"])
+    assert "drugx in the course name was not read as a drug" in \
+        " ".join(treatment.lines(g)[0]["reasons"])
 
 
 def test_a_course_with_no_drug_name_is_never_placed_silently():
@@ -588,7 +605,7 @@ def test_hand_edited_odd_details_do_not_crash():
     g = replace(f, entries=tuple(odd))
     assert treatment.courses(g)[0] == {"id": "e0001", "name": "A", "drugs": ["a"],
                                        "drugs_from": "split from the name", "alongside": [],
-                                       "start": day(0),
+                                       "unread": [], "start": day(0),
                                        "end": day(30), "intent": "", "line": None,
                                        "stopped_for": None}
     assert treatment.courses(g)[1]["drugs"] == []
