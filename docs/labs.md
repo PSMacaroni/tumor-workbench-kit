@@ -72,8 +72,15 @@ How the kit reads every rule:
   come for every line that holds values; the latest line keeps the plain key and an earlier one
   adds its start date (`labs:<analyte>:marker:<rule>:<start>`); alerts come only for the latest
   line. With no dated line, a rule cannot be assessed and says why (a placeholder reading,
-  `START_SOURCE`). The grades' treatment windows (`labs_kinetics.windows`) stay per treatment
-  entry, as in 0.1, and the kinetics fit is not cut at any start.
+  `START_SOURCE`). The newest line is the latest window from its start, even before it has a
+  value, so an earlier line's event moves to its dated key and raises no alert once a new line
+  begins. A pretreatment value may come from long before the start (across an earlier line
+  with no value): each row gives its date and age in days.
+- The treatment windows (`labs_kinetics.windows`) open at each treatment entry's start, drugs
+  given alongside included, and give the CTCAE grade baselines, since such a drug can cause the
+  change graded (zoledronic acid and creatinine); the marker rules count from the lines of
+  therapy instead. The page says both, and its Treatment windows table names the line running
+  when a window's start is not a line's start. The kinetics fit is not cut at any start.
 - The baseline is the last value on or before the line's start; only GCIG's response row asks
   for it within 14 days. The nadir is the lowest value from the baseline up to the value
   compared (the earliest of equal values).
@@ -85,11 +92,11 @@ How the kit reads every rule:
 | Rule | Cancers | Reference and threshold | Confirmation | Read in |
 |---|---|---|---|---|
 | EGTM breast | breast | a rise of 25 percent or more over the previous value, the new value above its interval (the latest two values, as in 0.1) | EGTM asks for a second specimen within a month: never seen, so always "met, not confirmed" | primary: Molina et al., Tumour Biol 2005;26:281-293 (the LMU Munich repository copy) |
-| PCWG3 PSA after decline | prostate (PCWG3 is the criteria of trials in castration-resistant disease; the record does not say whether the disease is) | at least 25 percent and 2 ng/mL above the nadir, for a value after a value below the baseline | a value at least 21 days later that still meets it; dated at the first value | primary: the text of Scher et al. 2016 on PMC (PMC4872347), Tables 3 and 5 and the PSA doubling time paragraph, read through a text fetch of the page |
+| PCWG3 PSA after decline | prostate (PCWG3 is the criteria of trials in castration-resistant disease; the rule text says the record does not say whether the disease is, except for a file whose cancer is named castration-resistant prostate cancer, crpc, mcrpc or nmcrpc) | at least 25 percent and 2 ng/mL above the nadir, for a value after a value below the baseline | a value at least 21 days later that still meets it; dated at the first value | primary: the text of Scher et al. 2016 on PMC (PMC4872347), Tables 3 and 5 and the PSA doubling time paragraph, read through a text fetch of the page |
 | PCWG3 PSA no decline | as above | at least 25 percent and 2 ng/mL above the baseline, after 12 weeks (more than 84 days); for a value with no value below the baseline before it | the row states none: "met" | as above |
 | GCIG CA-125 response | ovarian, fallopian tube, primary peritoneal | at least 50 percent below a baseline at least twice the upper limit, taken at most 14 days before the start | a value at least 28 days later that still meets it, each value on the way at most 10 percent above the one before (variation within the interval does not count); dated at the first value | secondary: the GCIG appendix of a ClinicalTrials.gov protocol (NCT05041257) |
 | GCIG CA-125 A / B / C | as above | the baseline is the last value before the start, however early. A, baseline raised and a value within the interval since: twice the upper limit; B, raised and no value within it since: twice the nadir; C, normal before treatment: twice the upper limit | a value at least 7 days later that still meets it; dated at the first value | secondary, as above |
-| IMWG M-protein | myeloma | IMWG 2016: at least 25 percent and 0.5 g/dL above the nadir, or a rise of at least 1 g/dL when the nadir was 5 g/dL or more | the next assessment also meets it (two consecutive assessments) | secondary: the International Myeloma Foundation's page (its table is the 2006 one), and the 2016 wording as the kit's lead quotes Kumar et al. 2016; the 2016 paper not read |
+| IMWG M-protein | myeloma | IMWG 2016: at least 25 percent and 0.5 g/dL above the nadir, or a rise of at least 1 g/dL when the nadir was 5 g/dL or more. The kit's reading: IMWG measures from the lowest confirmed response value, the kit from the lowest value, confirmed or not; and the 1 g/dL clause, listed under the 25 percent lead-in, is read as a path of its own | the next assessment also meets it (two consecutive assessments) | secondary: the International Myeloma Foundation's page (its table is the 2006 one), and the 2016 wording as the kit's lead quotes Kumar et al. 2016; the 2016 paper not read |
 | ELN 3 / 6 / 12 months | chronic myeloid leukaemia | the BCR-ABL1 value (International Scale) nearest day 91, 182 or 365 after the line's start, within 30 days: 3 months optimal at most 10 percent, else warning; 6 months optimal at most 1, warning up to 10, failure above; 12 months optimal at most 0.1, warning up to 1, failure above | at 3 months, above 10 percent is failure when a value 30 to 91 days later is also above 10; otherwise the criteria state none | primary: Hochhaus et al. 2020, Table 4 (Europe PMC full text) |
 
 For a milestone the status is "met" when the value is optimal and "not met" otherwise, with the

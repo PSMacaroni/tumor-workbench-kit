@@ -77,7 +77,9 @@ IMWG_READ = ("secondary: the International Myeloma Foundation's page of the IMWG
 START_SOURCE = Source(PLACEHOLDER, "a marker rule counts from the start of each line of therapy "
                                    "as the treatment workbench reconstructs the lines, up to the "
                                    "next line's start; the last value on or before the start is "
-                                   "the pretreatment value: the kit's reading, a placeholder")
+                                   "the pretreatment value, however long before (across an "
+                                   "earlier line with no value, say), and each row gives its "
+                                   "date and age: the kit's reading, a placeholder")
 ELN_WINDOW = 30
 ELN_SAMPLE = Source(PLACEHOLDER, "the 3-, 6- and 12-month value is the one nearest day 91, 182 or "
                                  "365 after the line's start, within 30 days (the earlier of two "
@@ -133,9 +135,16 @@ class MarkerRule:
     at_day: int | None = None
     bands: tuple | None = None
     scope: str | None = None
+    scope_names: tuple = ()  # file cancer names that already state the scope: no scope clause
+    reading: str | None = None  # where the kit reads the criteria's words one way, in its words
 
-    def text(self) -> str:
-        """The rule in plain words."""
+    def text(self, cancer: str = "") -> str:
+        """The rule in plain words, for a file of ``cancer``."""
+        tail = (f" ({self.scope})" if self.scope and cancer not in self.scope_names else "") + (
+            f"; the kit's reading: {self.reading}" if self.reading else "")
+        return self._text() + tail
+
+    def _text(self) -> str:
         unit = f" {self.unit}" if self.unit else ""
         if self.what == "milestone":
             parts, low = [], None
@@ -187,9 +196,10 @@ class MarkerRule:
                         "before")
         else:
             out += f"; {NO_CONFIRMATION}"
-        return out + (f" ({self.scope})" if self.scope else "")
+        return out
 
 
+CRPC = ("castration-resistant prostate cancer", "crpc", "mcrpc", "nmcrpc")
 PCWG3_SCOPE = ("PCWG3 is the criteria of trials in castration-resistant prostate cancer; the "
                "record does not say whether the disease is castration-resistant")
 GCIG_EXCLUDES = ("GCIG also leaves out samples taken after mouse antibodies or within 28 days of "
@@ -207,12 +217,13 @@ RULES = [
         "PCWG3 PSA after decline", ("PSA",), PROSTATE, "progression", "nadir", PCWG3, PCWG3_READ,
         "PSA progression (PCWG3, criteria of trials in castration-resistant prostate cancer)",
         "PCWG3 asks for a second value at least 3 weeks later that still meets it", pct=25.0,
-        absolute=2.0, unit="ng/mL", confirm_days=21, when="after a decline", scope=PCWG3_SCOPE),
+        absolute=2.0, unit="ng/mL", confirm_days=21, when="after a decline", scope=PCWG3_SCOPE,
+        scope_names=CRPC),
     MarkerRule(
         "PCWG3 PSA no decline", ("PSA",), PROSTATE, "progression", "baseline", PCWG3, PCWG3_READ,
         "PSA progression (PCWG3, criteria of trials in castration-resistant prostate cancer)",
         "PCWG3's row for no decline states no confirmation", pct=25.0, absolute=2.0, unit="ng/mL",
-        not_before_days=84, when="no decline", scope=PCWG3_SCOPE),
+        not_before_days=84, when="no decline", scope=PCWG3_SCOPE, scope_names=CRPC),
     MarkerRule(
         "GCIG CA-125 response", ("CA-125",), OVARIAN, "response", "baseline", GCIG, GCIG_READ,
         "CA-125 response (GCIG)", "GCIG asks for a value at least 28 days later that still meets "
@@ -240,7 +251,11 @@ RULES = [
         "assessments (the next one also meeting it); its urine, free light chain, marrow and "
         "imaging criteria are not read by the kit, and a response category also needs urine and "
         "immunofixation results", pct=25.0, absolute=0.5, unit="g/dL", confirm_days=0,
-        rise_alone=(5.0, 1.0)),
+        rise_alone=(5.0, 1.0),
+        reading="IMWG 2016 measures from the lowest confirmed response value, and the kit takes "
+                "the lowest value from the baseline on, confirmed or not. IMWG 2016 lists the "
+                "1 g/dL clause under the 25 percent lead-in, and the kit reads it as a path of "
+                "its own, the usual reading"),
     MarkerRule(
         "ELN 3 months", ("BCR-ABL1",), CML, "milestone", None, ELN,
         "primary: Hochhaus et al. 2020, Table 4, from the Europe PMC full text of PMC7214240, "
@@ -402,7 +417,8 @@ def _change(v: dict, ref: dict) -> float | None:
 def _row(rule, analyte, status, reason, **more) -> dict:
     return {"rule": rule, "analyte": analyte, "status": status, "reason": reason, "category": "",
             "reference": None, "values": [], "event_date": None, "change_pct": None,
-            "start": None, "latest": True, "lowest_pct": None, "text": rule.text(), **more}
+            "start": None, "latest": True, "lowest_pct": None, "baseline": None,
+            "confirmation": "", "broken_by": None, "text": rule.text(), **more}
 
 
 def _previous(file, rule, analyte, points) -> dict:
@@ -438,20 +454,22 @@ def _milestone(file, rule, analyte, on, start, more) -> dict:
     v = on[i]
     x = v["value"]
     category = next(c for upper, c in rule.bands if upper is None or _at_least(upper, x))
-    note, values = f"; {NO_CONFIRMATION}" if rule.confirm_days is None else "", [v]
+    note, values, state, w = f"; {NO_CONFIRMATION}", [v], "", None
     if rule.absolute is not None and x > rule.absolute:
         state, w = _confirm(rule, i, on, lambda p: p["value"] > rule.absolute)
         if state == "confirmed":
             category, values = "failure", [v, w]
             note = f"; confirmed above {rule.absolute:g} by {_p(file, w)}"
+        elif state == "broken":
+            note = (f"; not confirmed as failure: {_p(file, w)} is not above {rule.absolute:g} "
+                    f"{rule.confirm_days} to {rule.confirm_within_days} days later")
         else:
             note = (f"; failure if a value {rule.confirm_days} to {rule.confirm_within_days} "
-                    f"days later is also above {rule.absolute:g}"
-                    + (f" ({_p(file, w)} is not)" if w else " (none yet)"))
+                    f"days later is also above {rule.absolute:g} (none yet)")
     return _row(rule, analyte, "met" if category == "optimal" else "not met",
                 f"{_p(file, v)}, day {_days(start, v['date'])} after the line's start: {category} "
                 f"by {rule.says}{note}", category=category, values=values, event_date=v["date"],
-                **more)
+                confirmation=state, broken_by=w if state == "broken" else None, **more)
 
 
 def _window(file, rule, analyte, points, start, latest) -> dict:
@@ -468,7 +486,11 @@ def _window(file, rule, analyte, points, start, latest) -> dict:
         return _row(rule, analyte, "cannot be assessed",
                     f"no baseline: no value{within} the line's start on {show_date(file, start)}",
                     **more)
-    lowest_on = min(on, key=lambda p: p["value"]) if on else None
+    more["baseline"] = base
+    if not on:
+        return _row(rule, analyte, "not met", "no value after the line's start to compare yet",
+                    **more)
+    lowest_on = min(on, key=lambda p: p["value"])
     more["lowest_pct"] = _change(lowest_on, base) if lowest_on and base["value"] > 0 else None
     raised = None if base["high"] is None else base["value"] > base["high"]
     if rule.baseline_at_least_uln and not (
@@ -542,19 +564,43 @@ def _assess(file, rule, analyte, points, starts, no_start) -> list[dict]:
     points, why = _in_unit(rule, analyte, points)
     if why:
         return [_row(rule, analyte, "cannot be assessed", why)]
-    starts = [s for s in starts if s <= points[-1]["date"]]
     if not starts:
         return [_row(rule, analyte, "cannot be assessed",
-                     f"{no_start or 'no line of therapy starts on or before the latest value'}: "
-                     "the rule counts from the start of a line of therapy")]
+                     f"{no_start}: the rule counts from the start of a line of therapy")]
     out = []
-    for k, start in enumerate(starts):
+    for k, start in enumerate(starts):  # the newest line is the latest window, values or not
         nxt = starts[k + 1] if k + 1 < len(starts) else None
         mine = [p for p in points if nxt is None or p["date"] < nxt]
         if nxt is not None and not any(p["date"] > start for p in mine):
             continue  # an earlier line with no value of its own
         out.append(_window(file, rule, analyte, mine, start, nxt is None))
     return out
+
+
+def _uses_limits(rule: MarkerRule) -> bool:
+    return bool(rule.reference == "upper limit" or rule.baseline_at_least_uln or rule.step_pct
+                or rule.needs_above_interval
+                or rule.when in ("raised, then normal", "raised, never normal",
+                                 "normal before treatment"))
+
+
+def _notes(file, row: dict, values: int, limits: int, undated: int) -> str:
+    """What a row's reason adds: the pretreatment value's date and age, and what was left out."""
+    out = []
+    base, a = row["baseline"], row["analyte"]
+    if base and row["start"]:
+        out.append(f"the pretreatment value is {_p(file, base)}, "
+                   f"{count(_days(base['date'], row['start']), 'day', 'days')} before the line's "
+                   "start")
+    if values:
+        out.append(f"{count(values, 'value', 'values')} of {a} left out (not a finite number or "
+                   "not an ISO date)")
+    if limits and _uses_limits(row["rule"]):
+        out.append(f"{count(limits, 'limit', 'limits')} of {a} left out (not a finite number), so "
+                   "those values are compared without them")
+    if undated:
+        out.append(f"{count(undated, 'value', 'values')} with no date left out")
+    return "".join(f"; {x}" for x in out)
 
 
 def assess(file: PatientFile) -> list[dict]:
@@ -571,9 +617,10 @@ def assess(file: PatientFile) -> list[dict]:
     if not rules:
         return []
     series = labs.series(file)
-    gone: dict = {}
+    values, limits = {}, {}
     for x in labs.left_out(file):
-        gone[x["analyte"]] = gone.get(x["analyte"], 0) + x["value_left_out"]
+        tally = values if x["value_left_out"] else limits
+        tally[x["analyte"]] = tally.get(x["analyte"], 0) + 1
     starts, no_start = ([], "") if all(r.reference == "previous" for r in rules) \
         else labs_kinetics.line_starts(file)
     out = []
@@ -581,14 +628,14 @@ def assess(file: PatientFile) -> list[dict]:
         present = [a for a in rule.analytes if any(p["date"] for p in series.get(a, []))]
         if not present:
             out.append(_row(rule, " or ".join(rule.analytes), "cannot be assessed",
-                            f"no dated {' or '.join(rule.analytes)} value in this file"))
+                            f"no dated {' or '.join(rule.analytes)} value in this file",
+                            text=rule.text(file.cancer)))
         for a in present:
-            rows = _assess(file, rule, a, [p for p in series[a] if p["date"]], starts, no_start)
-            if gone.get(a):
-                n = count(gone[a], "value", "values")
-                rows = [{**r, "reason": f"{r['reason']}; {n} of {a} left out (not a finite "
-                                        "number or not an ISO date)"} for r in rows]
-            out += rows
+            dated = [p for p in series[a] if p["date"]]
+            out += [{**r, "text": rule.text(file.cancer),
+                     "reason": r["reason"] + _notes(file, r, values.get(a, 0), limits.get(a, 0),
+                                                    len(series[a]) - len(dated))}
+                    for r in _assess(file, rule, a, dated, starts, no_start)]
     return out
 
 
@@ -670,14 +717,17 @@ def findings_and_alerts(file: PatientFile) -> tuple[list, list]:
             key(row), text, OBSERVED, "labs", tuple(p["entry_id"] for p in row["values"]),
             {"value": v["value"] if milestone else row["change_pct"],
              "unit": v["unit"] if milestone else "percent", "status": row["status"],
-             "category": row["category"], "line_start": row["start"], "rule": r.text(),
+             "category": row["category"], "line_start": row["start"], "rule": row["text"],
              "source": r.source.cite, "read_in": r.read_in}))
         if not row["latest"] or (milestone and row["category"] == "optimal"):
             continue
         confirmed = len(row["values"]) > 1
         if confirmed:
             why = "Two recorded values against a published marker rule, as the criteria ask."
-        elif r.confirm_days is None:
+        elif row["confirmation"] == "broken":
+            why = (f"One recorded value, not confirmed: {_p(file, row['broken_by'])} did not "
+                   f"confirm it ({r.asks}).")
+        elif r.confirm_days is None or (milestone and row["confirmation"] == ""):
             why = f"One recorded value: {NO_CONFIRMATION}."
         else:
             why = f"One recorded value, not yet confirmed: {r.asks}."
@@ -685,7 +735,8 @@ def findings_and_alerts(file: PatientFile) -> tuple[list, list]:
             f"{row['analyte']} {_num(v['value'])} {v['unit']}: "
             + (f"{row['category']} by {r.says}" if milestone else f"{r.says} {row['status']}")
             + " by the marker rule, not a radiological finding",
-            OBSERVED, r.text(), r.source, row["event_date"], "strong" if confirmed else "moderate",
+            OBSERVED, row["text"], r.source, row["event_date"],
+            "strong" if confirmed else "moderate",
             f"{why} R{read_text(r)[1:]}.", 2, ("labs", v["entry_id"]), key(row)))
     return findings, alerts
 

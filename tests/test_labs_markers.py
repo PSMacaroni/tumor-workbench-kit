@@ -309,6 +309,12 @@ def test_eln_3_months_12_then_8_percent_is_a_warning_not_failure():
     [a] = [x for x in labs.WORKBENCH.alerts(bcr([(91, 12.0), (140, 8.0)]))
            if x.key == "labs:BCR-ABL1:marker:ELN 3 months"]
     assert a.trust == "moderate" and "1 to 3 months later" in a.why_trust
+    assert "One recorded value, not confirmed:" in a.why_trust and "not yet" not in a.why_trust
+    assert "not confirmed as failure" in r["reason"]
+    late = row(bcr([(91, 11.0), (183, 11.0)]), "ELN 3 months")   # 92 days: outside 1-3 months
+    assert late["category"] == "warning" and late["confirmation"] == "broken"
+    waiting = row(bcr([(91, 12.0)]), "ELN 3 months")
+    assert waiting["confirmation"] == "pending" and "(none yet)" in waiting["reason"]
     failure = row(bcr([(91, 12.0), (140, 11.0)]), "ELN 3 months")
     assert failure["category"] == "failure" and len(failure["values"]) == 2
     assert row(bcr([(91, 12.0), (190, 11.0)]), "ELN 3 months")["category"] == "warning"
@@ -447,6 +453,63 @@ def test_ten_thousand_values_are_assessed_in_under_a_second():
     rows = labs_markers.assess(big)
     assert time.perf_counter() - t < 1.0 and [r["status"] for r in rows] == [
         "cannot be assessed", "not met"]
+
+
+# --- fix round 2 ---------------------------------------------------------------------------------
+
+def test_an_optimal_3_month_value_says_the_criteria_state_no_confirmation():
+    r = row(bcr([(91, 5.0)]), "ELN 3 months")
+    assert r["status"] == "met" and r["category"] == "optimal"
+    assert labs_markers.NO_CONFIRMATION in r["reason"]
+
+
+def test_a_new_line_with_no_value_yet_is_the_latest_window():
+    """PSA met and confirmed in line 1 (days 112 and 133); cabazitaxel starts line 2 on day 150
+    with no PSA since: line 1 moves to its dated key and raises no alert."""
+    first = after_decline((112, 6.0), (133, 6.5))
+    g = add_version(first, [course("Cabazitaxel", 150)], "v", now=NOW)
+    old, latest = [r for r in labs_markers.assess(g) if r["rule"].name == "PCWG3 PSA after decline"]
+    assert old["status"] == "met and confirmed" and not old["latest"]
+    assert latest["start"] == day(150) and latest["status"] == "not met"
+    assert "no value after the line's start to compare yet" in latest["reason"]
+    keys = [x.key for x in labs.WORKBENCH.findings(g) if ":marker:" in x.key]
+    assert keys == [f"labs:PSA:marker:PCWG3 PSA after decline:{day(0)}"]
+    assert not [a for a in labs.WORKBENCH.alerts(g) if ":marker:" in a.key]
+
+
+def test_the_castration_resistant_clause_is_left_out_where_the_cancer_names_it():
+    values = [(-7, 10), (85, 13)]
+    assert "does not say whether" in row(series("PSA", "prostate", values),
+                                         "PCWG3 PSA no decline")["text"]
+    for name in labs_markers.CRPC:
+        r = row(series("PSA", name, values), "PCWG3 PSA no decline")
+        assert "does not say whether" not in r["text"] and r["status"] == "met"
+
+
+def test_a_limit_left_out_is_counted_where_the_rule_uses_it():
+    f = ca125([(-7, 300), (28, 100), (56, 200), (63, 210)])
+    odd = replace(f, entries=tuple(replace(e, details={**e.details, "high": float("nan")})
+                                   if e.id == "e0002" else e for e in f.entries))
+    r = row(odd, "GCIG CA-125 A")
+    assert r["status"] == "cannot be assessed" and "1 limit of CA-125 left out" in r["reason"]
+
+
+def test_an_undated_value_is_counted_as_left_out():
+    f = add_version(after_decline((112, 6.0)), [replace(lab("PSA", 0, 9.0), date=None)], "v",
+                    now=NOW)
+    assert "1 value with no date left out" in row(f, "PCWG3 PSA after decline")["reason"]
+
+
+def test_the_pretreatment_value_is_given_with_its_date_and_age():
+    r = row(after_decline((112, 6.0), (133, 6.5)), "PCWG3 PSA after decline")
+    assert f"the pretreatment value is 10 ng/mL on {day(-7)}, 7 days before the line's start" in \
+        r["reason"]
+    assert "however long before" in labs_markers.START_SOURCE.cite
+
+
+def test_the_imwg_row_states_the_kits_two_readings():
+    text = labs_markers.RULES[7].text("multiple myeloma")
+    assert "lowest confirmed response value" in text and "a path of its own" in text
 
 
 def test_a_withdrawn_value_stops_counting_and_an_older_version_is_as_it_was():

@@ -194,11 +194,17 @@ def _window_rows(file, windows: list[dict], analytes: list[str]) -> list[dict]:
     def at(p):
         return f"{p['value']:g} on {show_date(file, p['date'])}" if p else ""
 
+    starts, _why = labs_kinetics.line_starts(file)
     out = []
     for w in windows:
+        running = [s for s in starts if s <= w["start"]]
+        line = ("" if w["start"] in starts else
+                f"within the line from {show_date(file, running[-1])}" if running
+                else "no line of therapy had started")
         for analyte, r in w["analytes"].items():
             if analyte in analytes and (r["baseline"] or r["nadir"] or r["after"]):
                 out.append({"Treatment": ui.esc(w["name"]),
+                            "Line of therapy": ui.esc(line),
                             "From": ui.code(show_date(file, w["start"])),
                             "To": ui.code(w["end"] if w["end"] == "ongoing"
                                           else show_date(file, w["end"])),
@@ -249,8 +255,10 @@ def _markers(file, analytes: list[str]) -> None:
                "clinician review. A marker rule is not a radiological finding. Reference: the "
                "value the rule compares with (the previous value, the nadir, the baseline or the "
                "upper limit). Event date: the first value that meets the rule. Met: one value "
-               "meets criteria that state no confirmation. Line from: the start of the line of "
-               "therapy the rule counts from; an earlier line is listed when it holds values. "
+               "meets criteria that state no confirmation. The rows count from the lines of "
+               "therapy (as the Treatment workbench reconstructs them, a drug given alongside "
+               "starting none), not from the treatment windows below. Line from: the start of "
+               "the line the rule counts from; an earlier line is listed when it holds values. "
                f"{ui.source(labs_markers.START_SOURCE)}")
     d = labs_markers.doubling_inputs(file)
     if d is None:
@@ -350,7 +358,10 @@ def render(file, store) -> None:
     st.markdown("#### Treatment windows")
     ui.table(_window_rows(file, windows, analytes), empty="No dated treatment with a value "
                                                          "around it in this file.")
-    st.caption(ui.source(labs_kinetics.BASELINE_SOURCE))
+    st.caption("A window opens at each treatment entry's start, drugs given alongside included, "
+               "and these windows give the CTCAE grade baselines; the marker rules count from "
+               "the lines of therapy instead, and Line of therapy names the line running when a "
+               f"window's start is not a line's start. {ui.source(labs_kinetics.BASELINE_SOURCE)}")
 
     st.markdown("#### CTCAE v5.0 grades")
     ui.table(_grade_rows(file, [r for r in grades if r["analyte"] in analytes]),

@@ -102,6 +102,7 @@ def test_the_marker_rules_block_on_the_synthetic_patients(tmp_path, monkeypatch)
     shown = text(run(tmp_path, monkeypatch, "SYN-BREAST-001"))
     block = shown.split("Marker rules")[1].split("Treatment windows")[0]
     assert "EGTM breast" in block and "met, not confirmed" in block
+    assert "drugs given alongside included" in shown and "count from the lines of" in block
     assert "second specimen within a month" in block and "not a radiological finding" in block
     crc = text(run(tmp_path, monkeypatch, "SYN-CRC-001"))
     assert "No marker rule is shipped for colorectal cancer" in crc and "PCWG3" in crc
