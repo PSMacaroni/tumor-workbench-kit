@@ -44,8 +44,11 @@ Otherwise the course name is read by the kit's one reader of drug names, `tumork
   course, whatever else it says ("pegfilgrastim on-body injector"). When every stated name is
   such a drug, the course name may still add an agent it names, but never an unread word, so a
   course called "Course 2" that states dexamethasone has no drug. The words left unread are
-  kept in the course's `unread` and named in the reason ("drugx in the course name was not read
-  as a drug"), and `drugs_from` then says "partly recognised in the name".
+  kept in the course's `unread` and said wherever the course is shown ("drugx in the course name
+  was not read as a drug"): in its line's reasons, also for a line the record states; in its
+  row of `durations` when it is in no line; and in a line's text when the line has no drug.
+  `drugs_from` then says "partly recognised in the name" when the name also gave an agent, and
+  "no drug name read" when it gave none.
 - Each part of the name the reader could not read is kept as one more drug name, so a drug the
   list does not hold is not lost.
 

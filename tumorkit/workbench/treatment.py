@@ -140,6 +140,13 @@ def _only_alongside(c: dict) -> str:
     return "" if c["drugs"] else ", ".join(d[:40] for d in c["alongside"])
 
 
+def _unread_note(c: dict) -> str:
+    """What is said, wherever course ``c`` is shown, about the words of its name that were left
+    unread (they are never a line's drug and never dropped without a word)."""
+    return (f"{', '.join(u[:40] for u in c['unread'])} in the course name was not read as a "
+            "drug: details.drugs states only drugs given alongside")
+
+
 def _name_note(c: dict, line: dict | None = None) -> str:
     """What a reason adds about how the drugs of course ``c``, and of the courses already in the
     compared ``line``, were read, or ""."""
@@ -150,8 +157,7 @@ def _name_note(c: dict, line: dict | None = None) -> str:
                     + (f" ({beside} is counted as given alongside)" if beside else "")
                     + ", so it was placed by its dates alone")
     if c["unread"]:
-        said.append(f"{', '.join(u[:40] for u in c['unread'])} in the course name was not read "
-                    "as a drug: details.drugs states only drugs given alongside")
+        said.append(_unread_note(c))
     unsure = [x["id"] for x in [c] + (line["courses"] if line else [])
               if x["drugs_from"] in (DRUGS_PARTLY, DRUGS_SPLIT)]
     if unsure:
@@ -244,6 +250,7 @@ def lines(file: PatientFile) -> list[dict]:
     for x in out:
         dated = [c["start"] for c in _own(x) if c["start"]]
         x["start"] = min(dated) if dated else None
+        x["reasons"] += [f"{c['id']}: {_unread_note(c)}" for c in x["courses"] if c["unread"]]
         x["drugs"] = list(dict.fromkeys(d for c in x["courses"] for d in c["drugs"]))
     unstated = [c for c in cs if c["line"] is None and c["start"]]
     mixed = bool(stated) and bool(unstated)
@@ -310,10 +317,11 @@ def _unplaced(file: PatientFile, ls: list[dict]) -> list[dict]:
     """The courses in none of the lines ``ls``, each with ``why``: no start date and no stated
     line (no rule can place it), or only drugs given alongside and no line to join."""
     placed = {c["id"] for x in ls for c in x["courses"]}
-    return [{**c, "why": NO_DATE if c["start"] is None else
-             f"names only {_only_alongside(c)}, counted as given alongside, and no line was "
-             "running at its start, so it starts no line: not placed in a line and left out of "
-             "the arithmetic"}
+    return [{**c, "why": (NO_DATE if c["start"] is None else
+                          f"names only {_only_alongside(c)}, counted as given alongside, and no "
+                          "line was running at its start, so it starts no line: not placed in a "
+                          "line and left out of the arithmetic")
+             + (f"; {_unread_note(c)}" if c["unread"] else "")}
             for c in courses(file) if c["id"] not in placed]
 
 
@@ -442,8 +450,10 @@ def _names(x: dict) -> str:
     if x["drugs"]:
         return ", ".join(d[:40] for d in x["drugs"])
     beside = list(dict.fromkeys(d[:40] for c in x["courses"] for d in c["alongside"]))
-    return "no drug named" + (f" ({', '.join(beside)}: counted as given alongside)"
-                              if beside else "")
+    unread = list(dict.fromkeys(u[:40] for c in x["courses"] for u in c["unread"]))
+    said = [f"{', '.join(beside)}: counted as given alongside"] if beside else []
+    said += [f"{', '.join(unread)}: in a course name, not read as a drug"] if unread else []
+    return "no drug named" + (f" ({'; '.join(said)})" if said else "")
 
 
 def _text(file: PatientFile, x: dict) -> str:

@@ -353,6 +353,16 @@ def test_stated_drugs_given_alongside_never_make_the_course_name_a_drug():
         ["letrozole"], "partly recognised in the name", ["drugx"])
     assert "drugx in the course name was not read as a drug" in \
         " ".join(treatment.lines(g)[0]["reasons"])
+    # and they are said wherever the course is shown: in a stated line, and in no line at all
+    stated = make(tx("Drugx", 0, drugs=["Dexamethasone"], line=1))
+    [line] = treatment.lines(stated)
+    assert "e0001: drugx in the course name was not read as a drug" in line["reasons"][0]
+    assert ("no drug named (dexamethasone: counted as given alongside; drugx: in a course name, "
+            "not read as a drug)") in treatment.findings(stated)[0].text
+    alone = make(tx("Drugx", 0, drugs=["Pegfilgrastim"]))
+    [row] = treatment.durations(alone)
+    assert "names only pegfilgrastim" in row["reasons"][0]
+    assert "drugx in the course name was not read as a drug" in row["reasons"][0]
 
 
 def test_a_course_with_no_drug_name_is_never_placed_silently():
