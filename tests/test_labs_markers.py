@@ -542,6 +542,7 @@ def test_the_rise_rule_and_the_marker_rule_match_an_odd_name_alike(name):
 
 
 def test_the_marker_table_has_no_line_column_without_a_line():
+    pytest.importorskip("streamlit")  # the page's module; the library-only run has no app extras
     from app.views import labs as view
 
     rows = view._marker_rows(breast([28, 44]), labs_markers.assess(breast([28, 44])))
