@@ -17,8 +17,8 @@ ABOUT = ("The record read as a history of the tumor. What a cited source observe
          "sample's purity is stated and the file gives the gene's copies.")
 REVIEW_HEAD = "For clinician review (observed changes a cited source links to a recorded class)"
 NOT_ALERTED = ("No alert is raised here for the lines below: each is a change in the gene that "
-               "is not read as the event, an observation another page calls, or one not first "
-               "seen after a drug of the row's class.")
+               "is not read as the event, a change whose first detection another page's rule "
+               "calls, or one not first seen after a drug of the row's class.")
 
 
 def _item(file, it: dict) -> None:
@@ -50,7 +50,7 @@ def _item(file, it: dict) -> None:
                        "Source": ui.esc(f"{a['source']['cite']}, PMID {a['source']['pmid']}")}
                       for a in it["against"]])
         for line in it["called_elsewhere"]:
-            st.caption(ui.esc(f"{line}: alerted there, not here."))
+            st.caption(ui.esc(f"{line}."))
         if it["watch"]:
             st.caption(ui.esc("The Sequencing page's watch list holds this gene under the same "
                               "drug class (" + "; ".join(it["watch"]) + ")."))

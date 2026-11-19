@@ -70,6 +70,12 @@ NESTING = Source(LITERATURE, "95% Wilson score interval (Wilson EB, J Am Stat As
 # from a VCF, Variant_Classification from a MAF), lower case
 LOSS = {"stop_gained", "frameshift_variant", "splice_acceptor_variant", "splice_donor_variant",
         "nonsense_mutation", "frame_shift_del", "frame_shift_ins", "splice_site"}
+# consequences that leave the protein as it is (Sequence Ontology and MAF terms), lower case
+SILENT = {"synonymous_variant", "silent", "intron_variant", "intron", "3_prime_utr_variant",
+          "5_prime_utr_variant", "3'utr", "5'utr", "upstream_gene_variant",
+          "downstream_gene_variant", "3'flank", "5'flank", "intergenic_variant", "igr",
+          "splice_region_variant", "stop_retained_variant", "start_retained_variant",
+          "non_coding_transcript_exon_variant", "rna"}
 KIND_TEXT = {"loss": "a truncating or splice-site change, or a stated deep deletion; whether it "
                      "removes the gene's function is not judged",
              "any": "a change that alters the protein",
@@ -149,14 +155,14 @@ def _statements(file: PatientFile) -> tuple[list[dict], list[str]]:
 
 
 def _marker_status(stmts: list[dict]) -> tuple:
-    """(value, conflict, the statements read, the earlier ones): the latest dated statements when
-    any is dated, else every undated one. Statements read that differ settle nothing."""
+    """(value, conflict, the statements read, the earlier ones): the latest dated statements and
+    every undated one (the profile's included: a profile field has no date of its own, and the
+    version that set it says when it was entered, not when the status was stated, so it cannot be
+    ordered against a report). An earlier dated statement is history. Statements read that
+    differ settle nothing."""
     dated = [s for s in stmts if s["date"]]
-    if dated:
-        last = max(s["date"] for s in dated)
-        read = [s for s in dated if s["date"] == last]
-    else:
-        read = stmts
+    last = max((s["date"] for s in dated), default=None)
+    read = [s for s in stmts if s["date"] is None or s["date"] == last]
     earlier = [s for s in stmts if s not in read]
     values = {s["value"] for s in read}
     value = next(iter(values)) if len(values) == 1 else None
@@ -212,25 +218,38 @@ def receptor_status(file: PatientFile) -> tuple[dict, dict, list[str]]:
 
 # --------------------------------------------------------------------------- observations
 
+def short(change) -> str:
+    """A protein change in one written form: brackets dropped ("p.(R552*)"), a stop written X or
+    Ter as ``*`` ("p.R552X", "p.R552Ter"); other text as it is, stripped."""
+    if not isinstance(change, str):
+        return ""
+    c = change.strip()
+    m = re.fullmatch(r"p\.\((.*)\)", c)
+    if m:
+        c = "p." + m.group(1)
+    return re.sub(r"^(p\.[A-Z][a-z]{0,2}\d+)(?:X|Ter)$", r"\1*", c)
+
+
 def change_effect(v: dict) -> str:
     """"loss" (nonsense, frameshift or canonical splice-site), "altering" (another change of the
     protein, or a coding change of unknown effect) or "silent" (synonymous, intronic outside the
-    splice site, untranslated, ``p.?``): from the stated consequence when it names one, else from
-    the change's own form."""
+    splice site, untranslated, ``p.?``): from the stated consequence when it names a known term,
+    else from the change's own form. A stop written ``*``, ``X`` or ``Ter``, in brackets or not
+    ("p.(R552*)"), is a stop."""
     from tumorkit.intake import variants  # the route's consequence lists: one place for them
 
-    change = v.get("change", "").strip() if isinstance(v.get("change"), str) else ""
+    change = short(v.get("change"))
     if change in ("", "p.?", "p.=") or re.fullmatch(r"p\.[A-Z*]\d+=", change):
         return "silent"
-    nonsense = bool(re.fullmatch(r"p\.[A-Z]\d+\*", change)) or (
+    nonsense = bool(re.fullmatch(r"p\.[A-Z][a-z]{0,2}\d+\*", change)) or (
         change.startswith("p.") and "fs" in change)
     splice = bool(re.match(r"c\.\*?-?\d+[+-][12](?!\d)", change))
     intronic = bool(re.match(r"c\.\*?-?\d+[+-]\d+", change)) and not splice
     said = v.get("consequence")
     cons = ({c.strip().lower() for c in said.split("&") if c.strip()}
             if isinstance(said, str) else set())
-    if cons:
-        altering = {c.lower() for c in variants.PROTEIN_ALTERING | variants.MAF_ALTERING}
+    altering = {c.lower() for c in variants.PROTEIN_ALTERING | variants.MAF_ALTERING}
+    if cons & (LOSS | altering | SILENT):  # a consequence that names a known term decides
         if cons & LOSS or (cons & altering and (nonsense or splice)):
             return "loss"
         return "altering" if cons & altering else "silent"
@@ -284,24 +303,63 @@ def _copy_number(file: PatientFile) -> dict:
     return out
 
 
-def called_elsewhere(file: PatientFile, series: list[dict]) -> dict:
-    """(gene, change) -> what another page's own rule calls it, whether or not that page's alert
-    is live today: the Sequencing page's "first seen in a later sample" (tissue and not-stated
-    samples after the first), the ctDNA page's "new" or "rising"."""
-    from tumorkit.workbench import ctdna, sequencing
+def first_detection(obs: list[dict]) -> list[dict]:
+    """The observations on the earliest date among dated ones: a change's first detection in
+    the file (an undated sample cannot be placed)."""
+    dated = [o for o in obs if is_date(o["date"])]
+    first = min((o["date"] for o in dated), default=None)
+    return [o for o in dated if o["date"] == first]
 
-    out: dict[tuple, str] = {}
+
+def _seq_later(file: PatientFile) -> dict:
+    """(gene, change) -> the first tissue or not-stated sample holding it, for each change the
+    Sequencing page's rule calls first seen in a later sample (seen after the first such
+    sample's date). Read here from ``sequencing.variants`` and ``FIRST_TYPES`` until that page's
+    own function for it is named to this one."""
+    from tumorkit.workbench import sequencing
+
     first = [e for e in dna.samples(file) if not dna.is_copy_number(e)
              and dna.sample_type(e) in sequencing.FIRST_TYPES]
-    if first and first[0].date:
-        for v in sequencing.variants(file, first):
-            if v["first_seen"] and v["first_seen"] > first[0].date:
-                out[(v["gene"], v["change"])] = (f"the Sequencing page calls it first seen in a "
-                                                 f"later sample ({_when(file, v['first_seen'])})")
-    for r in series:
-        if r["call"] in (ctdna.NEW, ctdna.RISING) and r["in_picture"]:
-            out.setdefault((r["gene"], r["change"]),
-                           f"the ctDNA page calls it {r['call']} on {_when(file, r['date'])}")
+    if not first or not first[0].date:
+        return {}
+    return {(v["gene"], v["change"]): v["entry_ids"][0] for v in sequencing.variants(file, first)
+            if v["first_seen"] and v["first_seen"] > first[0].date}
+
+
+def called_elsewhere(file: PatientFile, series: list[dict], drivers: dict,
+                     copy_number: dict) -> dict:
+    """(gene, change) -> the page whose own rule calls this change's first detection, in words.
+    Decided once, by the first detection: ctDNA's "new" on that draw, Sequencing's "first seen in
+    a later sample" for that sample, or Sequencing's copy-number rule for the gene's call (an
+    amplification or deep deletion of one of its genes of interest: ``sequencing._interest``
+    over ``genome.cn_results``). A later call by those pages, a rise among them, neither takes
+    this away nor gives it."""
+    from tumorkit.workbench import ctdna, genome, sequencing
+
+    calls = {(r["entry_id"], r["gene"], r["change"]): r["call"] for r in series}
+    later = _seq_later(file)
+    out: dict[tuple, str] = {}
+    for obs in drivers.values():
+        groups: dict[tuple, list] = {}
+        for o in obs:
+            groups.setdefault((o["gene"], o["change"]), []).append(o)
+        for (g, c), same in groups.items():
+            for o in first_detection(same):
+                if o["page"] == "ctDNA" and calls.get((o["entry_id"], g, c)) == ctdna.NEW:
+                    out[(g, c)] = (f"the ctDNA page called it new on {_when(file, o['date'])}, "
+                                   "so it is that page's to alert (its alert shows while that "
+                                   "draw is the latest)")
+                elif o["page"] == "Sequencing" and later.get((g, c)) == o["entry_id"]:
+                    out[(g, c)] = (f"the Sequencing page calls it first seen in a later sample "
+                                   f"({_when(file, o['date'])}), so it is that page's to alert")
+    if copy_number:
+        interest = sequencing._interest(file)  # its own function for the genes its rule alerts
+        for gene, r in genome.cn_results(file).items():
+            if gene in interest and gene in copy_number:
+                for call in {t["call"] for t in r["stand"]} & {2, -2}:
+                    out[(gene, genome.CALLS[call])] = (
+                        f"the Sequencing page's copy-number rule alerts {gene} "
+                        f"{genome.CALLS[call]}, so it is that page's to alert")
     return out
 
 
@@ -346,9 +404,10 @@ def context(file: PatientFile) -> dict:
     series = ctdna.series(file)
     receptors, receptor_from, receptor_notes = receptor_status(file)
     first = _first_site(file)
+    drivers, cn = _observations(file, series), _copy_number(file)
     return {"receptors": receptors, "receptor_from": receptor_from,
-            "receptor_notes": receptor_notes, "drivers": _observations(file, series),
-            "copy_number": _copy_number(file), "called_elsewhere": called_elsewhere(file, series),
+            "receptor_notes": receptor_notes, "drivers": drivers, "copy_number": cn,
+            "called_elsewhere": called_elsewhere(file, series, drivers, cn),
             "treatments": _treatments(file, first), "first_metastasis": first}
 
 
@@ -374,25 +433,54 @@ def _kind(row: dict) -> str:
     return "named" if isinstance(fits, tuple) else str(fits)
 
 
-def _sorted(row: dict, ctx: dict) -> tuple[list[dict], list[dict]]:
-    """(the row's events, the lines for review): each observation of the row's genes and each
-    stated copy-number call, judged by the row's own rule (``fits``, ``with``, ``cn``)."""
-    events, review = [], []
-    fits = row.get("fits")
+def _sorted(row: dict, ctx: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    """(the row's events, the lines for review, the partner changes the event needs beside it):
+    each observation of the row's genes and each stated copy-number call, judged by the row's own
+    rule (``fits``, ``with``, ``cn``)."""
+    events, review, partners = [], [], []
+    fits, partner = row.get("fits"), row.get("with") or ()
     if fits is not None:
-        partner = row.get("with")
-        has_partner = not partner or any(o["change"] in partner for g in row["genes"]
-                                         for o in ctx["drivers"].get(g, ()))
         for g in row["genes"]:
             for o in ctx["drivers"].get(g, ()):
+                if short(o["change"]) in partner:
+                    partners.append(o)
+                    continue
                 event = (fits == "any" or (fits == "loss" and o["effect"] == "loss")
-                         or (isinstance(fits, tuple) and o["change"] in fits and has_partner))
+                         or (isinstance(fits, tuple) and short(o["change"]) in fits))
                 (events if event else review).append(o)
+        if partner and not partners:  # the compound event needs its partner in the file
+            review, events = events + review, []
     for g, calls in row.get("cn", {}).items():
         events += [o for o in ctx["copy_number"].get(g, ()) if o["call"] in calls]
     for g, calls in row.get("cn_review", {}).items():
         review += [o for o in ctx["copy_number"].get(g, ()) if o["call"] in calls]
-    return events, review
+    return events, review, partners
+
+
+def _groups(obs: list[dict]) -> dict[tuple, list[dict]]:
+    out: dict[tuple, list] = {}
+    for o in obs:
+        out.setdefault((o["gene"], o["change"]), []).append(o)
+    return out
+
+
+def _timed(events: list[dict], under: list[dict]) -> tuple[list, list, list]:
+    """(after, before, untimed): the events split by their first detection against the earliest
+    matching course start. A sample on the start day is the baseline, so before. A row with no
+    drug class takes every event as it is."""
+    if not under:
+        return events, [], []
+    starts = [t["date"] for t in under if t["date"]]
+    after, before, untimed = [], [], []
+    for same in _groups(events).values():
+        first = first_detection(same)
+        if not first or not starts:
+            untimed += same
+        elif first[0]["date"] > min(starts):
+            after += same
+        else:
+            before += same
+    return after, before, untimed
 
 
 def _applies(against: dict, under: list[dict]) -> bool | None:
@@ -411,20 +499,24 @@ def _obs_text(file: PatientFile, o: dict) -> str:
             f"({_when(file, o['date'])})")
 
 
-def _cited(o: dict) -> str:
-    """An observation by its page and entry: what a hypothesis rests on."""
-    return f"{o['gene']} {o['change']}, observed ({o['page']}, {o['entry_id']})"
+def _cited(obs: list[dict], k: int = 5) -> str:
+    """Observations by their page and entries, each change once: what a hypothesis rests on
+    ("RB1 p.R552*, observed (Sequencing, e0002, e0005; ctDNA, e0007)")."""
+    out = []
+    for (g, c), same in list(_groups(obs).items())[:k]:
+        pages: dict[str, list] = {}
+        for o in same:
+            pages.setdefault(o["page"], []).append(o["entry_id"])
+        out.append(f"{g} {c}, observed ("
+                   + "; ".join(f"{p}, {', '.join(dict.fromkeys(ids))}" for p, ids in pages.items())
+                   + ")")
+    return "; ".join(out)
 
 
-def _acquired(events: list[dict], under: list[dict]) -> list[dict]:
-    """The first observation of each event whose first dated observation is in a sample taken
-    after a matching course began (a sample on the start day is the baseline): a change seen
-    before the drug is not acquired under it. Copy number is the Sequencing page's to alert."""
-    first: dict[tuple, dict] = {}
-    for o in sorted((o for o in events if is_date(o["date"])), key=lambda o: o["date"]):
-        first.setdefault((o["gene"], o["change"]), o)
-    return [o for o in first.values() if not o.get("copy_number")
-            and any(t["date"] and o["date"] > t["date"] for t in under)]
+def _acquired(after: list[dict]) -> list[dict]:
+    """The first detection of each event first seen after a matching course began: the
+    observation an alert would open."""
+    return [first_detection(same)[0] for same in _groups(after).values()]
 
 
 def _civic(file: PatientFile, row: dict) -> list[dict]:
@@ -467,25 +559,44 @@ def _receptor_change(file: PatientFile, marker: str) -> str:
                      for c in said)
 
 
-def _status(file: PatientFile, row: dict, events: list, review: list, ctx: dict) -> str:
-    """What the row rests on in this file, without the observation's sample and date: those are
-    the observation's own claim, on its page."""
+def _near(row: dict, ctx: dict) -> list[dict]:
+    """The changes in the genes of a row that reads nothing as its event (``fits`` None)."""
+    if row.get("fits") is not None:
+        return []
+    return [o for g in row["genes"] for o in ctx["drivers"].get(g, ())]
+
+
+def _status(file: PatientFile, row: dict, s: dict, ctx: dict) -> str:
+    """What the row rests on in this file. It names each observation by its page and entries,
+    and gives a date only where the timing decides that a change is not the event: the
+    observation's sample and date are its own claim, on its page."""
     parts = []
-    if events:
-        parts.append("rests on " + "; ".join(_cited(o) for o in events[:5])
-                     + f": {KIND_TEXT.get(_kind(row), REVIEW)}")
-    if review:
-        parts.append("a change in the gene: " + "; ".join(_cited(o) for o in review[:5])
-                     + f"; {REVIEW}")
+    mutations = [o for o in s["after"] if not o.get("copy_number")]
+    calls = [o for o in s["after"] if o.get("copy_number")]
+    if mutations:
+        parts.append(f"rests on {_cited(mutations)}: {KIND_TEXT.get(_kind(row), REVIEW)}")
+    if calls:
+        parts.append(f"rests on {_cited(calls)}: a copy-number call the row names, as the file "
+                     "states it")
+    for same in _groups(s["before"]).values():
+        day = first_detection(same)[0]["date"]
+        parts.append(f"{_cited(same)}: seen on {_when(file, day)}, before the course began (a "
+                     "sample on its first day is the baseline): not the event this row describes")
+    if s["untimed"]:
+        parts.append(f"{_cited(s['untimed'])}: whether it was first seen after the course began "
+                     "is not known (an undated sample, or a course with no start date)")
+    if s["partners"]:
+        parts.append(f"the activating change the row needs beside it: {_cited(s['partners'])}")
+    if s["review"]:
+        parts.append(f"a change in the gene: {_cited(s['review'])}; {REVIEW}")
     if row.get("fits") is None:
         changed = _receptor_change(file, row["receptor"]) if row.get("receptor") else ""
         if changed:
             parts.append(changed)
         else:
-            near = [o for g in row["genes"] for o in ctx["drivers"].get(g, ())][:5]
+            near = s["near"]
             parts.append(f"not read from the record: {row['not_read']}"
-                         + (f" (changes in its genes: {'; '.join(_cited(o) for o in near)})"
-                            if near else ""))
+                         + (f" (changes in its genes: {_cited(near)})" if near else ""))
     return "; ".join(parts) or "nothing in this file is read as this event"
 
 
@@ -522,17 +633,21 @@ def hypotheses(file: PatientFile) -> dict:
         elif row["under"] and not under:
             reason = (f"needs a recorded {' or '.join(row['under'])}; "
                       + ("no treatment recorded, and none is assumed" if not rx else
-                         "no course of this file is one"))
+                         "no course names a drug of this class"))
         elif row["needs"] and not need:
             reason = f"needs an observed {' or '.join(row['needs'])} change; none in this file"
         if reason:
             skipped.append({"id": row["id"], "event": row["event"], "reason": reason})
             continue
-        events, review = _sorted(row, ctx)
+        events, review, partners = _sorted(row, ctx)
+        after, before, untimed = _timed(events, under)
+        s = {"after": after, "before": before, "untimed": untimed, "review": review,
+             "partners": partners, "near": _near(row, ctx)}
+        shown = after + before + untimed + partners + review + s["near"]
         why = [f"{', '.join(t['agents'][:4]) or t['name'][:40]} "
                f"({', '.join(c for c in t['classes'] if c in row['under'])}) recorded from "
                f"{_when(file, t['date'])}, {t['setting']}" for t in under]
-        why += [f"observed {_obs_text(file, o)}" for o in (events + review)[:5]]
+        why += [f"observed {_obs_text(file, o)}" for o in shown[:5]]
         why += [f"{_wanted({k: want})}: {src[k]}" if rec.get(k) is not None else
                 f"applies if {_wanted({k: want})}: {src.get(k) or 'not stated'}"
                 for k, want in row["subtype"].items()]
@@ -541,16 +656,17 @@ def hypotheses(file: PatientFile) -> dict:
         against = [{**a, "source": table.source(a["source"]), "applies_here": _applies(a, under)}
                    for a in row["against"]]
         lead = next((e for e in support if e["frequency"] != table.NOT_STATED), support[0])
-        score = 2 * bool(under) + bool(need or events) + (sub == "met")
+        score = 2 * bool(under) + bool(need or after) + (sub == "met")
         latest = max((t["date"] for t in under if t["date"]), default="")
         called = ctx["called_elsewhere"]
-        elsewhere = [f"{o['gene']} {o['change']}: {called[(o['gene'], o['change'])]}"
-                     for o in events if (o["gene"], o["change"]) in called]
+        elsewhere = [f"{g} {c}: {called[(g, c)]}" for g, c in _groups(after) if (g, c) in called]
         ranked.append(((score, latest), (row["strength"], n), {
             "id": row["id"], "key": f"evo:{row['id']}", "event": row["event"],
             "genes": row["genes"], "evidence": HYPOTHESIS,
-            "status": _status(file, row, events, review, ctx), "seen": events,
-            "review": review, "seen_after": _acquired(events, under), "under": under,
+            "status": _status(file, row, s, ctx), "seen": after, "before": before,
+            "untimed": untimed, "partners": partners, "near": s["near"],
+            "entry_ids": list(dict.fromkeys(o["entry_id"] for o in shown)),
+            "review": review, "seen_after": _acquired(after) if under else [], "under": under,
             "classes": row["under"], "subtype": sub, "kind": _kind(row),
             "why": why or [f"applies to any {file.cancer[:40]} cancer in this table"],
             "seen_as": row["seen_as"], "found_by": row["found_by"], "setting": row["setting"],
@@ -783,8 +899,7 @@ def findings(file: PatientFile) -> list[Finding]:
             it["key"], f"{it['event']} (a hypothesis from {it['support'][0]['source']['cite']} "
                        f"and others): {it['status']}. Would be seen in the record as "
                        f"{it['seen_as']}. For clinician review.", HYPOTHESIS, "evolution",
-            tuple(dict.fromkeys([t["entry_id"] for t in it["under"]]
-                                + [o["entry_id"] for o in it["seen"] + it["review"]])),
+            tuple(dict.fromkeys([t["entry_id"] for t in it["under"]] + it["entry_ids"])),
             {"why": it["why"], "sources": _cites(it, 9), "frequency": it["frequency"],
              "strength": it["strength"]}))
     for e in (x for x in dna.samples(file) if not dna.is_copy_number(x)):
@@ -821,10 +936,12 @@ def findings(file: PatientFile) -> list[Finding]:
 
 
 def alerts(file: PatientFile) -> list[Alert]:
-    """One alert per observation across the app: an event of a raised row (by the row's own
-    rule) first seen in a sample taken after a drug of the row's class began, that no other
-    page's rule calls (Sequencing's "first seen in a later sample", ctDNA's "new" or "rising"),
-    whether or not that page's alert is live today."""
+    """An event of a raised row (by the row's own rule) whose first detection is in a sample
+    taken after a drug of the row's class began, unless another page's own rule calls that first
+    detection (``called_elsewhere``: ctDNA's "new", Sequencing's "first seen in a later sample",
+    Sequencing's copy-number rule). Decided by the first detection, so a later call on another
+    page (a rise) neither takes this alert away nor gives it; each change is alerted once
+    here."""
     hs = hypotheses(file)
     if hs["context"] is None:
         return []
@@ -846,10 +963,11 @@ def alerts(file: PatientFile) -> list[Alert]:
                 f"class: {it['event']} ({it['support'][0]['source']['cite']} and others); for "
                 "clinician review",
                 HYPOTHESIS, "an observed change that fits the row's event by its own rule, first "
-                "seen in a sample taken after a drug of the row's class began, that no other "
-                "page calls", Source(LITERATURE, _cites(it)), o["date"],
-                "moderate" if strong else "weak",
-                (f"{KIND_TEXT['loss']}; " if it["kind"] == "loss" else "")
+                "detected in a sample taken after a drug of the row's class began, whose first "
+                "detection no other page's rule calls", Source(LITERATURE, _cites(it)),
+                o["date"], "moderate" if strong else "weak",
+                ("a copy-number call as the file states it; " if o.get("copy_number") else
+                 f"{KIND_TEXT['loss']}; " if it["kind"] == "loss" else "")
                 + f"evidence from {it['strength']}"
                 + ("" if it["subtype"] in ("met", "none required") else
                    "; the receptor status this row needs is not settled in this file"),
@@ -864,8 +982,11 @@ def summary(file: PatientFile) -> dict:
                 "lines": hs["notes"], "count": 0}
     items = hs["items"]
     seen = sum(bool(it["seen"]) for it in items)
+    early = sum(bool(it["before"]) and not it["seen"] for it in items)
     return {"headline": f"{count(len(items), 'hypothesis', 'hypotheses')} from the literature, "
-                        f"{seen} resting on an observed change that fits the event",
+                        f"{seen} resting on an observed change that fits the event"
+                        + (f", {early} with the change seen before the course began"
+                           if early else ""),
             "lines": [f"{it['event']}: {it['status'][:120]}" for it in items[:3]],
             "count": len(items)}
 

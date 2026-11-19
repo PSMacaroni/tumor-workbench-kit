@@ -231,8 +231,7 @@ def test_statements_read_together_that_disagree_settle_nothing():
 
 def test_a_dated_change_is_history_not_a_disagreement():
     f = make(doc("2024-01-05", ("ER", "positive"), ("PR", "positive")),
-             doc("2025-06-01", ("ER", "negative"), ("PR", "negative")),
-             biomarkers={"ER": "positive"})
+             doc("2025-06-01", ("ER", "negative"), ("PR", "negative")))
     ctx = ev.context(f)
     assert ctx["receptors"]["HR"] is False  # the latest dated statements
     assert any("history" in n and "latest dated statement is read" in n
@@ -240,6 +239,17 @@ def test_a_dated_change_is_history_not_a_disagreement():
     by = {it["id"]: it for it in ev.hypotheses(f)["items"]}
     assert "the Documents page lists ER changing from positive" in by["er-loss"]["status"]
     assert ev.alerts(f) == []
+
+
+def test_an_undated_profile_against_a_dated_report_is_a_disagreement():
+    f = make(rx("letrozole", "2025-01-10"), seq("2025-06-01", ("ESR1", "p.Y537S", 50, 200)),
+             doc("2024-03-06", ("ER", "positive")), biomarkers={"ER": "negative"})
+    ctx = ev.context(f)
+    assert ctx["receptors"]["HR"] is None
+    assert ctx["receptor_from"]["HR"] == "conflicting statements"
+    it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "esr1-ai")
+    assert it["subtype"] == "unknown"
+    assert all(a.trust == "weak" for a in ev.alerts(f))
 
 
 def test_receptor_names_as_a_form_or_a_report_gives_them():
@@ -401,7 +411,9 @@ def test_a_plasma_variant_ctdna_calls_new_stays_ctdnas_at_every_version():
     for n in (2, 3, 4, 5):
         assert ev.alerts(f.at(n)) == [], n
     it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "rb1-cdk46")
-    assert it["seen"] and "the ctDNA page calls it new" in it["called_elsewhere"][0]
+    assert it["called_elsewhere"] == [
+        "RB1 p.R552*: the ctDNA page called it new on 2025-06-01, so it is that page's to alert "
+        "(its alert shows while that draw is the latest)"]  # once, not once per draw
     # with no earlier informative draw, ctDNA's first call is "detected", not new: alerted here
     g = make(rx("palbociclib", "2025-03-01"),
              seq("2025-06-01", ("RB1", "p.R552*", 30, 1000), sample="P1", sample_type="plasma",
@@ -438,23 +450,123 @@ def test_a_row_with_a_drug_class_is_never_raised_without_a_course_of_it():
     assert "no treatment recorded, and none is assumed" in skipped["rb1-cdk46"]
 
 
-def test_no_change_is_alerted_by_two_workbenches():
-    """Across every registered workbench, one alert per (gene, change)."""
+TRACK = {"tracked": [{"gene": "RB1", "change": "p.R552*"}], "detection_limit": 0.005}
+
+
+def plasma(day, alt, name):
+    variants = [("RB1", "p.R552*", alt, 1000)] if alt else []
+    return seq(day, *variants, sample=name, sample_type="plasma", **TRACK)
+
+
+def walk(*steps):
+    """A file built version by version: palbociclib, then each step's entries."""
+    f = make(rx("palbociclib", "2025-03-01"), biomarkers={"ER": "positive"})
+    for e in steps:
+        f = add_version(f, [e], "step", now=NOW)
+    return f
+
+
+def test_walk_one_detected_then_rising_then_stable():
+    """Evolution alerts the first plasma detection at every version; ctDNA adds its rise."""
+    from tumorkit.workbench import ctdna
+    f = walk(plasma("2025-04-01", 10, "P1"), plasma("2025-06-01", 30, "P2"),
+             plasma("2025-08-01", 30, "P3"))
+    for n, rising in ((3, False), (4, True), (5, False)):
+        at = f.at(n)
+        assert [a.key for a in ev.alerts(at)] == ["evo:rb1-cdk46:RB1:p.R552*"], n
+        assert ev.alerts(at)[0].opens[1] == f.entries[1].id  # the first detection, P1
+        live = {a.key.split(":")[3] for a in ctdna.alerts(at) if a.key.startswith("ctdna:RB1")}
+        assert ("rising" in live) is rising, n
+
+
+def test_walk_two_tissue_then_plasma_then_tissue():
+    """Tissue before the drug without the change, a first plasma detection ctDNA does not call
+    new, then later tissue with it: evolution alerts from the plasma detection on."""
+    from tumorkit.workbench import sequencing
+    f = walk(seq("2025-02-01", ("TP53", "p.R175H", 100, 400), sample="T0"),
+             seq("2025-05-01", ("RB1", "p.R552*", 20, 1000), sample="P1", sample_type="plasma",
+                 detection_limit=0.005),
+             seq("2025-09-01", ("RB1", "p.R552*", 120, 400), sample="T2"))
+    assert ev.alerts(f.at(3)) == []
+    for n in (4, 5):
+        assert [a.key for a in ev.alerts(f.at(n))] == ["evo:rb1-cdk46:RB1:p.R552*"], n
+    assert any(s["gene"] == "RB1" for s in sequencing.first_seen_later(f))  # its own call too
+
+
+def test_a_change_sampled_before_the_course_is_not_the_event():
+    f = make(rx("palbociclib", "2025-03-01"), seq("2025-02-01", ("RB1", "p.R552*", 120, 400)),
+             biomarkers={"ER": "positive"})
+    it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "rb1-cdk46")
+    assert it["seen"] == [] and it["review"] == [] and it["before"]
+    assert ("seen on 2025-02-01, before the course began (a sample on its first day is the "
+            "baseline): not the event this row describes") in it["status"]
+    finding = next(x for x in ev.findings(f) if x.key == "evo:rb1-cdk46")
+    assert "before the course began" in finding.text and f.entries[1].id in finding.entry_ids
+    assert ", 1 with the change seen before the course began" in ev.summary(f)["headline"]
+
+
+def test_a_copy_number_event_sequencing_does_not_alert_is_alerted_here():
+    def cn(drug, gene, call):
+        return make(rx(drug, "2025-03-01"),
+                    seq("2025-09-01", copy_number=[{"gene": gene, "copies": None, "call": call}],
+                        ploidy=2.0), biomarkers={"ER": "positive"})
+    assert [a.key for a in ev.alerts(cn("palbociclib", "FAT1", -2))] == [
+        "evo:fat1-cdk46:FAT1:deep deletion"]
+    assert [a.key for a in ev.alerts(cn("letrozole", "FGF3", 2))] == [
+        "evo:fgfr-endocrine:FGF3:amplification"]
+    pten = cn("alpelisib", "PTEN", -2)  # a breast pathway gene: the Sequencing page's
+    it = next(i for i in ev.hypotheses(pten)["items"] if i["id"] == "pten-loss")
+    assert ev.alerts(pten) == [] and "copy-number rule alerts PTEN" in it["called_elsewhere"][0]
+    fgfr = next(i for i in ev.hypotheses(cn("letrozole", "FGF3", 2))["items"]
+                if i["id"] == "fgfr-endocrine")
+    assert "a copy-number call the row names" in fgfr["status"] and "not judged" not in \
+        fgfr["status"]
+
+
+def test_written_forms_of_a_stop_and_unknown_consequences():
+    for change, cons in (("p.R552Ter", ""), ("p.(R552*)", ""), ("p.R552X", ""),
+                         ("p.(K6fs)", ""), ("p.R552*", "nonsense")):
+        assert ev.change_effect({"change": change, "consequence": cons}) == "loss", change
+    assert ev.change_effect({"change": "p.Y537S", "consequence": "missense"}) == "altering"
+    assert ev.change_effect({"change": "p.(Y537S)", "consequence": ""}) == "altering"
+
+
+def test_a_row_names_what_it_reads_in_its_entry_ids_and_once_per_change():
+    f = make(rx("letrozole", "2025-01-10"),
+             seq("2025-02-01", ("ESR1", "p.Y537S", 50, 200), sample="S1"),
+             seq("2025-06-01", ("ESR1", "p.Y537S", 70, 200), sample="S2"),
+             biomarkers={"ER": "positive"})
+    ids = [e.id for e in f.entries if e.kind == "sequencing"]
+    by = {x.key: x for x in ev.findings(f)}
+    for key in ("evo:metastatic-drivers", "evo:esr1-fusion"):
+        assert set(ids) <= set(by[key].entry_ids), key
+        assert by[key].text.count("ESR1 p.Y537S") == 1
+        assert f"(Sequencing, {ids[0]}, {ids[1]})" in by[key].text
+
+
+def test_the_f404_partner_is_named_as_the_change_the_row_needs():
+    f = make(rx("fulvestrant", "2025-03-01"),
+             seq("2025-09-01", ("ESR1", "p.F404L", 100, 400), ("ESR1", "p.Y537S", 90, 400)),
+             biomarkers={"ER": "positive"})
+    it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "esr1-f404")
+    assert "the activating change the row needs beside it: ESR1 p.Y537S" in it["status"]
+    assert "a change in the gene" not in it["status"]
+
+
+def test_a_course_with_no_drug_read_does_not_overclaim():
+    f = make(rx("Study drug X", "2025-03-01", line=1), biomarkers={"ER": "positive"})
+    skipped = {s["id"]: s["reason"] for s in ev.hypotheses(f)["not_raised"]}
+    assert skipped["rb1-cdk46"].endswith("no course names a drug of this class")
+
+
+def test_no_first_detection_is_alerted_by_evolution_and_by_the_page_that_owns_it():
+    """Over every registered workbench: each evolution alert opens the change's first detection,
+    and the page that owns such a detection does not call it (Sequencing's first seen in a later
+    sample, ctDNA's new on that draw, Sequencing's copy-number alert for that gene and call)."""
     from tumorkit import workbench
+    from tumorkit.workbench import ctdna, genome, sequencing
 
-    def gene_change(wb: str, key: str):
-        p = key.split(":")
-        if wb == "sequencing" and p[-1] == "new" and len(p) == 4:
-            return p[1], p[2]
-        if wb == "ctdna" and p[1] == "trigger":
-            return p[2], p[3]
-        if wb == "ctdna" and len(p) >= 4 and p[1] not in ("ch", "shedding", "mr"):
-            return p[1], p[2]
-        if wb == "evolution":
-            return p[2], p[3]
-        return None
-
-    track = {"tracked": [{"gene": "RB1", "change": "p.R552*"}], "detection_limit": 0.005}
+    track = TRACK
     probes = [
         every_row(),
         make(rx("letrozole + palbociclib", "2025-01-10"),
@@ -468,15 +580,33 @@ def test_no_change_is_alerted_by_two_workbenches():
         make(rx("palbociclib", "2025-03-01"), seq("2025-02-01", ("TP53", "p.R175H", 100, 400)),
              seq("2025-09-01", ("RB1", "p.R552*", 120, 400), sample="S2"),
              biomarkers={"ER": "positive"}),
+        walk(plasma("2025-04-01", 10, "P1"), plasma("2025-06-01", 30, "P2")),
+        make(rx("palbociclib", "2025-03-01"),
+             seq("2025-09-01", copy_number=[{"gene": "FAT1", "copies": None, "call": -2},
+                                            {"gene": "PTEN", "copies": None, "call": -2}],
+                 ploidy=2.0), biomarkers={"ER": "positive"}),
     ] + synthetic.build()
+    checked = 0
     for f in probes:
-        by: dict = {}
-        for key, wb in workbench.load_all().items():
-            for a in wb.alerts(f):
-                gc = gene_change(key, a.key)
-                if gc:
-                    by.setdefault(gc, set()).add(key)
-        assert all(len(w) == 1 for w in by.values()), (f.id, by)
+        alerts = {key: wb.alerts(f) for key, wb in workbench.load_all().items()}
+        later = {(s["gene"], s["change"], s["entry_id"]) for s in sequencing.first_seen_later(f)}
+        new = {(r["entry_id"], r["gene"], r["change"]) for r in ctdna.series(f)
+               if r["call"] == ctdna.NEW}
+        cn_alerted = {tuple(a.key.split(":")[2:4]) for a in alerts["sequencing"]
+                      if a.key.startswith("seq:cn:")}
+        obs = ev.context(f)["drivers"] if f.cancer in table.TABLE else {}
+        for a in alerts.get("evolution", []):
+            _, _, g, c = a.key.split(":", 3)
+            entry = a.opens[1]
+            if c in genome.CALLS.values():  # a copy-number event
+                call = next(k for k, v in genome.CALLS.items() if v == c)
+                assert (g, str(call)) not in cn_alerted, (f.id, a.key)
+            else:
+                first = ev.first_detection([o for o in obs.get(g, ()) if o["change"] == c])
+                assert entry in {o["entry_id"] for o in first}, (f.id, a.key)
+                assert (g, c, entry) not in later and (entry, g, c) not in new, (f.id, a.key)
+            checked += 1
+    assert checked >= 10
 
 
 def test_an_observation_another_page_alerts_is_not_alerted_here():

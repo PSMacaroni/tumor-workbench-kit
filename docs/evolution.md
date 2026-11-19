@@ -25,8 +25,8 @@ why. Clonal order and cell fractions work for every cancer.
 | Treatments, with drugs and classes | `treatment.courses(file)`, then `tumorkit.drugs.classes` for each drug. A brand ("Femara") or a regimen acronym ("AC") reads as it does on the Treatment page |
 | Receptor status | the profile's `biomarkers` and the documents workbench's facts (`documents.facts`, `documents.within`, `documents.changes`). Names are read as a form or a report gives them ("ER status", "Estrogen receptor", "HER2/neu", "Hormone receptor": `MARKER_NAMES`). Per marker the latest dated statement is read, and an earlier one that differs is history, said in the note. Statements read together that differ (the same date, or undated, the profile included) settle nothing, and the note names each. A fact one report states with two values is not stated. A group is positive when any member is stated positive, negative when every member is (breast: hormone receptor = ER, PR, or a hormone-receptor statement; HER2 = HER2) |
 | Observed changes | every active sequencing entry's variants. A plasma variant counts only where `ctdna.series` calls it detected and informative and in the tumor's picture. A synonymous, intronic (outside the canonical splice site), untranslated or `p.?` change is left out |
-| Copy-number events | `genome.landscape`, only calls the file states or 0 copies. A call made by rule from copies and ploidy is an inference, so it does not count as seeing an event. Copy number is never alerted here: the Sequencing page alerts amplifications and deep deletions |
-| What other pages call | Sequencing's rule (a variant first seen after the first tissue or not-stated sample, through `sequencing.variants`) and ctDNA's calls (`new`, `rising` in `ctdna.series`) |
+| Copy-number events | `genome.landscape`, only calls the file states or 0 copies. A call made by rule from copies and ploidy is an inference, so it does not count as seeing an event. A stated call alerts here unless the Sequencing page's copy-number rule alerts that gene's call (its genes of interest: the breast pathway genes, genes with a sequenced variant, genes of evidence entries) |
+| What other pages call, at a change's first detection | Sequencing's "first seen in a later sample" rule (a variant first seen after the first tissue or not-stated sample, read here through `sequencing.variants` and `FIRST_TYPES` until that page's own function is named), ctDNA's `new` in `ctdna.series` for that draw, and Sequencing's copy-number rule |
 | Setting of a course | before or after the first new site recorded on imaging (`read.new_sites`), and the course's stated intent ("adjuvant") |
 | Purity, copies, intervals, cell fractions | `genome.allele_fractions` and `genome.cn_match`: the entry's own purity and copies, else the copy-number test of the same sample on the same date. These call `tumorkit.dna.wilson`, `clonal_range` and `ccf` |
 | Plasma calls | `ctdna.series`. A plasma point keeps the ctDNA page's call ("not found (no detection limit stated)" is never shown as "not detected") and its informative flag |
@@ -47,15 +47,26 @@ the file's changes by its own rule (`fits`):
 
 An alert is raised only when all of these hold:
 
-1. The observation is the row's event by that rule, and it is not copy number.
-2. Its first observation is in a sample taken after a recorded drug of the row's class began. A
-   sample on the drug's start day is the baseline.
-3. No other page's own rule calls it, whether or not that page's alert is live today: Sequencing's
-   "first seen in a later sample", ctDNA's "new" or "rising". A watch-list row alone suppresses
-   nothing; the item names it.
+1. The observation is the row's event by that rule: a change, or a copy-number call the file
+   states.
+2. Its first detection in the file (the earliest dated sample holding it; for plasma, detected
+   and informative by the ctDNA page) is in a sample taken after a recorded drug of the row's
+   class began. A sample on the drug's start day is the baseline. A change first seen before the
+   course is not the event: the item says "seen on DATE, before the course began", and the
+   summary counts it apart.
+3. No other page's own rule calls that first detection: ctDNA's "new" on that draw, Sequencing's
+   "first seen in a later sample" for that sample, or Sequencing's copy-number rule (an
+   amplification or deep deletion of one of its genes of interest, read with its own
+   `sequencing._interest` over `genome.cn_results`). A watch-list row alone suppresses nothing;
+   the item names it.
 
-So what is left for this page is the change first seen after the drug with no earlier sample to
-compare, for example tissue ESR1 Y537S after an aromatase inhibitor, which no other page alerts.
+Who alerts a change is decided once, by its first detection. Later calls by other pages never
+take evolution's alert away and never give it one. A later rise that ctDNA alerts is another
+event, and both alerts may stand, so an alert does not move between pages as versions are added.
+What is left for this page is the change first seen after the drug that no other page calls at
+its first detection, for example tissue ESR1 Y537S after an aromatase inhibitor, a first plasma
+detection that ctDNA calls "detected" (no earlier informative draw), a stated FAT1 deep deletion
+after palbociclib, or an FGF3 amplification after letrozole.
 The alert is labeled hypothesis, with consequence 2, and its threshold is the literature it
 cites. Trust is moderate for evidence from trials, trial cohorts or meta-analyses on a file whose
 receptor status meets the row; it is weak otherwise. Every line for review and every hypothesis
@@ -188,3 +199,11 @@ one cancer goes under that cancer only.
 - TCGA receptors, and the precision of MuFFLe++'s document rules on TCGA reports.
 - The MuFFLe++ events timeline, which is the kit's `timeline.events`.
 - Any regimen, any "switch", and the randomized treatment comparisons of PADA-1 and SERENA-6.
+
+## Limits
+
+- A change held by an undated sample and by a dated sample after the drug is read as first seen
+  after the drug, though the undated sample may predate it: an undated sample cannot be placed.
+- A profile field has no date of its own. The version that set it says when it was entered, not
+  when the status was stated, so it is never ordered against a dated report: a profile status
+  that differs from the latest dated report's is a disagreement, and nothing is picked.
