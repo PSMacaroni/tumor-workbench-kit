@@ -215,10 +215,16 @@ def test_copy_number_burden_and_pathways_become_findings_and_alerts():
     found = {x.key: x for x in sequencing.WORKBENCH.findings(f)}
     assert {"seq:cn:ERBB2", "seq:cn:CDKN2A", "seq:cn:PTEN", "seq:burden:e0001",
             "seq:pathway:PI3K / AKT / mTOR", "seq:cn:others:e0002"} <= set(found)
-    assert "seq:cn:GENE_Z" not in found  # not a gene of interest: in the entry's count
+    assert "seq:cn:GENE_Z" not in found  # not a gene of interest: in the test's count
     others = found["seq:cn:others:e0002"]
-    assert "1 other genes" in others.text and "GENE_Z" in others.text
+    assert others.text.startswith("Sample CN1 (e0002), genes outside the genes of interest: 1 "
+                                  "amplified or deeply deleted (GENE_Z: amplification); ")
+    assert "500 gained or lost (G0: loss; " in others.text and "and 495 more" in others.text
     assert others.evidence == INFERENCE and "the rule" in others.text
+    assert others.detail == {"value": 1} and others.entry_ids == ("e0002",)
+    assert found["seq:cn:PTEN"].text == (
+        "PTEN: loss (1 copy, by the rule against ploidy 4 (stated), placeholder cutoffs) in "
+        "sample CN1.")
     assert found["seq:cn:ERBB2"].evidence == INFERENCE  # copies against an estimated ploidy
     assert found["seq:cn:CDKN2A"].evidence == OBSERVED  # the file's own call
     alerts = {a.key: a for a in sequencing.WORKBENCH.alerts(f)}
@@ -257,31 +263,108 @@ def test_two_samples_sharing_a_name_keep_their_own_keys():
     assert keys == ["seq:burden:e0001", "seq:burden:e0002"]
 
 
-def test_a_tie_of_copy_number_tests_is_said_and_each_test_still_counted():
-    def test(call):
-        return Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
-                     details={"sample": "CN1", "variants": [],
-                              "copy_number": [{"gene": "ERBB2", "call": call}]})
-    f = build(test(2), test(-2))
-    found = {x.key: x for x in sequencing.WORKBENCH.findings(f)}
-    assert "seq:cn:ERBB2" not in found and not [
-        a for a in sequencing.WORKBENCH.alerts(f) if a.key.startswith("seq:cn:")]
-    assert "differ; none is picked (e0001, e0002)" in found["seq:cn:tie:ERBB2"].text
-    deleted = Entry(kind="sequencing", name="CN1", date="2026-01-01", workbench="sequencing",
-                    details={"sample": "CN1", "variants": [],
-                             "copy_number": [{"gene": "CDKN2A", "call": -2}]})
-    g = build(deleted, test(2))  # a later test without CDKN2A keeps the deep deletion
-    assert "seq:cn:CDKN2A" in {x.key for x in sequencing.WORKBENCH.findings(g)}
-    assert "seq:cn:CDKN2A:-2" in {a.key for a in sequencing.WORKBENCH.alerts(g)}
-    other = Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
-                  details={"sample": "CN1", "variants": [],
-                           "copy_number": [{"gene": f"Z{i}", "call": 2} for i in range(7)]})
-    same_day = Entry(kind="sequencing", name="CN1", date="2026-02-01", workbench="sequencing",
-                     details={"sample": "CN1", "variants": [],
-                              "copy_number": [{"gene": f"Z{i}", "call": 0} for i in range(7)]})
-    h = build(other, same_day)
-    ties = next(x for x in sequencing.WORKBENCH.findings(h) if x.key == "seq:cn:ties:e0001")
-    assert ties.text.startswith("7 other genes differ") and "and 2 more" in ties.text
+def cn_test(day="2026-02-01", name="CN1", **genes):
+    """A copy-number test: each gene as a call, or as (copies, call), or as {"copies": n}."""
+    rows = [{"gene": g, **(x if isinstance(x, dict) else {"copies": x[0], "call": x[1]}
+                            if isinstance(x, tuple) else {"call": x})} for g, x in genes.items()]
+    return Entry(kind="sequencing", name=name, date=day, workbench="sequencing",
+                 details={"sample": name, "variants": [], "copy_number": rows})
+
+
+def cn_said(file) -> tuple[dict, dict]:
+    found = {x.key: x for x in sequencing.WORKBENCH.findings(file) if x.key.startswith("seq:cn")}
+    alerts = {a.key: a for a in sequencing.WORKBENCH.alerts(file) if a.key.startswith("seq:cn")}
+    return found, alerts
+
+
+def test_tied_tests_that_agree_raise_the_finding_and_the_alert():
+    found, alerts = cn_said(build(cn_test(ERBB2=(8, 2)), cn_test(ERBB2=(9, 2))))
+    assert found["seq:cn:ERBB2"].text == ("ERBB2: amplification (8 to 9 copies), the same in 2 "
+                                          "tests on 2026-02-01 (e0001, e0002).")
+    assert found["seq:cn:ERBB2"].entry_ids == ("e0001", "e0002")
+    assert found["seq:cn:ERBB2"].detail == {"value": None, "call": 2}
+    a = alerts["seq:cn:ERBB2:2"]
+    assert a.trust == "moderate" and a.evidence == OBSERVED and a.date == "2026-02-01"
+    assert a.what == found["seq:cn:ERBB2"].text[:-1] and a.opens == ("sequencing", "e0001")
+
+
+def test_tied_tests_that_differ_say_each_call_and_still_raise_the_alert_as_a_tie():
+    found, alerts = cn_said(build(cn_test(ERBB2=(1, -1)), cn_test(ERBB2=(9, 2))))
+    text = ("e0001 loss (1 copy), e0002 amplification (9 copies) on 2026-02-01; the tests differ "
+            "and none is picked")
+    assert found["seq:cn:ERBB2"].text == f"ERBB2: {text}." and set(found) == {"seq:cn:ERBB2"}
+    a = alerts["seq:cn:ERBB2:2"]  # the amplification one test calls is never silent
+    assert a.what == f"ERBB2 amplification in a tie: {text}" and a.trust == "weak"
+    assert a.opens == ("sequencing", "e0002") and "none is picked" in a.why_trust
+    assert set(alerts) == {"seq:cn:ERBB2:2"}
+    _, both = cn_said(build(cn_test(ERBB2=2), cn_test(ERBB2=-2)))
+    assert set(both) == {"seq:cn:ERBB2:2", "seq:cn:ERBB2:-2"}  # one alert a call, keys apart
+    assert all(a.trust == "weak" and "in a tie" in a.what for a in both.values())
+    assert both["seq:cn:ERBB2:-2"].opens == ("sequencing", "e0002")
+    _, quiet = cn_said(build(cn_test(ERBB2=1), cn_test(ERBB2=-1)))
+    assert quiet == {}  # a gain against a loss: said in the finding, no alert
+
+
+def test_a_called_result_stays_beside_a_later_test_with_no_call_or_without_the_gene():
+    f = build(cn_test("2026-01-01", ERBB2=(8, 2)), cn_test("2026-03-01", ERBB2={"copies": 9}))
+    found, alerts = cn_said(f)
+    assert found["seq:cn:ERBB2"].text == (
+        "ERBB2: amplification (8 copies, as the file calls it) in sample CN1 on 2026-01-01; "
+        "measured, not called: e0002 (9 copies) on 2026-03-01.")
+    assert alerts["seq:cn:ERBB2:2"].date == "2026-01-01"
+    assert alerts["seq:cn:ERBB2:2"].opens == ("sequencing", "e0001")
+    g = build(cn_test("2026-01-01", CDKN2A=-2), cn_test(ERBB2=2))  # a later test without CDKN2A
+    found, alerts = cn_said(g)
+    assert "seq:cn:CDKN2A" in found and "seq:cn:CDKN2A:-2" in alerts
+    h = build(cn_test("2026-01-01", ERBB2=2), cn_test("2026-03-01", ERBB2=0))  # replaced
+    found, alerts = cn_said(h)
+    assert alerts == {} and found["seq:cn:ERBB2"].text.endswith(
+        "on 2026-03-01; earlier: e0001 amplification on 2026-01-01.")
+    assert found["seq:cn:ERBB2"].detail["call"] == 0
+
+
+def test_other_genes_are_counted_once_by_their_result_in_one_finding_a_group_of_tests():
+    many = {f"Z{i}": 2 for i in range(7)}
+    f = build(cn_test(**many), cn_test(**dict.fromkeys(many, 0)))
+    found, _ = cn_said(f)
+    ties = found["seq:cn:others:2026-02-01:e0001+e0002"]  # the date and every id in the key
+    assert ties.text.startswith("2 copy-number tests on 2026-02-01 (e0001, e0002), genes outside "
+                                "the genes of interest: 7 where the tests differ and none is "
+                                "picked (Z0: e0001 amplification, e0002 neutral; ")
+    assert "and 2 more" in ties.text and ties.detail == {"value": 0} and len(found) == 1
+    # three tests of one date with different gene sets: two groups, two keys
+    g = build(cn_test(X1=2, X2=2), cn_test(X1=0, X2=0), cn_test(X1=2))
+    keys = [x.key for x in sequencing.WORKBENCH.findings(g)]
+    assert keys == ["seq:cn:others:2026-02-01:e0001+e0002+e0003",
+                    "seq:cn:others:2026-02-01:e0001+e0002"]
+    # a result a later called test replaced is not counted, and it is still said
+    h = build(cn_test("2026-01-01", X1=2, X2=-1, X3=1), cn_test("2026-03-01", X1=0, X2=-2))
+    found, _ = cn_said(h)
+    assert found["seq:cn:others:e0002"].text == (
+        "Sample CN1 (e0002), genes outside the genes of interest: 1 amplified or deeply deleted "
+        "(X2: deep deletion; earlier: e0001 loss on 2026-01-01); 1 neutral here and changed in "
+        "another test (X1: neutral; earlier: e0001 amplification on 2026-01-01); by the file's "
+        "calls.")
+    assert found["seq:cn:others:e0002"].detail == {"value": 1}
+    assert found["seq:cn:others:e0001"].text == (
+        "Sample CN1 (e0001), genes outside the genes of interest: 1 gained or lost (X3: gain); "
+        "by the file's calls.")
+
+
+def test_the_variants_first_seen_in_a_later_sample_are_one_public_list():
+    f = two_samples(first_panel=["PIK3CA", "TP53"])
+    assert sequencing.first_seen_later(f) == [
+        {"gene": "ESR1", "change": "p.Y537S", "entry_id": "e0001", "sample": "S2",
+         "date": "2026-06-10", "first_entry_id": "e0002", "covered": False}]
+    assert sequencing.first_seen_later(two_samples())[0]["covered"] is True
+    alert = sequencing.WORKBENCH.alerts(f)[0]  # the alert is raised from the same list
+    assert alert.opens == ("sequencing", "e0001") and alert.date == "2026-06-10"
+    undated = build(sample("S1", None, [variant("PIK3CA", "p.H1047R", 0.3)]),
+                    sample("S2", "2026-06-10", [variant("ESR1", "p.Y537S", 0.05)]))
+    assert sequencing.first_seen_later(undated) == []  # S2 is the first dated sample
+    plasma = build(typed("T1", "2026-01-10", [variant("PIK3CA", "p.H1047R", 0.3)], "tissue"),
+                   typed("P1", "2026-06-10", [variant("ESR1", "p.Y537S", 0.01)], "plasma"))
+    assert sequencing.first_seen_later(plasma) == [] and sequencing.first_seen_later(build()) == []
 
 
 def test_a_maf_without_a_filter_column_says_so_in_the_burden():

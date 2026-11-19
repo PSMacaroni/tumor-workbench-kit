@@ -15,6 +15,7 @@ from tumorkit.model import day_of, show_date
 from tumorkit.workbench import genome, sequencing
 
 MAX_ROWS = 200  # a gene-level table can hold thousands of genes: the rest are counted
+MAX_LINES = 50  # search answers shown; the rest are counted
 
 
 def _pct(x) -> str:
@@ -192,7 +193,7 @@ def _burden(samples) -> None:
                "Territory from": ui.source(b["territory_source"]) if b["territory_source"]
                else ("the import" if b["territory_mb"] else "")} for b in rows])
     ref = rows[0]["reference"]
-    counted = "; ".join(sorted({b["counted"] for b in rows}))
+    counted = " · ".join(sorted({b["counted"] for b in rows}))  # a phrase may hold "; " itself
     st.caption(f"{ui.evidence('observed')} counts; {ui.evidence('model inference')} rate: "
                f"protein-altering calls ({ui.esc(counted)}), counted before any panel filter, "
                "per megabase of the stated territory; "
@@ -258,21 +259,18 @@ def _pathways(file) -> None:
             return ", ".join(p["altered"])
         if len(p["unknown"]) == len(p["genes"]):
             return "no gene measured"
-        open_ = p["not_called"] + p["tied"]
-        return ("none among the genes called" + (
-            f"; measured and not called or not picked: {', '.join(open_)}" if open_ else ""))
+        if p["open"]:  # never "none" while a test of one of these genes may call a change
+            return f"no single copy-number result for {', '.join(p['open'])}: see the next column"
+        return "none among the genes measured"
 
     ui.table([{"Pathway": ui.esc(p["pathway"]), "Altered": ui.esc(altered(p)),
+               # tied tests that differ, a gene no test calls, a neutral result beside a test
+               # that calls a change: every test is shown, none is read as "not altered"
+               "No single copy-number result": "  \n".join(
+                   ui.esc(f"{n['gene']}: {n['copy_number']}") for n in p["genes"] if n["open"]),
                "Measured, not altered": ui.esc(", ".join(
                    f"{n['gene']} ({n['status']})" for n in p["genes"]
-                   if not n["statuses"] and not n["not_called"] and not n["tie"]
-                   and n["status"] != "not measured")),
-               "Tied tests differ": ui.esc("; ".join(
-                   f"{n['gene']}: {n['tie']['text']}" for n in p["genes"]
-                   if n["gene"] in p["tied"])),
-               "Copy number not called": ui.esc(", ".join(
-                   n["gene"] + ("" if n["copies"] is None else " ({:g} copies)".format(
-                       n["copies"])) for n in p["genes"] if n["gene"] in p["not_called"])),
+                   if not n["statuses"] and not n["open"] and n["status"] != "not measured")),
                "Not measured": ui.esc(", ".join(p["unknown"])),
                "Sources": "  \n".join(f"{ui.esc(s['cite'])}: {ui.esc(s['says'])}"
                                       for s in p["sources"])} for p in paths])
@@ -288,13 +286,16 @@ def _search(file) -> None:
     if got["note"]:
         st.caption(ui.esc(got["note"]))
     lines = ([f"variant {v['gene']} {v['change']}" for v in got["variants"]]
-             + [f"{r['gene']}: {r['call_text']}" for r in got["genes"]]
+             # a gene's copy number with every test that carries it: where a result comes from
+             + [f"{r['gene']}: {r['text']}" for r in got["genes"]]
              + [f"pathway: {p}" for p in got["pathways"]]
              + [f"burden, {b['sample']}: {b['text']}" for b in got["burden"]]
              + [f"CIViC {i.get('ref', '')}: level {i.get('level', '')}, "
                 f"{i.get('significance', '')}" for i in got["evidence"]])
+    if len(lines) > MAX_LINES:  # a cut list says that it is cut
+        lines = lines[:MAX_LINES] + [f"and {len(lines) - MAX_LINES:,} more answers, not shown"]
     if lines:
-        st.markdown("  \n".join(ui.esc(x) for x in lines[:50]))
+        st.markdown("  \n".join(ui.esc(x) for x in lines))
 
 
 def render(file, store) -> None:

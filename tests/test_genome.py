@@ -191,7 +191,9 @@ def test_pathway_map_keeps_mutations_and_copy_number_apart():
     pi3k = {n["gene"]: n for n in paths["PI3K / AKT / mTOR"]["genes"]}
     assert pi3k["PIK3CA"]["status"] == "mutated" and pi3k["PTEN"]["status"] == "loss"
     assert pi3k["AKT1"]["status"] == "not altered"   # on the panel and neutral copy number
-    assert pi3k["PTEN"]["mutation"] == "not measured" and pi3k["PTEN"]["copy_number"] == "loss"
+    assert pi3k["PTEN"]["mutation"] == "not measured"
+    assert pi3k["PTEN"]["copy_number"] == "loss (as the file calls it) in sample CN1"
+    assert not pi3k["PTEN"]["open"] and paths["PI3K / AKT / mTOR"]["open"] == []
     assert pi3k["PIK3R1"]["status"] == "not measured"  # unknown, never normal
     assert paths["PI3K / AKT / mTOR"]["altered"] == ["PIK3CA (mutated)", "PTEN (loss)"]
     assert paths["HER2 / RTK"]["genes"][0]["status"] == "amplification"
@@ -218,12 +220,42 @@ def test_an_uncalled_copy_number_is_never_read_as_normal():
         f = build(seq("T1", None, [var("PIK3CA", "p.H1047R")], panel=panel), cn_test)
         her2 = next(p for p in genome.pathway_map(f) if p["pathway"] == "HER2 / RTK")
         node = her2["genes"][0]
-        assert node["status"] == "copy number measured, not called (9 copies)" + tail
-        assert node["not_called"] and node["call"] is None and her2["not_called"] == ["ERBB2"]
+        assert node["status"] == "measured, not called: e0002 (9 copies), undated" + tail
+        assert node["open"] and node["statuses"] == [] and her2["open"] == ["ERBB2"]
         assert her2["altered"] == [] and "ERBB2" not in her2["unknown"]
         note = genome.search(f, "amplified")["note"]
         assert "no gene is amplified by a call" in note
-        assert "1 genes measured and not called (ERBB2)" in note
+        assert "1 gene measured and not called (ERBB2)" in note
+        assert genome.search(f, "ERBB2")["genes"][0]["text"].startswith("measured, not called")
+
+
+def test_a_test_with_no_call_never_replaces_a_called_result():
+    amplified = seq("CN1", "2026-01-01", copy_number=[cn("ERBB2", 8, 2)])
+    for day in ("2026-03-01", "2025-11-01", None):  # later, earlier, undated
+        f = build(amplified, seq("CN1", day, copy_number=[cn("ERBB2", 9)]))
+        got = genome.cn_results(f)["ERBB2"]
+        assert got["call"] == 2 and got["entry_ids"] == ["e0001"] and got["copies"] == 8
+        text = genome.cn_text(got)
+        assert text.startswith("amplification (8 copies, as the file calls it) in sample CN1 on "
+                               "2026-01-01; measured, not called: e0002 (9 copies)")
+        assert [r["gene"] for r in genome.search(f, "amplified")["genes"]] == ["ERBB2"]
+        her2 = next(p for p in genome.pathway_map(f) if p["pathway"] == "HER2 / RTK")
+        assert her2["altered"] == [f"ERBB2 ({genome.cn_text(got, short=True)})"]
+        assert her2["altered"][0].startswith("ERBB2 (amplification; measured, not called")
+
+
+def test_a_later_called_result_stands_and_the_earlier_one_is_named():
+    f = build(seq("CN1", "2026-01-01", copy_number=[cn("ERBB2", 0, -2)]),
+              seq("CN1", "2026-03-01", copy_number=[cn("ERBB2", 2, 0)]))
+    got = genome.cn_results(f)["ERBB2"]
+    assert got["call"] == 0 and got["changes"] == [-2] and got["entry_ids"] == ["e0002"]
+    text = ("neutral (2 copies, as the file calls it) in sample CN1 on 2026-03-01; earlier: "
+            "e0001 deep deletion (0 copies) on 2026-01-01")
+    assert genome.cn_text(got) == text
+    node = next(p for p in genome.pathway_map(f) if p["pathway"] == "HER2 / RTK")["genes"][0]
+    assert node["open"] and node["status"] == text + "; mutations not measured"  # not "not altered"
+    assert genome.search(f, "deleted")["genes"][0]["text"] == text
+    assert genome.search(f, "amplified")["note"] == "no gene is amplified by a call here"
 
 
 def test_byars_approximation_above_the_exact_range():
@@ -240,36 +272,64 @@ def test_byars_approximation_above_the_exact_range():
     assert "Byar" in big["text"] and big["low"] is not None
 
 
-def test_two_copy_number_tests_on_one_date_pick_none():
-    a = seq("CN1", "2026-02-01", copy_number=[cn("ERBB2", call=2)])
-    b = seq("CN1", "2026-02-01", copy_number=[cn("ERBB2", call=0)])
+def test_tied_tests_that_differ_pick_none_and_give_each_call():
+    a = seq("CN1", "2026-02-01", copy_number=[cn("ERBB2", 9, 2)])
+    b = seq("CN1", "2026-02-01", copy_number=[cn("ERBB2", 1, -1)])
     earlier = seq("CN1", "2026-01-01", copy_number=[cn("MYC", call=2)])
     other = seq("CN2", "2026-02-01", copy_number=[cn("CDKN2A", call=-2)])
     f = build(earlier, a, b, other)
-    assert set(genome.latest_cn(f)) == {"CDKN2A", "MYC"}  # MYC: the only test that carries it
-    ties = genome.cn_ties(f)
-    assert ties == [{"gene": "ERBB2", "date": "2026-02-01", "entry_ids": ["e0002", "e0003"],
-                     "text": "2 copy-number tests on 2026-02-01 differ; none is picked "
-                             "(e0002, e0003)"}]
-    note = genome.search(f, "amplified")["note"]
-    assert "differ; none is picked" in note and "no gene-level copy number" not in note
-    assert "differ" in genome.search(f, "ERBB2")["note"]
+    got = genome.cn_results(f)
+    assert got["MYC"]["call"] == 2 and got["CDKN2A"]["call"] == -2  # the one test that has each
+    tie = got["ERBB2"]
+    assert tie["differ"] and tie["call"] is None and tie["changes"] == [-1, 2]
+    assert tie["entry_ids"] == ["e0002", "e0003"] and tie["call_text"] == "the tests differ"
+    text = ("e0002 amplification (9 copies), e0003 loss (1 copy) on 2026-02-01; the tests "
+            "differ and none is picked")
+    assert genome.cn_text(tie) == text
+    for word in ("amplified", "loss"):  # each call is found, with the tie said
+        answer = {r["gene"]: r["text"] for r in genome.search(f, word)["genes"]}
+        assert answer["ERBB2"] == text and genome.search(f, word)["note"] is None
+    assert genome.search(f, "ERBB2")["genes"][0]["text"] == text
     her2 = next(p for p in genome.pathway_map(f) if p["pathway"] == "HER2 / RTK")
-    assert her2["genes"][0]["copy_number"].startswith("2 copy-number tests on 2026-02-01 differ")
-    assert her2["tied"] == ["ERBB2"] and "ERBB2" not in her2["unknown"]
-    agree = build(a, seq("CN9", "2026-02-01", copy_number=[cn("ERBB2", call=2)]))
-    row = genome.latest_cn(agree)["ERBB2"]
-    assert row["entry_ids"] == ["e0001", "e0002"] and "the same in 2 tests" in row["agreed"]
+    assert her2["genes"][0]["copy_number"] == text and her2["genes"][0]["statuses"] == []
+    assert her2["open"] == ["ERBB2"] and "ERBB2" not in her2["unknown"]
+    mutated = build(a, b, seq("T1", "2026-02-01", [var("ERBB2", "p.V777L", 30, 100)]))
+    her2 = next(p for p in genome.pathway_map(mutated) if p["pathway"] == "HER2 / RTK")
+    assert her2["altered"] == ["ERBB2 (mutated)"] and her2["open"] == ["ERBB2"]  # both shown
+    assert her2["genes"][0]["status"].startswith("mutated; e0001 amplification (9 copies), ")
+
+
+def test_tied_tests_that_agree_give_the_call_with_every_id_and_a_range_of_copies():
+    day = "2026-02-01"
+    f = build(seq("CN1", day, copy_number=[cn("ERBB2", 8, 2), cn("MYC", call=1)]),
+              seq("CN1", day, copy_number=[cn("ERBB2", 9, 2), cn("MYC", call=1)]))
+    got = genome.cn_results(f)
+    assert got["ERBB2"]["call"] == 2 and not got["ERBB2"]["differ"]
+    assert got["ERBB2"]["entry_ids"] == ["e0001", "e0002"] and got["ERBB2"]["copies"] is None
+    assert genome.cn_text(got["ERBB2"]) == ("amplification (8 to 9 copies), the same in 2 tests "
+                                            "on 2026-02-01 (e0001, e0002)")
+    assert genome.cn_text(got["MYC"]) == "gain, the same in 2 tests on 2026-02-01 (e0001, e0002)"
+    her2 = next(p for p in genome.pathway_map(f) if p["pathway"] == "HER2 / RTK")
+    assert her2["altered"][0].startswith("ERBB2 (amplification (8 to 9 copies), the same in 2")
+    assert [r["gene"] for r in genome.search(f, "amplified")["genes"]] == ["ERBB2"]
+    two = build(seq("CN1", None, copy_number=[cn("ERBB2", call=2)]),
+                seq("CN9", None, copy_number=[cn("ERBB2", call=2)]))  # two samples, undated
+    assert genome.cn_text(genome.cn_results(two)["ERBB2"]) == (
+        "amplification, the same in 2 undated tests (e0001 of sample CN1, e0002 of sample CN9)")
 
 
 def test_copy_number_is_read_gene_by_gene_and_an_undated_test_only_fills_gaps():
     deleted = seq("CN1", "2026-01-01", copy_number=[cn("CDKN2A", call=-2)])
     later = seq("CN1", "2026-03-01", copy_number=[cn("ERBB2", call=2)])
-    undated = seq("CN1", None, copy_number=[cn("ERBB2", call=0), cn("MYC", call=2)])
-    cn_ = genome.latest_cn(build(deleted, later, undated))
-    assert cn_["CDKN2A"]["call"] == -2 and cn_["ERBB2"]["call"] == 2  # not hidden by later tests
-    assert cn_["MYC"]["undated"] and genome.where_from(cn_["MYC"]) == "from an undated test"
-    assert not cn_["ERBB2"]["undated"] and genome.where_from(cn_["ERBB2"]) == ""
+    undated = seq("CN1", None, copy_number=[cn("ERBB2", call=-1), cn("MYC", call=2)])
+    got = genome.cn_results(build(deleted, later, undated))
+    assert got["CDKN2A"]["call"] == -2 and got["ERBB2"]["call"] == 2  # not hidden by later tests
+    assert got["MYC"]["undated"] and genome.cn_text(got["MYC"]) == (
+        "amplification (as the file calls it) in sample CN1, from an undated test")
+    assert not got["ERBB2"]["undated"] and got["ERBB2"]["changes"] == [-1, 2]
+    assert genome.cn_text(got["ERBB2"]) == (  # the undated call is not used, and it is named
+        "amplification (as the file calls it) in sample CN1 on 2026-03-01; undated, not used: "
+        "e0003 loss")
 
 
 def test_evidence_entries_are_read_by_gene_change_and_cancer():
@@ -308,7 +368,7 @@ def test_search_answers_plain_words_and_says_what_it_cannot_see():
 def test_withdrawn_entries_older_versions_and_odd_details():
     f = build(seq("CN1", None, copy_number=[cn("ERBB2", call=2)]))
     gone = add_version(f, withdraw=[f.active[0].id], event="w", now=NOW)
-    assert genome.latest_cn(gone) == {} and genome.latest_cn(gone.at(2))["ERBB2"]["call"] == 2
+    assert genome.cn_results(gone) == {} and genome.cn_results(gone.at(2))["ERBB2"]["call"] == 2
     odd = Entry(kind="sequencing", name="odd", details={
         "variants": [{"gene": 1}, "x"], "copy_number": [{"gene": "A", "copies": "3"}, 5],
         "segments": [{"chrom": "1", "start": 5, "end": 2}], "counts": [], "purity": "high"})
@@ -316,3 +376,11 @@ def test_withdrawn_entries_older_versions_and_odd_details():
     assert genome.landscape(odd)[0]["call"] is None and genome.segments(odd) == []
     assert genome.allele_fractions(f2, odd) == [] and genome.burden(odd)["measured"] is False
     assert genome.ploidy_check(odd) is None and genome.median_ploidy(odd) is None
+    twice = build(seq("CN1", None, copy_number=[cn("ERBB2", call=2), cn("ERBB2", call=0),
+                                                cn("MYC", call=1), cn("MYC", call=1)]))
+    got = genome.cn_results(twice)  # a gene listed twice in one test: both rows are said
+    assert got["ERBB2"]["differ"] and got["ERBB2"]["entry_ids"] == ["e0001"]
+    assert "e0001 amplification, e0001 neutral, undated" in genome.cn_text(got["ERBB2"])
+    assert genome.cn_text(got["MYC"]).startswith("gain (as the file calls it) in sample CN1")
+    assert genome.search(twice, "amplified")["genes"][0]["gene"] == "ERBB2"
+    assert genome.pathway_map(twice)[1]["open"] == ["ERBB2"]

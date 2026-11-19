@@ -236,8 +236,13 @@ def test_builds_read_names_before_numbers_and_keep_another_assemblys_name():
     for blank in (".", "NA", ""):
         assert variants.build_name(blank) == "" and variants.build_note(blank) == ""
     assert len(variants.build_note("x" * 300)) < 120  # quotes at most 40 characters
-    assert variants.build_name("GRCh38/gencode.v37.fa") == ""
-    assert "names both GRCh37 and GRCh38" in variants.build_note("GRCh38/gencode.v37.fa")
+    assert variants.build_name("hg19_to_GRCh38.fa") == ""
+    assert "names both GRCh37 and GRCh38" in variants.build_note("hg19_to_GRCh38.fa")
+    # "v37" alone names no build: GENCODE v37 is a GRCh38 release; 1000 Genomes' g1k_v37 is b37
+    assert variants.build_name("gencode.v37.annotation") == ""
+    assert "is not GRCh37 or GRCh38" in variants.build_note("gencode.v37.annotation")
+    assert variants.build_name("GRCh38/gencode.v37.fa") == "GRCh38"
+    assert variants.build_name("/refs/human_g1k_v37_decoy.fasta") == "GRCh37"
     assert variants.build_name("/ref/ab37c.fa") == ""  # whole tokens only
     assert variants.build_name("/ref/hs37d5.fa") == "GRCh37"
     assert variants.build_name("GRCh38.p13") == "GRCh38"

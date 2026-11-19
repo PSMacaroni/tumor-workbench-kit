@@ -53,9 +53,10 @@ CSQ_NEEDS = ("SYMBOL", "Consequence", "HGVSp")
 VCF_COLUMNS = ["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO"]
 STRELKA = ("TIR", "TAR", "AU", "CU", "GU", "TU")  # tier counts, not read
 # the names of each build that a reference path or a MAF's NCBI_Build holds; a value holding
-# names of both, or of neither, is not stored ("v1.38/hg19.fa" holds only a GRCh37 name)
-BUILD_NAMES = {"GRCh37": r"grch37|hg19|b37|hs37(?:d5)?|assembly19|v37",
-               "GRCh38": r"grch38|hg38|hs38(?:dh)?|assembly38"}  # each a whole token
+# names of both, or of neither, is not stored ("v1.38/hg19.fa" holds only a GRCh37 name). "v37"
+# alone names no build (GENCODE v37 is a GRCh38 release): only 1000 Genomes' "g1k_v37" does
+BUILD_NAMES = {"GRCh37": r"grch37|hg19|b37|hs37(?:d5)?|assembly19|g1k_v37",
+               "GRCh38": r"grch38|hg38|hs38(?:dh)?|assembly38"}  # each a whole token, or two
 BLANK_BUILD = ("", ".", "na", "n/a", "none", "null", "unknown", "-")
 _PLAIN_NUMBER = re.compile(r"[-+]?(?:[0-9]{1,15}(?:\.[0-9]{0,15})?|\.[0-9]{1,15})"
                            r"(?:[eE][-+]?[0-9]{1,3})?")
@@ -76,7 +77,7 @@ def short_change(hgvsp: str) -> str | None:
 
 
 def build_name(text) -> str:
-    """"GRCh37" or "GRCh38" from a reference path or a build name (hg19, b37, hs37, v37,
+    """"GRCh37" or "GRCh38" from a reference path or a build name (hg19, b37, hs37, g1k_v37,
     assembly19; hg38, hs38, assembly38; a bare 37 or 38); "" for a blank value, one that names
     both builds or neither (``build_note`` says which)."""
     found = _builds(text)
@@ -84,11 +85,13 @@ def build_name(text) -> str:
 
 
 def _builds(text) -> list[str]:
-    """The builds whose names a value holds as whole tokens ("ab37c" holds none)."""
+    """The builds whose names a value holds as whole tokens ("ab37c" holds none), or as two
+    tokens side by side ("g1k_v37")."""
     t = str(text or "").strip()[:300].lower()
     if t in ("37", "38"):
         return [f"GRCh{t}"]
     tokens = re.split(r"[^a-z0-9]+", t)
+    tokens += [f"{a}_{b}" for a, b in zip(tokens, tokens[1:], strict=False)]
     return [name for name, pattern in BUILD_NAMES.items()
             if any(re.fullmatch(pattern, tok) for tok in tokens)]
 

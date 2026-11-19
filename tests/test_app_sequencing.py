@@ -103,6 +103,27 @@ def test_a_deeper_file_shows_copy_number_the_grid_and_the_ladder(tmp_path, monke
     assert not at.exception and "CDKN2A: deep deletion" in text(at)
 
 
+def test_tied_copy_number_tests_are_all_shown_on_the_page(tmp_path, monkeypatch):
+    deeper(tmp_path)
+    store = Store(tmp_path)
+    f = store.load("SYN-BREAST-001")
+    again = copy_number.read(b"Hugo_Symbol\tSYN-BREAST-001-T3\nERBB2\t2\nCCND1\t2\n", file=f,
+                             date="2026-05-03", sample_type="tissue")  # a second table that day
+    f, _ = intake.ingest(f, again, "added for the test")
+    store.save(f)
+    at = run(tmp_path, monkeypatch)
+    assert not at.exception and not at.error
+    shown = text(at)
+    assert "No single copy-number result" in shown  # ERBB2: neutral in one test, amplified in one
+    assert "amplification on 2026-05-03; the tests differ and none is picked" in shown
+    assert "CCND1 (amplification, the same in 2 tests on 2026-05-03" in shown
+    assert "ERBB2 amplification in a tie" in shown  # the alert is still raised
+    at.text_input(key="seq-search").input("amplified").run()
+    lines = text(at)
+    assert not at.exception and "CCND1: amplification, the same in 2 tests" in lines
+    assert "ERBB2: " in lines and "no gene is amplified" not in lines
+
+
 def test_the_colorectal_page_and_an_empty_search(tmp_path, monkeypatch):
     at = run(tmp_path, monkeypatch, "SYN-CRC-001")
     assert not at.exception and not at.error

@@ -322,46 +322,82 @@ def _cn_entries(file: PatientFile) -> list:
             if dna.is_copy_number(e) or genome.landscape(e) or genome.segments(e)]
 
 
-OTHERS_SHOWN = 5
+OTHERS_SHOWN = 5  # genes named in each part of a finding about the other genes; the rest counted
 
 
-def _others(file: PatientFile, interest: set) -> list[Finding]:
-    """One finding per copy-number entry for its amplified or deeply deleted genes outside the
-    genes of interest: how many, the first few names, and where the calls come from."""
-    out = []
-    for e in _cn_entries(file):
-        rows = [r for r in genome.landscape(e)
-                if r["call"] in (2, -2) and r["gene"] not in interest]
-        if not rows:
-            continue
-        names = ", ".join(r["gene"][:20] for r in rows[:OTHERS_SHOWN])
-        more = f" and {len(rows) - OTHERS_SHOWN:,} more" if len(rows) > OTHERS_SHOWN else ""
-        sources = {r["call_from"] for r in rows}
+def _label(tests) -> str:
+    """Observed when each of these tests' calls is (the file's own call, or 0 copies); a call
+    the rule made from copies and a ploidy makes the whole a model inference."""
+    return OBSERVED if all(t["evidence"] == OBSERVED for t in tests) else INFERENCE
+
+
+def _named(recs: list) -> str:
+    """The first few genes with what every test of each calls, then how many more."""
+    more = f" and {len(recs) - OTHERS_SHOWN:,} more" if len(recs) > OTHERS_SHOWN else ""
+    return "; ".join(f"{r['gene'][:20]}: {genome.cn_text(r, short=True)}"
+                     for r in recs[:OTHERS_SHOWN]) + more
+
+
+def _cn_findings(file: PatientFile, interest: set) -> list[Finding]:
+    """Every copy-number change an active test calls, said once (``genome.cn_results``). A gene
+    of interest gets its own finding, which names every test that carries the gene. The other
+    genes get one finding per group of tests that give their result (one test, or the tests
+    tied on one date): each gene is counted once, by that result, and the first few are named
+    with what each test calls. A gene-level table holds thousands of genes, so the rest are
+    counted, not listed."""
+    out, groups = [], {}
+    for gene, r in genome.cn_results(file).items():
+        if not r["changes"]:
+            continue  # neutral or not called in every test: nothing to say
+        if gene in interest:
+            ids = tuple(dict.fromkeys(t["entry_id"] for t in r["tests"]))
+            out.append(Finding(f"seq:cn:{gene}", f"{gene}: {genome.cn_text(r)}.",
+                               _label(r["tests"]), "sequencing", ids,
+                               {"value": r["copies"], "call": r["call"]}))
+        else:
+            groups.setdefault(tuple(r["entry_ids"]), []).append(r)
+    for ids, recs in groups.items():
+        stand, day = recs[0]["stand"], recs[0]["date"]
+        tests = f"copy-number tests on {stand[0]['shown']}" if day else "undated copy-number tests"
+        head = (f"Sample {stand[0]['sample'][:40]} ({ids[0]})" if len(ids) == 1 else
+                f"{len(ids)} {tests} ({', '.join(ids)})")
+        parts = (("amplified or deeply deleted", [r for r in recs if r["call"] in (2, -2)]),
+                 ("gained or lost", [r for r in recs if r["call"] in (1, -1)]),
+                 ("where the tests differ and none is picked", [r for r in recs if r["differ"]]),
+                 ("neutral here and changed in another test", [r for r in recs if r["call"] == 0]))
+        sources = {t["call_from"] for r in recs for t in r["stand"]}
         said = ("the file's calls" if sources == {"file"} else
                 "the rule's calls (placeholder cutoffs)" if sources == {"rule"} else
                 "the file's and the rule's calls")
-        evidence = OBSERVED if all(r["evidence"] == OBSERVED for r in rows) else INFERENCE
+        # the entries it rests on: the group's tests, then every other test its text names
+        named = [t["entry_id"] for _, rs in parts for r in rs[:OTHERS_SHOWN] for t in r["tests"]]
         out.append(Finding(
-            f"seq:cn:others:{e.id}",
-            f"Sample {genome.sample_name(e)[:40]}: {len(rows):,} other genes amplified or deeply "
-            f"deleted, not among the genes of interest ({names}{more}), by {said}.", evidence,
-            "sequencing", (e.id,), {"value": len(rows)}))
-    groups: dict[tuple, list[str]] = {}
-    for t in genome.cn_ties(file):
-        if t["gene"] in interest:
-            out.append(Finding(f"seq:cn:tie:{t['gene']}", f"{t['gene']}: {t['text']}.",
-                               OBSERVED, "sequencing", tuple(t["entry_ids"]), {}))
-        else:
-            groups.setdefault((t["date"], tuple(t["entry_ids"])), []).append(t["gene"])
-    for (day, ids), genes in groups.items():  # the other genes, one finding per tied tests
-        more = f" and {len(genes) - OTHERS_SHOWN:,} more" if len(genes) > OTHERS_SHOWN else ""
-        out.append(Finding(
-            f"seq:cn:ties:{ids[0]}",
-            f"{len(genes):,} other genes differ between the {len(ids)} copy-number tests on "
-            f"{day or 'no date'} ({', '.join(ids)}); none is picked "
-            f"({', '.join(g[:20] for g in genes[:OTHERS_SHOWN])}{more}).", OBSERVED,
-            "sequencing", ids, {"value": len(genes)}))
+            f"seq:cn:others:{ids[0]}" if len(ids) == 1 else
+            f"seq:cn:others:{day or 'no date'}:{'+'.join(ids)}",
+            f"{head}, genes outside the genes of interest: "
+            + "; ".join(f"{len(rs):,} {what} ({_named(rs)})" for what, rs in parts if rs)
+            + f"; by {said}.", _label([t for r in recs for t in r["tests"]]), "sequencing",
+            tuple(dict.fromkeys([*ids, *named])), {"value": len(parts[0][1])}))
     return out
+
+
+def first_seen_later(file: PatientFile) -> list[dict]:
+    """The observations behind this workbench's "first seen in a later sample" alert, for any
+    page that needs to know what sequencing already calls: each variant seen in a tissue or
+    not-stated sample dated after the first such sample (a plasma sample is the ctDNA
+    workbench's). ``{gene, change, entry_id, sample, date}`` name the first sample that holds
+    the variant; ``first_entry_id`` is the first sample, and ``covered`` is False when that
+    sample's panel did not list the gene. Nothing when the first sample has no date."""
+    samples = [e for e in _samples(file) if dna.sample_type(e) in FIRST_TYPES]
+    if not samples or not samples[0].date:
+        return []
+    first = samples[0]
+    panel = first.details.get("panel") if isinstance(first.details, dict) else None
+    return [{"gene": v["gene"], "change": v["change"], "entry_id": v["entry_ids"][0],
+             "sample": v["samples"][0], "date": v["first_seen"], "first_entry_id": first.id,
+             "covered": not (isinstance(panel, (list, tuple)) and v["gene"] not in panel)}
+            for v in variants(file, samples)
+            if v["first_seen"] and v["first_seen"] > first.date]
 
 
 def findings(file: PatientFile) -> list[Finding]:
@@ -382,15 +418,7 @@ def findings(file: PatientFile) -> list[Finding]:
             f"{v['gene']} {v['change']}{kind} seen in {len(v['samples'])} of {total} samples, "
             f"first {show_date(file, v['first_seen'])}, last {show_date(file, v['last_seen'])}"
             f"{fraction}.", OBSERVED, "sequencing", tuple(v["entry_ids"]), detail))
-    interest = _interest(file)
-    for gene, r in genome.latest_cn(file).items():
-        if r["call"] in genome.ALTERED and gene in interest:
-            src = genome.where_from(r)
-            out.append(Finding(f"seq:cn:{gene}", f"{gene} {r['call_text']} ({genome.how(r)}) in "
-                               f"sample {r['sample'][:40]}" + (f"; {src}" if src else "") + ".",
-                               r["evidence"], "sequencing", tuple(r["entry_ids"]),
-                               {"value": r["copies"], "call": r["call"]}))
-    out += _others(file, interest)
+    out += _cn_findings(file, _interest(file))
     for e in _samples(file):
         b = genome.burden(e)
         if b["measured"]:
@@ -413,29 +441,23 @@ def findings(file: PatientFile) -> list[Finding]:
 
 
 def alerts(file: PatientFile) -> list[Alert]:
-    """A variant first seen after the first tissue or not-stated sample (plasma left to the
-    ctDNA workbench); an amplification or deep deletion of a gene of interest; two ploidy
-    estimates that disagree."""
+    """A variant first seen after the first tissue or not-stated sample (``first_seen_later``;
+    plasma left to the ctDNA workbench); an amplification or deep deletion that stands for a
+    gene of interest, also when tied tests share it or differ on it; two ploidy estimates that
+    disagree."""
     out = []
-    samples = [e for e in _samples(file) if dna.sample_type(e) in FIRST_TYPES]
-    if samples:
-        first = samples[0]
-        panel = first.details.get("panel") if isinstance(first.details, dict) else None
-        for v in variants(file, samples):
-            if not (first.date and v["first_seen"] and v["first_seen"] > first.date):
-                continue   # seen on the first sample's date, or a date is missing
-            missed = isinstance(panel, (list, tuple)) and v["gene"] not in panel
-            why = (f"The first sample's panel did not cover {v['gene']}, so it was not looked "
-                   "for there." if missed else
-                   "Seen in a later sample only; the first sample may have held it below what "
-                   "the assay detects.")
-            out.append(Alert(
-                f"{v['gene']} {v['change']} first seen in sample {v['samples'][0]} "
-                f"({show_date(file, v['first_seen'])}), not in the first sample "
-                f"{genome.sample_name(first)} ({show_date(file, first.date)})",
-                OBSERVED, FIRST_SEEN_LATER, None, v["first_seen"], "weak" if missed else
-                "moderate", why, 3, ("sequencing", v["entry_ids"][0]),
-                f"seq:{v['gene']}:{v['change']}:new"))
+    for s in first_seen_later(file):
+        first = file.entry(s["first_entry_id"])
+        why = ("Seen in a later sample only; the first sample may have held it below what the "
+               "assay detects." if s["covered"] else
+               f"The first sample's panel did not cover {s['gene']}, so it was not looked for "
+               "there.")
+        out.append(Alert(
+            f"{s['gene']} {s['change']} first seen in sample {s['sample']} "
+            f"({show_date(file, s['date'])}), not in the first sample "
+            f"{genome.sample_name(first)} ({show_date(file, first.date)})",
+            OBSERVED, FIRST_SEEN_LATER, None, s["date"], "moderate" if s["covered"] else "weak",
+            why, 3, ("sequencing", s["entry_id"]), f"seq:{s['gene']}:{s['change']}:new"))
     interest = _interest(file)
     doubt = {}
     for e in _cn_entries(file):
@@ -448,23 +470,31 @@ def alerts(file: PatientFile) -> list[Alert]:
                              "moderate", "Both are estimates; the copy-number calls by the rule "
                              "depend on which one holds.", 1, ("sequencing", e.id),
                              f"seq:ploidy:{e.id}"))
-    for gene, r in genome.latest_cn(file).items():
-        if r["call"] not in (2, -2) or gene not in interest:
+    for gene, r in genome.cn_results(file).items():
+        if gene not in interest:
             continue
-        ruled = r["call_from"] == "rule" and r["copies"] != 0
-        why = ("The rule's cutoffs are placeholders and the ploidy is an estimate."
-               if ruled else "0 copies: no copy of the gene left." if r["call_from"] == "rule"
-               else "The file's own call; the caller's thresholds are not stated here.")
-        if doubt.get(r["entry_id"]):
-            why += " The two ploidy estimates of this sample disagree."
-        e = file.entry(r["entry_id"])
-        src = genome.where_from(r)
-        out.append(Alert(f"{gene} {r['call_text']} ({genome.how(r)}) in sample "
-                         f"{r['sample'][:40]}" + (f"; {src}" if src else ""), r["evidence"],
-                         "copy-number call: the file's, else copies against ploidy",
-                         genome.threshold(r), e.date if e else None,
-                         "weak" if ruled or doubt.get(r["entry_id"]) else "moderate", why, 2,
-                         ("sequencing", r["entry_id"]), f"seq:cn:{gene}:{r['call']}"))
+        # one call when a test, or tied tests that agree, give the result; when tied tests
+        # differ, each amplification or deep deletion one of them calls is still raised
+        for call in sorted({t["call"] for t in r["stand"]} & {2, -2}):
+            rows = [t for t in r["stand"] if t["call"] == call]
+            ruled = genome.by_rule(rows)
+            unsure = any(doubt.get(t["entry_id"]) for t in rows)
+            why = ("The rule's cutoffs are placeholders and the ploidy is an estimate." if ruled
+                   else "0 copies: no copy of the gene left."
+                   if all(t["call_from"] == "rule" for t in rows)
+                   else "The file's own call; the caller's thresholds are not stated here.")
+            if unsure:
+                why += " The two ploidy estimates of this sample disagree."
+            if r["differ"]:
+                why += " The tests differ on this gene, and none is picked."
+            text = genome.cn_text(r)
+            out.append(Alert(
+                f"{gene} {genome.CALLS[call]} in a tie: {text}" if r["differ"]
+                else f"{gene}: {text}", _label(rows),
+                "copy-number call: the file's, else copies against ploidy",
+                next((genome.threshold(t) for t in rows if t["call_from"] == "rule"), None),
+                rows[0]["date"], "weak" if ruled or unsure or r["differ"] else "moderate", why,
+                2, ("sequencing", rows[0]["entry_id"]), f"seq:cn:{gene}:{call}"))
     return out
 
 
