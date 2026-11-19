@@ -311,33 +311,57 @@ def first_detection(obs: list[dict]) -> list[dict]:
     return [o for o in dated if o["date"] == first]
 
 
-def _seq_later(file: PatientFile) -> dict:
-    """(gene, change) -> the first tissue or not-stated sample holding it, for each change the
-    Sequencing page's rule calls first seen in a later sample (seen after the first such
-    sample's date). Read here from ``sequencing.variants`` and ``FIRST_TYPES`` until that page's
-    own function for it is named to this one."""
+def _sequencing_keys(file: PatientFile, entry_id: str, cache: dict) -> set:
+    """The Sequencing page's alert keys on the file as it stood when ``entry_id`` entered the
+    record (``file.at`` of the version that added it), computed once per version. An entry no
+    version names gives none."""
     from tumorkit.workbench import sequencing
 
-    first = [e for e in dna.samples(file) if not dna.is_copy_number(e)
-             and dna.sample_type(e) in sequencing.FIRST_TYPES]
-    if not first or not first[0].date:
-        return {}
-    return {(v["gene"], v["change"]): v["entry_ids"][0] for v in sequencing.variants(file, first)
-            if v["first_seen"] and v["first_seen"] > first[0].date}
+    n = file.version_of(entry_id)
+    if n is None:
+        return set()
+    if n not in cache:
+        cache[n] = {a.key for a in sequencing.alerts(file.at(n))}
+    return cache[n]
+
+
+def _cn_owners(file: PatientFile, copy_number: dict) -> tuple[dict, dict]:
+    """(owned, also) for the stated copy-number events (amplification and deep deletion, the
+    calls the Sequencing page alerts): owned when that page alerted the gene's call on the file
+    as it stood when the event's first detection entered the record; also when it does not own
+    it but alerts it now. Asked of the page itself, by its alert key ``seq:cn:<gene>:<call>``."""
+    from tumorkit.workbench import genome, sequencing
+
+    owned, also, cache = {}, {}, {}
+    now = None
+    for gene, obs in copy_number.items():
+        for call in {o["call"] for o in obs} & {2, -2}:
+            text, key = genome.CALLS[call], f"seq:cn:{gene}:{call}"
+            first = first_detection([o for o in obs if o["call"] == call])
+            if any(key in _sequencing_keys(file, o["entry_id"], cache) for o in first):
+                owned[(gene, text)] = (f"the Sequencing page alerted {gene} {text} when it "
+                                       "entered the record, so it is that page's to alert")
+                continue
+            if now is None:
+                now = {a.key for a in sequencing.alerts(file)}
+            if key in now:
+                also[(gene, text)] = (f"the Sequencing page also alerts {gene} {text} now; this "
+                                      "page alerted it first")
+    return owned, also
 
 
 def called_elsewhere(file: PatientFile, series: list[dict], drivers: dict,
-                     copy_number: dict) -> dict:
+                     copy_number: dict, cn_owned: dict | None = None) -> dict:
     """(gene, change) -> the page whose own rule calls this change's first detection, in words.
-    Decided once, by the first detection: ctDNA's "new" on that draw, Sequencing's "first seen in
-    a later sample" for that sample, or Sequencing's copy-number rule for the gene's call (an
-    amplification or deep deletion of one of its genes of interest: ``sequencing._interest``
-    over ``genome.cn_results``). A later call by those pages, a rise among them, neither takes
-    this away nor gives it."""
-    from tumorkit.workbench import ctdna, genome, sequencing
+    Decided once, by the first detection: ctDNA's "new" on that draw, the Sequencing page's
+    "first seen in a later sample" for that sample (``sequencing.first_seen_later``), or that
+    page's copy-number alert for the gene's call on the file as it stood when the first detection
+    entered the record (``_cn_owners``). A later call by those pages, a rise among them, neither
+    takes this away nor gives it."""
+    from tumorkit.workbench import ctdna, sequencing
 
     calls = {(r["entry_id"], r["gene"], r["change"]): r["call"] for r in series}
-    later = _seq_later(file)
+    later = {(s["gene"], s["change"]): s["entry_id"] for s in sequencing.first_seen_later(file)}
     out: dict[tuple, str] = {}
     for obs in drivers.values():
         groups: dict[tuple, list] = {}
@@ -352,14 +376,7 @@ def called_elsewhere(file: PatientFile, series: list[dict], drivers: dict,
                 elif o["page"] == "Sequencing" and later.get((g, c)) == o["entry_id"]:
                     out[(g, c)] = (f"the Sequencing page calls it first seen in a later sample "
                                    f"({_when(file, o['date'])}), so it is that page's to alert")
-    if copy_number:
-        interest = sequencing._interest(file)  # its own function for the genes its rule alerts
-        for gene, r in genome.cn_results(file).items():
-            if gene in interest and gene in copy_number:
-                for call in {t["call"] for t in r["stand"]} & {2, -2}:
-                    out[(gene, genome.CALLS[call])] = (
-                        f"the Sequencing page's copy-number rule alerts {gene} "
-                        f"{genome.CALLS[call]}, so it is that page's to alert")
+    out.update(_cn_owners(file, copy_number)[0] if cn_owned is None else cn_owned)
     return out
 
 
@@ -405,9 +422,11 @@ def context(file: PatientFile) -> dict:
     receptors, receptor_from, receptor_notes = receptor_status(file)
     first = _first_site(file)
     drivers, cn = _observations(file, series), _copy_number(file)
+    cn_owned, cn_also = _cn_owners(file, cn)
     return {"receptors": receptors, "receptor_from": receptor_from,
             "receptor_notes": receptor_notes, "drivers": drivers, "copy_number": cn,
-            "called_elsewhere": called_elsewhere(file, series, drivers, cn),
+            "called_elsewhere": called_elsewhere(file, series, drivers, cn, cn_owned),
+            "also_alerted": cn_also,
             "treatments": _treatments(file, first), "first_metastasis": first}
 
 
@@ -659,7 +678,9 @@ def hypotheses(file: PatientFile) -> dict:
         score = 2 * bool(under) + bool(need or after) + (sub == "met")
         latest = max((t["date"] for t in under if t["date"]), default="")
         called = ctx["called_elsewhere"]
-        elsewhere = [f"{g} {c}: {called[(g, c)]}" for g, c in _groups(after) if (g, c) in called]
+        also = ctx["also_alerted"]
+        elsewhere = [f"{g} {c}: {called.get((g, c)) or also[(g, c)]}" for g, c in _groups(after)
+                     if (g, c) in called or (g, c) in also]
         ranked.append(((score, latest), (row["strength"], n), {
             "id": row["id"], "key": f"evo:{row['id']}", "event": row["event"],
             "genes": row["genes"], "evidence": HYPOTHESIS,

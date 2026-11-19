@@ -247,6 +247,8 @@ def test_an_undated_profile_against_a_dated_report_is_a_disagreement():
     ctx = ev.context(f)
     assert ctx["receptors"]["HR"] is None
     assert ctx["receptor_from"]["HR"] == "conflicting statements"
+    note = next(n for n in ev.hypotheses(f)["notes"] if "disagree" in n)  # shown on the page
+    assert "the profile states ER negative" in note and "(2024-03-06) states ER positive" in note
     it = next(i for i in ev.hypotheses(f)["items"] if i["id"] == "esr1-ai")
     assert it["subtype"] == "unknown"
     assert all(a.trust == "weak" for a in ev.alerts(f))
@@ -516,11 +518,32 @@ def test_a_copy_number_event_sequencing_does_not_alert_is_alerted_here():
         "evo:fgfr-endocrine:FGF3:amplification"]
     pten = cn("alpelisib", "PTEN", -2)  # a breast pathway gene: the Sequencing page's
     it = next(i for i in ev.hypotheses(pten)["items"] if i["id"] == "pten-loss")
-    assert ev.alerts(pten) == [] and "copy-number rule alerts PTEN" in it["called_elsewhere"][0]
+    assert ev.alerts(pten) == []
+    assert "alerted PTEN deep deletion when it entered the record" in it["called_elsewhere"][0]
     fgfr = next(i for i in ev.hypotheses(cn("letrozole", "FGF3", 2))["items"]
                 if i["id"] == "fgfr-endocrine")
     assert "a copy-number call the row names" in fgfr["status"] and "not judged" not in \
         fgfr["status"]
+
+
+def test_copy_number_ownership_is_decided_when_the_event_entered_the_record():
+    deletion = seq("2025-09-01", copy_number=[{"gene": "FAT1", "copies": None, "call": -2}],
+                   ploidy=2.0)
+    f = walk(deletion)  # version 3: Sequencing does not alert FAT1, so this page does
+    key = "evo:fat1-cdk46:FAT1:deep deletion"
+    assert [a.key for a in ev.alerts(f)] == [key]
+    g = add_version(f, [seq("2025-10-01", ("FAT1", "p.R100Q", 50, 200), sample="S2")],
+                    "a FAT1 variant", now=NOW)  # now FAT1 is one of that page's genes
+    from tumorkit.workbench import sequencing
+    assert any(a.key == "seq:cn:FAT1:-2" for a in sequencing.alerts(g))
+    assert [a.key for a in ev.alerts(g)] == [key]  # a later version moves nothing
+    it = next(i for i in ev.hypotheses(g)["items"] if i["id"] == "fat1-cdk46")
+    assert any("also alerts FAT1 deep deletion now" in x for x in it["called_elsewhere"])
+    # a gene of that page's interest at the first detection is its at every version
+    pten = walk(seq("2025-09-01", copy_number=[{"gene": "PTEN", "copies": None, "call": -2}],
+                    ploidy=2.0), rx("alpelisib", "2025-04-01"))
+    for n in range(3, len(pten.versions) + 1):
+        assert not any(a.key.startswith("evo:pten-loss") for a in ev.alerts(pten.at(n))), n
 
 
 def test_written_forms_of_a_stop_and_unknown_consequences():

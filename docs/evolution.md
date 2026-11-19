@@ -26,7 +26,7 @@ why. Clonal order and cell fractions work for every cancer.
 | Receptor status | the profile's `biomarkers` and the documents workbench's facts (`documents.facts`, `documents.within`, `documents.changes`). Names are read as a form or a report gives them ("ER status", "Estrogen receptor", "HER2/neu", "Hormone receptor": `MARKER_NAMES`). Per marker the latest dated statement is read, and an earlier one that differs is history, said in the note. Statements read together that differ (the same date, or undated, the profile included) settle nothing, and the note names each. A fact one report states with two values is not stated. A group is positive when any member is stated positive, negative when every member is (breast: hormone receptor = ER, PR, or a hormone-receptor statement; HER2 = HER2) |
 | Observed changes | every active sequencing entry's variants. A plasma variant counts only where `ctdna.series` calls it detected and informative and in the tumor's picture. A synonymous, intronic (outside the canonical splice site), untranslated or `p.?` change is left out |
 | Copy-number events | `genome.landscape`, only calls the file states or 0 copies. A call made by rule from copies and ploidy is an inference, so it does not count as seeing an event. A stated call alerts here unless the Sequencing page's copy-number rule alerts that gene's call (its genes of interest: the breast pathway genes, genes with a sequenced variant, genes of evidence entries) |
-| What other pages call, at a change's first detection | Sequencing's "first seen in a later sample" rule (a variant first seen after the first tissue or not-stated sample, read here through `sequencing.variants` and `FIRST_TYPES` until that page's own function is named), ctDNA's `new` in `ctdna.series` for that draw, and Sequencing's copy-number rule |
+| What other pages call, at a change's first detection | Sequencing's "first seen in a later sample" (`sequencing.first_seen_later`, the function that page raises its own alert from), ctDNA's `new` in `ctdna.series` for that draw, and Sequencing's copy-number alert on the file as it stood when the event entered the record (`sequencing.alerts(file.at(file.version_of(entry_id)))` holds `seq:cn:<gene>:<call>`) |
 | Setting of a course | before or after the first new site recorded on imaging (`read.new_sites`), and the course's stated intent ("adjuvant") |
 | Purity, copies, intervals, cell fractions | `genome.allele_fractions` and `genome.cn_match`: the entry's own purity and copies, else the copy-number test of the same sample on the same date. These call `tumorkit.dna.wilson`, `clonal_range` and `ccf` |
 | Plasma calls | `ctdna.series`. A plasma point keeps the ctDNA page's call ("not found (no detection limit stated)" is never shown as "not detected") and its informative flag |
@@ -55,10 +55,13 @@ An alert is raised only when all of these hold:
    course is not the event: the item says "seen on DATE, before the course began", and the
    summary counts it apart.
 3. No other page's own rule calls that first detection: ctDNA's "new" on that draw, Sequencing's
-   "first seen in a later sample" for that sample, or Sequencing's copy-number rule (an
-   amplification or deep deletion of one of its genes of interest, read with its own
-   `sequencing._interest` over `genome.cn_results`). A watch-list row alone suppresses nothing;
-   the item names it.
+   "first seen in a later sample" for that sample (`sequencing.first_seen_later`), or
+   Sequencing's copy-number alert for the gene's call. For copy number the page itself is asked,
+   on the file as it stood when the first detection entered the record: the event is
+   Sequencing's if and only if `sequencing.alerts(file.at(file.version_of(entry_id)))` holds
+   `seq:cn:<gene>:<call>`. If that page starts alerting the gene later (a variant in it is
+   sequenced), both alerts stand, and the item says that the Sequencing page also alerts it now.
+   A watch-list row alone suppresses nothing; the item names it.
 
 Who alerts a change is decided once, by its first detection. Later calls by other pages never
 take evolution's alert away and never give it one. A later rise that ctDNA alerts is another
