@@ -292,6 +292,12 @@ def test_host_must_name_this_machine(site):
     assert status == 421  # two Host headers
 
 
+def test_without_the_switch_the_host_check_stays_with_a_token(locked):
+    server, _ = locked
+    headers = {"Host": "kit.example.org", "Authorization": f"Bearer {TOKEN}"}
+    assert _ask(server, "GET", "/health", headers=headers)[0] == 421
+
+
 def test_a_browser_origin_is_refused(site):
     _, server, _ = site
     for origin in ("http://evil.example", f"http://127.0.0.1:{server.server_address[1]}", "null"):
@@ -336,6 +342,12 @@ def test_remote_only(tmp_path, monkeypatch, capsys):
     try:
         assert _ask(server, "GET", "/patients")[0] == 401  # a loopback caller needs the token
         auth = {"Authorization": f"Bearer {TOKEN}"}
+        public = {"Host": "kit.example.org"}  # as a proxy passes the public Host upstream
+        assert _ask(server, "GET", "/health", headers={**public, **auth})[0] == 200
+        assert _ask(server, "GET", "/health", headers=public)[0] == 401
+        assert _ask(server, "GET", "/health", headers={**public, **auth,
+                                                       "Origin": "https://kit.example.org"})[0] \
+            == 403  # Origin is refused under the switch too
         _, body, _, _ = _ask(server, "GET", "/patients", headers=auth)
         assert LOCAL not in [r["id"] for r in body["patients"]]
         assert body["left_out"]["local"] == 1

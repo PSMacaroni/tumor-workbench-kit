@@ -11,8 +11,9 @@ remote, and never sent a local file, when the server runs with ``remote_only`` (
 proxy), is bound to anything but a loopback address, the request does not come from a loopback
 address, or it carries a proxy's header. Headers can only make a caller remote, never local.
 
-Before anything else a request is checked: on a loopback bind its Host must name this machine
-and port (a hostile page that rebinds its domain to 127.0.0.1 sends its own name); a request
+Before anything else a request is checked: on a loopback bind without ``remote_only`` its Host
+must name this machine and port (a hostile page that rebinds its domain to 127.0.0.1 sends its
+own name); a request
 with an Origin header (a browser page's) is refused on every bind; a proxied request needs a
 token. With ``TUMORKIT_TOKEN`` set every request needs it as a bearer token, compared in
 constant time and never logged. A log line holds the method, the route's shape and the status:
@@ -168,9 +169,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     # --- who may ask ----------------------------------------------------------------------------
     def _admitted(self) -> bool:
-        """The Host on a loopback bind, no Origin, no proxy without a token, then the token."""
+        """The Host on a loopback bind without ``remote_only``, no Origin, no proxy without a
+        token, then the token. Under ``remote_only`` every caller needs the token, which a
+        rebinding page cannot know, so the Host is not checked there (a proxy may pass the
+        public one upstream)."""
         s = self.server
-        if s.loopback and not self._host_ok():
+        if s.loopback and not s.remote_only and not self._host_ok():
             self._error(421, "the Host header must name this machine (localhost, 127.0.0.1 or "
                              f"[::1]) and port {s.server_address[1]}")
             return False

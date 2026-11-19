@@ -62,7 +62,8 @@ What it refuses, and why:
 - **Another site's page in the clinician's browser gets nothing.** No CORS header is sent, but
   that alone does not protect a server on 127.0.0.1: a hostile page can point its own domain
   at 127.0.0.1 (DNS rebinding), and its requests then come from this machine and count as the
-  page's own origin. Two checks close that. On a loopback bind, a request whose `Host` is not
+  page's own origin. Two checks close that. On a loopback bind without `--remote-only`, a
+  request whose `Host` is not
   `localhost`, `127.0.0.1` or `[::1]` with the bound port (or has no `Host`) is refused with
   421: a rebound page sends its own name. On every bind, a request with an `Origin` header is
   refused with 403: browsers send it on cross-origin requests and on POSTs, and no browser page
@@ -79,9 +80,9 @@ What it refuses, and why:
   internet would look local: no token needed, local files served. With `--remote-only` every
   caller is remote and needs the token, and starting without one is refused, also on a
   loopback bind. A request that carries a proxy's header reaching a server without a token is
-  refused with 403 and a message naming the switch. On a loopback bind the Host check still
-  applies, so the proxy must send `Host: 127.0.0.1:<port>` upstream (nginx's default for
-  `proxy_pass http://127.0.0.1:<port>`; others need it set).
+  refused with 403 and a message naming the switch. A proxy needs the switch and a token and
+  nothing else: under the switch the Host is not checked, because every caller needs the
+  token, which a rebinding page cannot know, so the proxy may pass the public Host upstream.
 - **Limits.** A body is at most 64 KiB, must be a JSON object and must come with a
   `Content-Length` of at most 10 ASCII digits (no chunked bodies); NaN, Infinity and numbers
   too large for a float are refused. A socket read waits at most 10 seconds. A path segment is
