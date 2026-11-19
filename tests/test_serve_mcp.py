@@ -4,6 +4,7 @@ subprocess over stdio."""
 
 import io
 import json
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -220,3 +221,24 @@ def test_a_real_subprocess(store):
     assert len(replies[1]["result"]["tools"]) == len(tools.TOOLS) + 1
     assert replies[2]["result"]["structuredContent"] == tools.call(store.load(CRC), "profile", {})
     assert b"tumorkit MCP server" in done.stderr
+
+
+def test_no_registry_tool_has_its_own_patient_argument():
+    """The doors add ``patient``; a registry tool with one of its own would be taken over."""
+    for s in tools.schemas():
+        assert "patient" not in s["parameters"].get("properties", {}), s["name"]
+
+
+def test_the_patient_argument_is_the_stores_id_rule():
+    pattern = re.compile(mcp.PATIENT["pattern"])
+    for good in (BREAST, "P-0001", "a" * 64):
+        assert pattern.search(good), good
+    for bad in ("", "..", "../x", "a" * 65, "-x", "a b"):
+        assert not pattern.search(bad), bad
+
+
+def test_a_stateless_request_for_2025_11_25_is_told_to_initialize(store):
+    meta = {**META, mcp.VERSION_KEY: mcp.LEGACY}
+    error = mcp.handle(_req(1, "tools/list", {"_meta": meta}), store)["error"]
+    assert error["code"] == mcp.UNSUPPORTED_VERSION
+    assert "initialize only" in error["message"] and mcp.LEGACY in error["message"]

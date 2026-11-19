@@ -40,10 +40,11 @@ def allowed(file: PatientFile, remote: bool, mcp: bool = False) -> str | None:
 
 
 def patients(store, remote: bool, mcp: bool = False) -> dict:
-    """One row per readable file that ``allowed`` lets through (``ROW_KEYS`` of ``cohort.row``;
-    ``alerts`` counts the file's alerts, None when a workbench cannot read it and ``problem``
-    says why), and how many files were left out: unreadable, or holding local data. A file left
-    out is counted, never named."""
+    """One row per readable file that ``allowed`` lets through (``ROW_KEYS`` of ``cohort.row``),
+    and how many files were left out: unreadable, or holding local data. A file left out is
+    counted, never named. ``alerts`` is ``cohort.row``'s count: the open alerts, those raised on
+    the file's latest version (review marks are not read); None when a workbench cannot read the
+    file, and ``problem`` then says why."""
     files = cohort.load(store)
     rows, local = [], 0
     for f in files:

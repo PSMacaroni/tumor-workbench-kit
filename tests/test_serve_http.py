@@ -1,5 +1,6 @@
 """The HTTP door: every route on a store of the two synthetic patients, a local copy and a broken
-file; the loopback rule, the token, the limits, the log; results equal to ``tools.call``."""
+file; the loopback rule, the Host and Origin checks, proxies and --remote-only, the token, the
+limits, failures, the log; results equal to ``tools.call``; the docs' example."""
 
 import json
 import re
@@ -7,6 +8,7 @@ import socket
 import threading
 from dataclasses import replace
 from http.client import HTTPConnection
+from pathlib import Path
 
 import pytest
 
@@ -63,6 +65,10 @@ def _ask(server, method, path, body=None, headers=None):
     raw = r.read()
     conn.close()
     return r.status, json.loads(raw), {k.lower(): v for k, v in r.getheaders()}, raw
+
+
+def _host(server) -> str:
+    return f"Host: 127.0.0.1:{server.server_address[1]}\r\n"
 
 
 def _raw(server, data: bytes):
@@ -135,9 +141,13 @@ def test_limits(site, monkeypatch):
     status, _, _, _ = _ask(server, "GET", f"/patients/{'x' * 300}/tools/profile")
     assert status == 414
     path = f"/patients/{BREAST}/tools/search"
-    status, body = _raw(server, f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: "
+    status, body = _raw(server, f"POST {path} HTTP/1.1\r\n{_host(server)}Content-Length: "
                                 f"{serve.MAX_BODY + 1}\r\n\r\n".encode())
     assert status == 413 and body["status"] == 413
+    for length in (b"\xb2", b"1" * 5000, b"\xd9\xa3", b"12345678901", b"+5", b"0x10"):
+        status, body = _raw(server, f"POST {path} HTTP/1.1\r\n{_host(server)}".encode()
+                            + b"Content-Length: " + length + b"\r\n\r\n")
+        assert status == 400 and "ASCII digits" in body["error"], length[:12]
     for data in (b"not json", b"[1, 2]", b'{"text": NaN}', b"\xff\xfe", b"[" * 5000 + b"]" * 5000):
         status, body, _, _ = _ask(server, "POST", path, data)
         assert status == 400, data[:20]
@@ -146,8 +156,8 @@ def test_limits(site, monkeypatch):
     status, body, _, _ = _ask(server, "POST", path, None, {"Content-Length": "-4"})
     assert status == 400
     monkeypatch.setattr(http._Handler, "timeout", 0.5)
-    status, body = _raw(server, f"POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n"
-                                "ab".encode())
+    status, body = _raw(server, f"POST {path} HTTP/1.1\r\n{_host(server)}Content-Length: 10"
+                                "\r\n\r\nab".encode())
     assert status == 408
 
 
@@ -227,15 +237,26 @@ def test_non_loopback_needs_a_token(tmp_path, monkeypatch, capsys):
 
 def test_odd_input_never_breaks_the_server(site):
     _, server, _ = site
-    for data in (b"\r\n\r\n", b"GET\r\n\r\n", b"GET / HTTP/9.9\r\n\r\n",
-                 b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n",
-                 b"POST /patients/x/tools/profile HTTP/1.1\r\nContent-Length: zz\r\n\r\n",
-                 "GET /patients/é/tools/profile HTTP/1.1\r\n\r\n".encode()):
+    host = _host(server).encode()
+    answered = {
+        b"GET\r\n\r\n": 400,
+        b"GET / HTTP/9.9\r\n\r\n": 505,
+        b"GET / HTTP/1.1 extra\r\n\r\n": 400,
+        b"POST /patients/x/tools/profile HTTP/1.1\r\n" + host + b"Content-Length: zz\r\n\r\n": 400,
+        "GET /patients/é/tools/profile HTTP/1.1\r\n".encode() + host + b"\r\n": 404,
+        b"GET /health HTTP/1.1\r\n" + host + b"Bad header line\r\n\r\n": 200,
+    }
+    for data, expected in answered.items():
+        status, body = _raw(server, data)
+        assert status == expected and isinstance(body, dict), data[:40]
+    # Left unasserted by design: an empty request line, which the standard library closes
+    # unanswered, and a request line over 65,536 bytes, which it answers 414 after reading only
+    # part of it, so the kernel may reset the connection before the answer is read.
+    for data in (b"\r\n\r\n", b"GET /" + b"a" * 70000 + b" HTTP/1.1\r\n\r\n"):
         try:
-            status, body = _raw(server, data)
-        except (ValueError, IndexError, OSError):  # a garbled line may be closed unanswered
-            continue
-        assert 400 <= status < 600 and isinstance(body, dict) and "error" in body, data[:30]
+            _raw(server, data)
+        except (ValueError, IndexError, OSError):
+            pass
     assert _ask(server, "GET", "/health")[0] == 200
 
 
@@ -252,3 +273,129 @@ def test_log_holds_no_id_argument_or_result(site):
     ids = set(store.ids()) | {"P-9999", "%2E%2E"}
     assert not any(i in text for i in ids)
     assert "zebra" not in text and "Synthetic" not in text and "x" * 50 not in text
+
+
+# --- fix round 1: rebinding, proxies, the switch, failures, drained bodies, the docs ---------
+
+def test_host_must_name_this_machine(site):
+    _, server, _ = site
+    port = server.server_address[1]
+    for host in (f"localhost:{port}", f"127.0.0.1:{port}", f"[::1]:{port}", f"LOCALHOST:{port}"):
+        assert _ask(server, "GET", "/health", headers={"Host": host})[0] == 200, host
+    for host in (f"evil.example:{port}", "127.0.0.1", f"127.0.0.1:{port + 1}",
+                 f"127.0.0.2:{port}", "localhost.evil.example"):
+        status, body, _, _ = _ask(server, "GET", "/patients", headers={"Host": host})
+        assert status == 421 and body["status"] == 421, host
+    status, body = _raw(server, b"GET /patients HTTP/1.0\r\n\r\n")  # no Host at all
+    assert status == 421 and "Host" in body["error"]
+    status, _ = _raw(server, b"GET /patients HTTP/1.0\r\n" + _host(server).encode() * 2 + b"\r\n")
+    assert status == 421  # two Host headers
+
+
+def test_a_browser_origin_is_refused(site):
+    _, server, _ = site
+    for origin in ("http://evil.example", f"http://127.0.0.1:{server.server_address[1]}", "null"):
+        status, body, _, _ = _ask(server, "GET", "/patients", headers={"Origin": origin})
+        assert status == 403 and body["error"] == http.BROWSER, origin
+    status, _, _, _ = _ask(server, "POST", f"/patients/{BREAST}/tools/search", {"text": "CT"},
+                           {"Origin": "http://evil.example"})
+    assert status == 403
+
+
+@pytest.mark.parametrize("header", http.PROXY_HEADERS)
+def test_a_proxied_request_without_a_token_is_refused(site, header):
+    _, server, _ = site
+    status, body, _, _ = _ask(server, "GET", "/patients", headers={header: "127.0.0.1"})
+    assert status == 403 and body["error"] == http.PROXIED and "--remote-only" in body["error"]
+
+
+def test_a_proxied_request_is_remote(locked):
+    server, _ = locked
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    _, body, _, _ = _ask(server, "GET", "/patients", headers=auth)
+    assert LOCAL in [r["id"] for r in body["patients"]]  # loopback peer, no proxy header
+    _, body, _, _ = _ask(server, "GET", "/patients", headers={**auth, "Via": "1.1 proxy"})
+    assert LOCAL not in [r["id"] for r in body["patients"]]
+    status, body, _, _ = _ask(server, "GET", f"/patients/{LOCAL}/tools/profile",
+                              headers={**auth, "X-Forwarded-For": "127.0.0.1"})
+    assert status == 403 and body["refused"] == "local"
+
+
+def test_remote_only(tmp_path, monkeypatch, capsys):
+    store = _store(tmp_path / "store")
+    with pytest.raises(ValueError, match="remote-only"):
+        http.make_server(store, "127.0.0.1", 0, remote_only=True)
+    with pytest.raises(ValueError, match="ASCII"):
+        http.make_server(store, "127.0.0.1", 0, token="töken")
+    monkeypatch.delenv("TUMORKIT_TOKEN", raising=False)
+    assert cli.main(["http", "--home", str(store.root), "--port", "0", "--remote-only"]) == 2
+    monkeypatch.setenv("TUMORKIT_SERVE_REMOTE", "1")
+    assert cli.main(["http", "--home", str(store.root), "--port", "0"]) == 2
+    assert "remote-only" in capsys.readouterr().err
+    server, _ = _start_remote_only(store)
+    try:
+        assert _ask(server, "GET", "/patients")[0] == 401  # a loopback caller needs the token
+        auth = {"Authorization": f"Bearer {TOKEN}"}
+        _, body, _, _ = _ask(server, "GET", "/patients", headers=auth)
+        assert LOCAL not in [r["id"] for r in body["patients"]]
+        assert body["left_out"]["local"] == 1
+        status, body, _, _ = _ask(server, "GET", f"/patients/{LOCAL}/tools/profile",
+                                  headers=auth)
+        assert status == 403 and body["error"] == serve.LOCAL_REMOTE
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _start_remote_only(store):
+    logs = []
+    server = http.make_server(store, "127.0.0.1", 0, token=TOKEN, log=logs.append,
+                              remote_only=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, logs
+
+
+def test_a_handler_failure_is_a_json_500_and_one_log_line(tmp_path, monkeypatch, capfd):
+    store = _store(tmp_path / "store")
+    server, logs = _start(store)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("a synthetic failure")
+
+    monkeypatch.setattr(serve, "patients", boom)
+    try:
+        capfd.readouterr()
+        status, body, _, _ = _ask(server, "GET", "/patients")
+        assert (status, body) == (500, {"error": "the server failed on this request",
+                                        "status": 500})
+        assert _ask(server, "GET", "/health")[0] == 200  # the server goes on
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert logs == ["other - 500", "GET /health 200"]
+    out, err = capfd.readouterr()
+    assert out == "" and err == ""
+
+
+def test_a_refusal_is_read_whole_after_a_body(site, locked):
+    _, server, _ = site
+    body = b'{"text": "' + b"x" * 30000 + b'"}'
+    for path in ("/health", "/nope"):
+        status, answer = _raw(server, f"POST {path} HTTP/1.1\r\n{_host(server)}Content-Length: "
+                                      f"{len(body)}\r\n\r\n".encode() + body)
+        assert status in (404, 405) and answer["status"] == status, path
+    locked_server, _ = locked
+    status, answer = _raw(locked_server, f"POST /patients/{BREAST}/tools/search HTTP/1.1\r\n"
+                                         f"{_host(locked_server)}Content-Length: {len(body)}"
+                                         "\r\n\r\n".encode() + body)
+    assert status == 401 and answer["status"] == 401
+
+
+def test_the_docs_example_is_a_real_answer(tmp_path):
+    store = Store(tmp_path)
+    synthetic.write(store)
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "serve.md").read_text(encoding="utf-8")
+    shown = json.loads(re.search(r"```json\n(.*?)```", doc, re.DOTALL).group(1))
+    assert shown == serve.patients(store, remote=False)
+    summary = tools.call(store.load(BREAST), "compare_versions", {"a": 1, "b": 3})["summary"]
+    assert " ".join(summary.split()) in " ".join(doc.split())

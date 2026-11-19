@@ -6,12 +6,17 @@
     POST /patients/<id>/tools/<name>    serve.run with the body's JSON object as arguments
     GET  /patients/<id>/tools/<name>    the same with no arguments
 
-No write endpoint and no CORS header: a front end on another origin is served through its own
-server. Bound to 127.0.0.1 unless told otherwise; a caller is remote when the server is bound to
-anything but a loopback address or the request does not come from one, and a remote caller is
-never sent a local file. With ``TUMORKIT_TOKEN`` set every request needs it as a bearer token,
-compared in constant time and never logged. A log line holds the method, the route's shape and
-the status: never a patient id, an argument or a result.
+No write endpoint and no CORS header. Bound to 127.0.0.1 unless told otherwise. A caller is
+remote, and never sent a local file, when the server runs with ``remote_only`` (behind a
+proxy), is bound to anything but a loopback address, the request does not come from a loopback
+address, or it carries a proxy's header. Headers can only make a caller remote, never local.
+
+Before anything else a request is checked: on a loopback bind its Host must name this machine
+and port (a hostile page that rebinds its domain to 127.0.0.1 sends its own name); a request
+with an Origin header (a browser page's) is refused on every bind; a proxied request needs a
+token. With ``TUMORKIT_TOKEN`` set every request needs it as a bearer token, compared in
+constant time and never logged. A log line holds the method, the route's shape and the status:
+never a patient id, an argument or a result.
 """
 
 from __future__ import annotations
@@ -30,10 +35,20 @@ from tumorkit import serve
 from tumorkit.agent import tools
 
 MAX_SEGMENT = 200    # characters of one path segment
+MAX_LENGTH_DIGITS = 10  # a Content-Length longer than this is refused before int() sees it
 READ_TIMEOUT = 10    # seconds a socket read may wait
 TOOL_ROUTE = "/patients/<id>/tools/<name>"
+LOCAL_NAMES = ("localhost", "127.0.0.1", "[::1]")
+PROXY_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Real-IP", "Via")
 NO_TOKEN = ("a host that is not a loopback address needs TUMORKIT_TOKEN set, or "
             "anyone who can reach the port could read the store")
+NO_TOKEN_REMOTE = ("--remote-only treats every caller as remote and needs TUMORKIT_TOKEN set: "
+                   "behind a proxy every caller would otherwise read the store")
+ASCII_TOKEN = "TUMORKIT_TOKEN must be ASCII (a header cannot carry anything else intact)"
+PROXIED = ("a request through a proxy (it carries Forwarded, X-Forwarded-For, X-Real-IP or "
+           "Via) is served only by a server started with --remote-only and TUMORKIT_TOKEN")
+BROWSER = ("a request from a browser page (it carries Origin) is not served: serve a front end "
+           "through its own server")
 
 
 def is_loopback(host) -> bool:
@@ -54,10 +69,14 @@ class _Handler(BaseHTTPRequestHandler):
     sys_version = ""
     default_request_version = "HTTP/1.0"  # so even a refusal of a garbled line has a status line
     shape = "-"
+    _sent = False    # the status line has gone out
+    _quiet = False   # the reply is not logged (the 500 after a failure logs its own line)
+    _read = False    # the request body has been read or drained
 
     # --- replies and the log ----------------------------------------------------------------
     def _reply(self, status: int, body, headers: dict | None = None) -> None:
         data = json.dumps(body, allow_nan=False).encode("utf-8")
+        self._sent = True
         self.send_response(status)
         for k, v in {"Content-Type": "application/json; charset=utf-8",
                      "Content-Length": str(len(data)), "Cache-Control": "no-store",
@@ -68,7 +87,32 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def _error(self, status: int, message: str, headers: dict | None = None) -> None:
+        self._drain()
         self._reply(status, {"error": message, "status": status}, headers)
+
+    def _length(self) -> int | None:
+        """The Content-Length as a number: ASCII digits only, at most ``MAX_LENGTH_DIGITS``
+        (``str.isdigit`` takes a superscript two, and ``int`` refuses 4,300 digits)."""
+        headers = getattr(self, "headers", None)  # none before the request line is parsed
+        size = (headers.get("Content-Length", "0") if headers else "0").strip()
+        if size.isascii() and size.isdigit() and len(size) <= MAX_LENGTH_DIGITS:
+            return int(size)
+        return None
+
+    def _drain(self) -> None:
+        """Read and drop up to ``MAX_BODY`` bytes of a body not read yet, so that a refusal is
+        not lost to a connection reset when the socket closes with data unread."""
+        headers = getattr(self, "headers", None)
+        if (self._read or getattr(self, "command", None) != "POST" or headers is None
+                or "Transfer-Encoding" in headers):
+            return
+        self._read = True
+        n = self._length()
+        if n:
+            try:
+                self.rfile.read(min(n, serve.MAX_BODY))
+            except OSError:
+                pass
 
     def send_error(self, code, message=None, explain=None):
         """The standard library's own refusals (a request line it cannot parse, an unknown
@@ -81,11 +125,28 @@ class _Handler(BaseHTTPRequestHandler):
         self._error(code, phrase)
 
     def log_request(self, code="-", size="-"):
+        if self._quiet:
+            return
         method = self.command if self.command in ("GET", "POST") else "other"
         self.server.log(f"{method} {self.shape} {int(code) if isinstance(code, int) else code}")
 
     def log_message(self, format, *args):  # noqa: A002  the base class's name
         """Nothing else is logged: the base class's lines hold the path and the caller's text."""
+
+    def handle_one_request(self):
+        """The base class's, with any failure answered as a JSON 500 (when nothing has gone
+        out yet) and one log line, never a traceback."""
+        try:
+            super().handle_one_request()
+        except Exception:  # noqa: BLE001  no request stops the server or reaches stderr
+            self.close_connection = True
+            self.server.log("other - 500")
+            if not self._sent:
+                self._quiet = True
+                try:
+                    self._error(500, "the server failed on this request")
+                except Exception:  # noqa: BLE001  the connection is gone
+                    pass
 
     # --- methods ------------------------------------------------------------------------------
     def __getattr__(self, name):
@@ -94,16 +155,46 @@ class _Handler(BaseHTTPRequestHandler):
         raise AttributeError(name)
 
     def _not_allowed(self) -> None:
-        if self._authorized():
+        if self._admitted():
             self._error(405, "only GET and POST", {"Allow": "GET, POST"})
 
     def do_GET(self) -> None:  # noqa: N802  the base class's name
-        if self._authorized():
+        if self._admitted():
             self._route("GET")
 
     def do_POST(self) -> None:  # noqa: N802
-        if self._authorized():
+        if self._admitted():
             self._route("POST")
+
+    # --- who may ask ----------------------------------------------------------------------------
+    def _admitted(self) -> bool:
+        """The Host on a loopback bind, no Origin, no proxy without a token, then the token."""
+        s = self.server
+        if s.loopback and not self._host_ok():
+            self._error(421, "the Host header must name this machine (localhost, 127.0.0.1 or "
+                             f"[::1]) and port {s.server_address[1]}")
+            return False
+        if "Origin" in self.headers:
+            self._error(403, BROWSER)
+            return False
+        if self._proxied and not s.token:
+            self._error(403, PROXIED)
+            return False
+        return self._authorized()
+
+    def _host_ok(self) -> bool:
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1:
+            return False
+        port = self.server.server_address[1]
+        ok = {f"{name}:{port}" for name in LOCAL_NAMES}
+        if port == 80:
+            ok.update(LOCAL_NAMES)
+        return hosts[0].strip().lower() in ok
+
+    @property
+    def _proxied(self) -> bool:
+        return any(h in self.headers for h in PROXY_HEADERS)
 
     def _authorized(self) -> bool:
         token = self.server.token
@@ -111,14 +202,16 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         scheme, _, given = self.headers.get("Authorization", "").partition(" ")
         if scheme.lower() == "bearer" and hmac.compare_digest(
-                given.strip().encode("utf-8", "replace"), token.encode("utf-8", "replace")):
+                given.strip().encode("utf-8", "replace"), token.encode("ascii")):
             return True
         self._error(401, "a bearer token is needed", {"WWW-Authenticate": "Bearer"})
         return False
 
     @property
     def _remote(self) -> bool:
-        return not self.server.loopback or not is_loopback(self.client_address[0])
+        s = self.server
+        return (s.remote_only or not s.loopback or self._proxied
+                or not is_loopback(self.client_address[0]))
 
     # --- routes -------------------------------------------------------------------------------
     def _route(self, method: str) -> None:
@@ -148,19 +241,23 @@ class _Handler(BaseHTTPRequestHandler):
     def _body(self) -> dict | None:
         """The request body as a JSON object (none is no arguments), or None after a refusal."""
         if "Transfer-Encoding" in self.headers:
+            self.close_connection = True
             self._error(411, "send the body with a Content-Length")
             return None
-        size = self.headers.get("Content-Length", "0").strip()
-        if not size.isdigit():
-            self._error(400, "Content-Length is not a whole number")
+        n = self._length()
+        if n is None:
+            self._read = True  # its length is unknown, so nothing can be drained
+            self._error(400, "Content-Length must be a whole number of at most "
+                             f"{MAX_LENGTH_DIGITS} ASCII digits")
             return None
-        if int(size) > serve.MAX_BODY:
+        if n > serve.MAX_BODY:
             self._error(413, f"a body is at most {serve.MAX_BODY} bytes")
             return None
-        if int(size) == 0:
+        self._read = True
+        if n == 0:
             return {}
         try:
-            data = self.rfile.read(int(size))
+            data = self.rfile.read(n)
         except OSError:  # a timeout included
             self.close_connection = True
             self._error(408, "the body did not arrive in time")
@@ -186,18 +283,34 @@ class _Handler(BaseHTTPRequestHandler):
         return self._reply(status, out)
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        """A failure outside a request's own handling (a connection reset at the end): one log
+        line, no traceback and no client address."""
+        self.log("other - 500")
+
+
+class _Server6(_Server):
+    address_family = socket.AF_INET6
+
+
 def make_server(store, host: str = "127.0.0.1", port: int = 8765, token: str | None = None,
-                log=None) -> ThreadingHTTPServer:
+                log=None, remote_only: bool = False) -> ThreadingHTTPServer:
     """A server over ``store``, not yet serving (call ``serve_forever``). ``log`` takes each log
-    line (default: stderr). Raises ValueError for a non-loopback host without a token."""
+    line (default: stderr). ``remote_only``: every caller is remote and needs the token, for a
+    server behind a proxy. Raises ValueError for a non-loopback host or ``remote_only`` without
+    a token, and for a token that is not ASCII."""
     loopback = is_loopback(host)
+    if token and not token.isascii():
+        raise ValueError(ASCII_TOKEN)
+    if remote_only and not token:
+        raise ValueError(NO_TOKEN_REMOTE)
     if not loopback and not token:
         raise ValueError(NO_TOKEN)
-    cls = ThreadingHTTPServer
-    if ":" in host:
-        cls = type("Server6", (ThreadingHTTPServer,), {"address_family": socket.AF_INET6})
-    server = cls((host, port), _Handler)
-    server.daemon_threads = True
+    server = (_Server6 if ":" in host else _Server)((host, port), _Handler)
     server.store, server.token, server.loopback = store, token or None, loopback
+    server.remote_only = remote_only
     server.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
     return server

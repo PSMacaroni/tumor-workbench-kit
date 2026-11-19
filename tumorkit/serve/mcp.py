@@ -21,6 +21,7 @@ import sys
 import tumorkit
 from tumorkit import serve
 from tumorkit.agent import tools
+from tumorkit.store import FILE_ID
 
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
@@ -32,13 +33,14 @@ SERVER = {"name": "tumorkit", "title": "Tumor Workbench Kit", "version": tumorki
 CAPABILITIES = {"tools": {}}
 CACHE = {"ttlMs": 300_000, "cacheScope": "public"}  # the tool list holds no patient data
 INSTRUCTIONS = ("Read-only tools over a store of patient files. Call list_patients for the "
-                "files' ids, then a tool with patient set to one. Every item in a result "
-                "carries its evidence label (observed, model inference or hypothesis) and the "
-                "refs it rests on. Files that hold local data are not served over MCP.")
+                "files' ids, then a tool with patient set to one. Findings and alerts carry "
+                "their evidence label (observed, model inference or hypothesis), and every "
+                "result lists the refs it rests on. Files that hold local data are not served "
+                "over MCP.")
 LIST_PATIENTS = ("The patient files this server serves: id, title, cancer, kind, versions and "
                  "the number of alerts, and how many files were left out (unreadable, or "
                  "holding local data, which is not served over MCP).")
-PATIENT = {"type": "string", "maxLength": 64,
+PATIENT = {"type": "string", "pattern": f"^{FILE_ID.pattern}$",  # the store's one id rule
            "description": "the patient file's id, as list_patients gives it"}
 
 PARSE_ERROR, INVALID_REQUEST, NOT_FOUND, INVALID_PARAMS, INTERNAL = (
@@ -91,7 +93,8 @@ def _call(params: dict, store) -> dict:
 def _modern(method: str, params: dict, meta: dict, store) -> dict:
     version = meta.get(VERSION_KEY)
     if version != MODERN:
-        raise _Refused(UNSUPPORTED_VERSION, "Unsupported protocol version",
+        raise _Refused(UNSUPPORTED_VERSION, f"Unsupported protocol version: {MODERN} is served "
+                       f"by request, {LEGACY} through initialize only",
                        {"supported": SUPPORTED, "requested": str(version)[:serve.QUOTE]})
     if not isinstance(meta.get(CAPS_KEY), dict):
         raise _Refused(INVALID_PARAMS, f"Invalid params: _meta needs {CAPS_KEY}")
@@ -140,9 +143,11 @@ def _valid_id(x) -> bool:
 
 
 def handle(message, store, session: dict | None = None) -> dict | None:
-    """The answer to one message, None for a notification. ``session``: a dict the stdio loop
-    keeps for clients that open with ``initialize`` (a request with modern ``_meta`` needs
-    none). Never raises."""
+    """The answer to one message, None for a notification. Never raises. ``session``: a dict
+    the stdio loop keeps for clients that open with ``initialize``. Called with two arguments
+    it serves the stateless revision (requests with the 2026-07-28 ``_meta``) only: without a
+    session an ``initialize`` is answered but not remembered, so a 2025-11-25 client can never
+    get past it."""
     if not isinstance(message, dict):
         return _error(None, INVALID_REQUEST, "Invalid Request: one JSON object per line")
     method = message.get("method")
