@@ -122,6 +122,63 @@ def test_an_amended_report_shows_both_values_and_picks_neither(text):
     assert documents.changes(g) == [] and documents.history(g)[0]["facts"] == {}
 
 
+@pytest.mark.parametrize("text", [
+    "Addendum: ER positive was reported in error; the original result, ER negative, stands.",
+    "Original diagnosis: ER positive. Revised diagnosis: ER negative.",
+    "ER positive. ER negative. Addendum: see comment.",  # the clause that says so states no fact
+])
+def test_a_value_the_report_takes_back_is_never_the_only_one_and_the_report_is_amended(text):
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report("2026-01-12", text)],
+                    "v", now=NOW)
+    [w] = documents.within(f)
+    assert set(w) == {"name", "key", "entry_id", "date", "amended", "values"}
+    assert (w["name"], w["key"], w["entry_id"], w["date"], w["amended"]) == (
+        "ER", "ER", "e0001", "2026-01-12", True)
+    assert [set(v) for v in w["values"]] == [{"value", "sentence", "correction"}] * 2
+    assert {v["value"] for v in w["values"]} == {"positive", "negative"}
+    found = {x.key: x for x in documents.WORKBENCH.findings(f)}
+    assert found["doc:ER:within:e0001"].text.endswith("The report says it was amended: read it.")
+
+
+def test_a_value_called_earlier_is_shown_beside_the_other_without_an_amended_note():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
+        "2026-01-12", "ER negative. Previously reported: ER positive.")], "v", now=NOW)
+    [w] = documents.within(f)
+    assert not w["amended"] and [v["value"] for v in w["values"]] == ["negative", "positive"]
+    assert "amended" not in {x.key: x for x in documents.WORKBENCH.findings(f)}[
+        "doc:ER:within:e0001"].text
+    # alone, the earlier value is set aside and nothing is read
+    g = add_version(new_file("P-0002", "x", "breast", now=NOW), [report(
+        "2026-01-12", "Previously reported: ER positive.")], "v", now=NOW)
+    assert documents.facts(g) == [] and documents.within(g) == []
+
+
+def test_one_value_in_an_amended_report_carries_the_note_and_a_value_taken_back_is_not_read():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
+        "2026-01-12", "Addendum: ER negative on repeat testing. PR positive was reported in "
+                      "error; the correct result is negative.")], "v", now=NOW)
+    found = {x.key: x for x in documents.WORKBENCH.findings(f)}
+    assert found["doc:ER"].text == (
+        'ER: negative, stated in the report of 2026-01-12. "Addendum: ER negative on repeat '
+        'testing." The report says it was amended: read it.')
+    assert "doc:PR" not in found and documents.within(f) == []
+    assert [a["name"] for a in f.active[0].details["set_aside"]] == ["PR"]
+
+
+def test_three_values_in_one_report_say_stated_three_times():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
+        "2026-01-12", "Nottingham grade 1. Second focus: Nottingham grade 2. Third focus: "
+                      "Nottingham grade 3.")], "v", now=NOW)
+    found = {x.key: x for x in documents.WORKBENCH.findings(f)}
+    assert found["doc:Grade:within:e0001"].text.startswith(
+        "Grade: stated three times with different values in this report (the report of "
+        "2026-01-12): ")
+    assert found["doc:Grade:within:e0001"].text.endswith("none is picked.")
+    assert found["doc:Grade"].text == ("Grade: stated as 1 and as 2 and as 3 in the report of "
+                                       "2026-01-12; none is picked.")
+    assert found["doc:Grade"].detail["value"] == "1 or 2 or 3"
+
+
 def test_a_plan_revised_and_a_corrected_history_are_still_context():
     f = add_version(new_file("P-0001", "x", "breast", now=NOW), [report(
         "2026-01-12", "HER2 negative. Treatment plan revised: will undergo neoadjuvant therapy if "
@@ -151,7 +208,9 @@ def test_a_bilateral_report_stops_the_laterality_conflict_and_a_procedure_does_n
 
     assert documents.conflicts(two("Bilateral breast carcinoma.")) == []
     for third in ("Clinical: bilateral breast MRI.", "Bilateral breast reduction specimens.",
-                  "Prophylactic bilateral mastectomy for left breast carcinoma."):
+                  "Prophylactic bilateral mastectomy for left breast carcinoma.",
+                  "Bilateral tumor-free margins.", "Bilateral breast cancer screening.",
+                  "Bilateral breast cancer risk assessment."):
         assert [c["name"] for c in documents.conflicts(two(third))] == ["Laterality"], third
 
 

@@ -335,13 +335,16 @@ ROUND2 = [
     # C2. a legend in a joined list gives nothing; intensities in joined values
     ("ER/PR/HER2: positive (90%), positive (40%), negative (1+).", set()),
     ("ER/PR: strongly positive/negative.", {("ER", "positive"), ("PR", "negative")}),
-    # 1. values paired across a percent or a score; "&"; nothing when another status follows
-    ("ER/PR: positive (95%)/negative (0%).", {("ER", "positive"), ("PR", "negative")}),
-    ("ER, PR: positive (Allred 8), negative (Allred 0).", {("ER", "positive"), ("PR", "negative")}),
+    # 1. "&"; nothing when another status follows; a value that carries a bracket refuses the
+    # list (round 4, ruling 3: these two read ER positive and PR negative before)
+    ("ER/PR: positive (95%)/negative (0%).", set()),
+    ("ER, PR: positive (Allred 8), negative (Allred 0).", set()),
     ("ER & PR: positive & negative.", {("ER", "positive"), ("PR", "negative")}),
     ("ER/PR: positive, the other negative.", set()),
-    # 2. a dash before a line break or a bracket is a separator
-    ("The tumor is ER-\npositive and PR-\nnegative.", {("ER", "positive"), ("PR", "negative")}),
+    # 2. a dash before a bracket is a separator; a name with a dash attached at a line's end
+    # reads nothing when a status word starts the next line (round 4, ruling 2: read ER
+    # positive and PR negative before)
+    ("The tumor is ER-\npositive and PR-\nnegative.", set()),
     ("HER2 - (see addendum).", set()),
     ("ER - (see comment).", set()),
     ("ER-.", {("ER", "negative")}),
@@ -379,10 +382,14 @@ def test_the_re_review_cases_read_the_value_the_report_states(text, want):
     assert pairs(text) == want
 
 
-def test_a_fact_read_in_a_correction_clause_is_marked():
+def test_every_fact_of_a_report_that_says_it_was_amended_is_marked():
     found = facts.find("ER positive. Addendum: ER is negative on repeat testing.", "breast")
     assert [(f["value"], f.get("correction")) for f in found] == [
-        ("positive", None), ("negative", True)]
+        ("positive", True), ("negative", True)]
+    # also when the clause that says so states no fact
+    found = facts.find("ER positive. PR negative. Addendum: see comment.", "breast")
+    assert [f.get("correction") for f in found] == [True, True]
+    assert "correction" not in facts.find("ER positive.", "breast")[0]
     assert aside("Favor invasive lobular carcinoma.") == {
         ("Histologic type", "invasive lobular carcinoma", "hedged")}
 
@@ -399,11 +406,12 @@ def test_runs_of_names_are_read_in_under_2_seconds(text):
 
 NEG, POS = "negative", "positive"
 ROUND3 = [
-    # 1. HER2's own IHC score, from its own value in a joined list
-    ("ER/PR/HER2: positive/positive/positive (1+).", {("HER2 IHC", "1+")}),
-    ("ER/PR/HER2: negative/negative/negative (3+).", {("HER2 IHC", "3+")}),
-    ("ER/PR/HER2: positive/positive/positive (score 0).", {("HER2 IHC", "0")}),
-    ("ER, PR and HER2: positive, positive and positive (1+).", {("HER2 IHC", "1+")}),
+    # 1. a joined list whose value carries a bracket is refused, and no IHC score is read from
+    # a joined list (round 4, ruling 3: these read HER2 IHC 1+, 3+, 0 and 1+ before)
+    ("ER/PR/HER2: positive/positive/positive (1+).", set()),
+    ("ER/PR/HER2: negative/negative/negative (3+).", set()),
+    ("ER/PR/HER2: positive/positive/positive (score 0).", set()),
+    ("ER, PR and HER2: positive, positive and positive (1+).", set()),
     # 2. an amended report: both values read (the workbench picks neither); context still holds
     ("Amended report: ER is positive. ER negative was reported in error.",
      {("ER", POS), ("ER", NEG)}),
@@ -416,11 +424,12 @@ ROUND3 = [
      {("HER2", NEG)}),
     ("Clinical history (revised): left breast carcinoma, ER positive, diagnosed in 2015.", set()),
     ("Corrected history of contralateral breast carcinoma, HER2 positive.", set()),
-    # 3. a dash at a line's end is a sign unless a lower-case status word starts the next line
-    ("ER-\nPositive lymph nodes: 2/10.", {("ER", NEG), ("Lymph nodes positive", "2"),
+    # 3. a name with a dash attached at a line's end reads nothing when a status word, in any
+    # case, starts the next line (round 4, ruling 2: these read ER, HER2 and PR negative before)
+    ("ER-\nPositive lymph nodes: 2/10.", {("Lymph nodes positive", "2"),
                                            ("Lymph nodes examined", "10")}),
-    ("HER2-\nPositive nodes: 3 of 12.", {("HER2", NEG)}),
-    ("Receptors: PR-\nPositive margin: anterior.", {("PR", NEG)}),
+    ("HER2-\nPositive nodes: 3 of 12.", set()),
+    ("Receptors: PR-\nPositive margin: anterior.", set()),
     ("History of contralateral breast cancer -\nER positive.", {("ER", POS)}),
     ("No residual invasive carcinoma -\nER positive.", {("ER", POS)}),
     # 4. a status word of another fact after a joined list does not refuse it
@@ -432,10 +441,11 @@ ROUND3 = [
      {("ER", POS), ("ER %", "95%"), ("PR", POS), ("PR %", "80%"), ("HER2", NEG)}),
     ("ER+ (Allred 8).", {("ER", POS), ("ER Allred score", "8")}),
     ("ER- (0%).", {("ER", NEG), ("ER %", "0%")}),
-    ("PR: -", {("PR", NEG)}),
-    ("HER2: -", {("HER2", NEG)}),
-    ("ER -, PR -, HER2 -", {("ER", NEG), ("PR", NEG), ("HER2", NEG)}),
-    ("ER +/PR +/HER2 -", {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    # a sign standing apart is never read (round 4, ruling 1: these four read their signs)
+    ("PR: -", set()),
+    ("HER2: -", set()),
+    ("ER -, PR -, HER2 -", set()),
+    ("ER +/PR +/HER2 -", set()),
     ("ER +/- (weak).", set()),
     # 6. bilateral disease only
     ("Clinical: bilateral breast MRI.", set()),
@@ -457,10 +467,115 @@ ROUND3 = [
     # 10. a condition after a fact is a hedge; an earlier specimen right after it is context
     ("HER2 positive, if confirmed by FISH.", set()),
     ("ER positive in the previous specimen.", set()),
-    # 11. HER2 equivocal with its score: the score is read, the status left unread
+    # 11. HER2 equivocal with its score: the score is read, the status left unread; in a
+    # joined list the bracket refuses the list (round 4, ruling 3: read ER and PR positive and
+    # HER2 IHC 2+ before)
     ("HER2 (ERBB2) by immunohistochemistry: Equivocal (Score 2+).", {("HER2 IHC", "2+")}),
-    ("ER/PR/HER2: positive/positive/equivocal (2+).",
-     {("ER", POS), ("PR", POS), ("HER2 IHC", "2+")}),
+    ("ER/PR/HER2: positive/positive/equivocal (2+).", set()),
+]
+# ------------------------------------------------------------------ fix round 4
+ROUND4 = [
+    # C1. a joined list whose values carry a bracket, a percent or a score reads nothing, and
+    # no single rule reads inside it (another receptor's score is never HER2's)
+    ("ER/PR/HER2: positive (3+)/positive (2+)/negative (0).", set()),
+    ("ER/PR/HER2: positive (3+)/positive/equivocal (2+).", set()),
+    ("ER/PR/HER2 positive (3+)/negative", set()),
+    ("ER/PR/HER2: +(95%)/+(80%)/-(0).", set()),
+    ("ER, PR, HER2: + (90%), + (70%), - (0).", set()),
+    ("ER/PR/HER2: + (95%)/+ (80%)/- (FISH not amplified).", set()),
+    ("ER/PR/HER2: - (0%)/- (0%)/+ (FISH amplified).", set()),
+    ("ER/PR: 95%/80%.", set()), ("ER/PR positive (90%).", set()), ("ER/PR positive 3+.", set()),
+    ("ER/PR +.", set()),                               # one sign for two names is no shape
+    ("ER/PR: positive/", set()),                       # a value is missing
+    ("ER/PR -/-", {("ER", NEG), ("PR", NEG)}),
+    ("ER/PR positive/HER2 negative.", {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    # C2. line ends: Windows line ends and indented lines read as plain ones
+    ("Estrogen receptor -\nPositive", {("ER", POS)}),
+    ("ER -\nPositive (90%)", {("ER", POS), ("ER %", "90%")}),
+    ("Estrogen Receptor -\nPOSITIVE", {("ER", POS)}),
+    ("ER-\npending", set()), ("ER -\npending", set()), ("ER-\nnot performed", set()),
+    ("ER-\n95%", {("ER %", "95%")}), ("ER -\n95% positive", {("ER %", "95%")}),
+    ("ER-\n  positive", set()), ("ER-\npositive", set()), ("ER-\r\npositive", set()),
+    ("ER- positive", set()), ("ER-\nPOSITIVE", set()),
+    ("ER-\nTumor size: 2 cm.", {("ER", NEG), ("Tumor size", "2 cm")}),
+    ("ER-", {("ER", NEG)}),
+    ("ER - Positive lymph nodes: 2/10.", {("Lymph nodes positive", "2"),
+                                          ("Lymph nodes examined", "10")}),
+    ("HER2-\nNeu: positive", {("HER2", POS)}), ("HER2-\nneu positive", {("HER2", POS)}),
+    ("ER: positive\ncontrol 100%, tumor negative (0%)", set()),
+    ("HER2, ER,\nPR: positive, negative, negative", set()),  # a list broken over two lines
+    ("ER/PR: positive/\nnegative", set()), ("ER and PR: positive\nand negative", set()),
+    # C3. the reader never picks: both values, also the one a clause calls earlier
+    ("Addendum: ER positive was reported in error; the original result, ER negative, stands.",
+     {("ER", POS), ("ER", NEG)}),
+    ("Corrected: HER2 positive was in error; earlier HER2 negative (1+) is the final result.",
+     {("HER2", POS), ("HER2", NEG), ("HER2 IHC", "1+")}),
+    ("Original diagnosis: ER positive. Revised diagnosis: ER negative.",
+     {("ER", POS), ("ER", NEG)}),
+    ("ER positive. Previously reported: ER negative.", {("ER", POS), ("ER", NEG)}),
+    # a value taken back ("in error") is read beside another value of the fact, never alone
+    ("ER positive was reported in error; the correct result is negative.", set()),
+    ("Addendum: the previous result of HER2 positive was in error.", set()),
+    ("Amended report: ER negative was reported in error, ER is positive.",
+     {("ER", POS), ("ER", NEG)}),
+    ("Previously reported: ER positive. The prior result: ER negative.",
+     {("ER", POS), ("ER", NEG)}),
+    ("ER negative (originally reported as ER positive).", {("ER", POS), ("ER", NEG)}),
+    ("ER positive in the previous specimen. ER negative.", {("ER", POS), ("ER", NEG)}),
+    ("Addendum: margins re-reviewed. ER positive in the previous specimen.", {("ER", POS)}),
+    ("Nottingham grade 3. Prior biopsy: Nottingham grade 2.", {("Grade", "3"), ("Grade", "2")}),
+    ("Sister ER positive breast cancer at 45.", set()),
+    ("The original biopsy: ER positive.", set()), ("Previously ER positive.", set()),
+    ("As noted earlier, ER positive.", {("ER", POS)}),
+    # item 8. a number after a bound symbol is not a value, for a percent and for a size
+    ("ER <=1%", set()), ("ER >=90%", set()), ("ER >/= 90%", set()), ("Tumor size: <1 cm", set()),
+    ("Closest margin: >= 2 mm.", set()), ("Ki-67 ≤/= 10%.", set()),
+    ("Ki-67 = 20%.", {("Ki-67", "20%")}),
+    # m1. bilateral disease, never before a hyphen, screening or risk; m2. a relative is a
+    # person; "original" and "earlier" alone set nothing aside; m3. "+/-" with any dash
+    ("Bilateral tumor-free margins.", set()), ("bilateral breast cancer screening", set()),
+    ("bilateral breast cancer risk assessment", set()),
+    ("ER positive, relative intensity strong.", {("ER", POS)}),
+    ("Margins negative, sister lesion excised.", {("Margins", NEG)}),
+    ("ER positive in the original tumor, PR negative.", {("ER", POS), ("PR", NEG)}),
+    ("Her mother's tumor was ER positive.", set()),
+    ("ER +/– (weak)", set()), ("ER +/− (weak)", set()), ("ER+/-", set()),
+    # not new: "X for NAME" after a list, and a control outside brackets
+    ("ER and PR positive, negative for HER2.", {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    ("ER/PR positive, negative for HER2.", {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    ("ER, PR positive, negative for HER2.", {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    ("HER2 negative, positive control 3+", {("HER2", NEG)}),
+    ("ER: positive control 100%, tumor negative (0%)", set()),
+    ("ER negative, external control 100%.", {("ER", NEG)}),
+    # the rulings' own examples: signs, every dash a hyphen, a hyphen left hanging
+    ("ER + (95%)", {("ER %", "95%")}), ("ER -", set()), ("HER2-", {("HER2", NEG)}),
+    ("ER+ and PR+, HER2-.", {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    ("ER – Positive (90%)", {("ER", POS), ("ER %", "90%")}), ("ER−", {("ER", NEG)}),
+    ("ER- and PR-positive.", {("PR", POS)}), ("ER-/PR-positive.", {("PR", POS)}),
+    ("ER-, PR- and HER2-negative.", {("HER2", NEG)}),
+    ("HER2- and CEP17-specific probes were used.", set()),
+    # a list of names and "for": a name with a value of its own is not in the list
+    ("Negative for HER2, ER/PR positive.", {("HER2", NEG), ("ER", POS), ("PR", POS)}),
+    ("negative for HER2, ER, PR positive.", {("HER2", NEG), ("PR", POS)}),   # ER: either list
+    ("positive for ER and PR/HER2 negative", {("ER", POS)}),               # PR: either list
+    ("positive for ER/PR/HER2 negative", set()),
+    # a joined list after another statement still claims its text
+    ("HER2 negative, ER/PR: 95%/80%.", {("HER2", NEG)}),
+    ("HER2 negative, ER/PR positive.", {("HER2", NEG), ("ER", POS), ("PR", POS)}),
+    ("ER/PR positive, negative HER2 FISH.", set()),      # "negative" is not PR's
+    ("ER/PR/HER2 are positive, positive and negative respectively.",
+     {("ER", POS), ("PR", POS), ("HER2", NEG)}),
+    ("positive for ER, PR 95%.", {("ER", POS), ("PR %", "95%")}),
+    ("positive for ER, PR not performed.", {("ER", POS)}),
+    ("positive for ER (95%) and PR (80%).", {("ER", POS), ("ER %", "95%"), ("PR %", "80%")}),
+    # the disease's side only
+    ("Left breast MRI.", set()), ("MRI of the left breast: 2 cm mass.", set()),
+    ("Prophylactic right breast mastectomy.", {("Specimen", "mastectomy")}),
+    ("Left breast cancer screening.", set()),
+    ("Specimen: right breast, prophylactic mastectomy.", {("Specimen", "mastectomy")}),
+    ("Left breast: no palpable mass.", set()),
+    ("Left breast, core biopsy.", {("Laterality", "left"), ("Specimen", "core biopsy")}),
+    ("Carcinoma of the right breast.", {("Laterality", "right")}),
 ]
 # the sentences of round 1 that must read nothing (context, hedges, adverse events, ranges)
 NOTHING = [
@@ -480,12 +595,12 @@ NOTHING = [
     "Lymph nodes examined: 1,2.", "Nottingham grade 1-2.", "HER2 - (see addendum).",
     "ER - (see comment).",
 ]
-REVIEW = ROUND1 + ROUND2 + ROUND3 + [(s, set()) for s in NOTHING] + [
+REVIEW = ROUND1 + ROUND2 + ROUND3 + ROUND4 + [(s, set()) for s in NOTHING] + [
     ("ER positive in 1 to 10% of cells.", {("ER", POS)}),
     ("ER - PR positive.", {("PR", POS)}),
 ]
 
 
 @pytest.mark.parametrize("text, want", REVIEW)
-def test_every_sentence_of_the_three_reviews_reads_as_expected(text, want):
+def test_every_sentence_of_the_reviews_reads_as_expected(text, want):
     assert pairs(text) == want

@@ -61,6 +61,22 @@ def test_set_aside_matches_and_missing_core_facts_are_shown(tmp_path, monkeypatc
     assert "Margins" not in text.split("Core facts not found")[1].split("Search")[0]
 
 
+def test_a_report_that_states_two_values_shows_both_and_says_it_was_amended(tmp_path, monkeypatch):
+    s = Store(tmp_path)
+    f = s.new("Synthetic patient for a test", "breast")
+    r = document.read(b"Synthetic report. Addendum: ER positive was reported in error; the "
+                      b"original result, ER negative, stands.", filename="r.txt",
+                      date="2026-01-05", cancer="breast", doc_type="pathology report")
+    f, _ = ingest(f, r, "report", store=s)
+    s.save(f)
+    at = run(tmp_path, monkeypatch, patient=f.id, view="documents")
+    assert not at.exception and not at.error
+    text = plain(at)
+    assert text.count("two values in this report") == 2          # one chip on each value's row
+    assert "ER: stated twice with different values in this report" in text
+    assert "neither is picked. The report says it was amended: read it." in text
+
+
 def test_a_report_edited_by_hand_does_not_stop_the_page(tmp_path, monkeypatch):
     s = Store(tmp_path)
     s.save(new_file("P-0001", "Synthetic patient for a test", "breast", kind="synthetic"))

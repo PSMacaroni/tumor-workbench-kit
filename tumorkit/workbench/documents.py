@@ -61,11 +61,31 @@ CANNOT_SEE = [
     "\"plan\", \"history of\", \"prior\" ...), and a history section's later sentences: only "
     "the clause that names it is set aside.",
     "Which value an amended report means: when one report states two values of a fact, both "
-    "are shown and neither is picked; a clause that says addendum, amended, corrected, "
-    "revised or in error adds \"the report says it was amended: read it\".",
-    "A percent given as a bound (\"less than 1%\", \"> 20%\", \"at least 10%\"): it is not "
-    "read as a value.",
+    "are shown and neither is picked, also when a clause calls one of them the earlier "
+    "result; a report that says addendum, amended, corrected, revised or in error adds \"the "
+    "report says it was amended: read it\", and an earlier result it mentions is read like "
+    "any other. A value a clause says was in error is read only beside another value of that "
+    "fact, so a correction that does not name the fact again leaves it unread.",
+    "A percent or a size given as a bound (\"less than 1%\", \"> 20%\", \">= 90%\", \"<1 "
+    "cm\", \"at least 10%\"): it is not read as a value.",
     "A range (\"10-20%\", \"ECOG 1-2\"): no value is read from it.",
+    "A receptor's sign that stands apart from its name or before a word (\"ER -\", \"PR: "
+    "+\", \"ER + (95%)\", \"ER+ breast cancer\", \"ER/PR+\"): a sign is read only attached "
+    "to the name and before the end, a separator, a bracket or the next receptor's name. A "
+    "hyphen left hanging (\"ER- and PR-positive\") gives the last receptor only.",
+    "A receptor named with a dash before a line break or a space and then a status word "
+    "(\"ER-\" at a line's end with \"positive\" on the next line, \"ER- positive\"): a "
+    "broken compound or a sign before the next fact's label, so nothing is read.",
+    "A joined list of receptors whose values carry a bracket, a percent or a score, or are "
+    "not as many as its names (\"ER/PR: positive (95%)/negative (0%)\", \"ER/PR/HER2: "
+    "positive/negative\"): nothing is read from it, and no percent or score is ever read "
+    "from a joined list.",
+    "Anything said after the word control in its clause, and inside brackets that name a "
+    "control.",
+    "The side of the disease where the report gives only the side of a scan or a procedure, "
+    "or names the breast without the disease, the word specimen, or a biopsy or operation "
+    "after it (\"Left breast: invasive ductal carcinoma\"). A specimen's side is read as "
+    "written, whatever the specimen shows.",
     "A rule match is not a pathologist's read: check the source sentence before relying on it.",
 ]
 
@@ -99,8 +119,10 @@ def _value(value) -> str:
 
 def facts(file: PatientFile) -> list[dict]:
     """Every fact in every document, in the documents' date order: ``{name, value, sentence,
-    field, rule, start, end, entry_id, date}`` (``start`` and ``end`` None when not stored). A
-    fact without a name or a value, as a hand-edited file may hold, is skipped."""
+    field, rule, start, end, entry_id, date, correction}`` (``start`` and ``end`` None when
+    not stored; ``correction`` when the reader marked the fact as read from a report that says
+    it was amended). A fact without a name or a value, as a hand-edited file may hold, is
+    skipped."""
     out = []
     for e in _documents(file):
         text = _str(e.details.get("text"))
@@ -121,12 +143,14 @@ def facts(file: PatientFile) -> list[dict]:
 
 
 def within(file: PatientFile) -> list[dict]:
-    """A fact one report states with different values: ``{name, key, entry_id, date, amended,
-    values: [{value, sentence, correction}]}``. Neither value is the report's, whatever its
-    clauses say: the reader never picks. ``amended`` when a clause of one of them says addendum,
-    amended, corrected, revised or in error: the report says it was amended, for a person to
-    read."""
+    """A fact one report states with different values, one item per fact and report:
+    ``{name, key, entry_id, date, amended, values: [{value, sentence, correction}]}``, ``values``
+    being every statement of that fact in that report, in reading order. None of the values is
+    the report's, whatever its clauses say: the reader never picks. ``amended`` when the report
+    says it was amended (a clause says addendum, amended, corrected, revised or in error, so a
+    fact of that report carries ``correction``), for a person to read."""
     out = []
+    amended = {f["entry_id"] for f in facts(file) if f["correction"]}
     for rows in _groups(file).values():
         by_entry: dict[str, list[dict]] = {}
         for r in rows:
@@ -135,10 +159,14 @@ def within(file: PatientFile) -> list[dict]:
             if len({_same(r["value"]) for r in own}) < 2:
                 continue
             out.append({"name": own[-1]["name"], "key": _key(rows), "entry_id": entry_id,
-                        "date": own[0]["date"], "amended": any(r["correction"] for r in own),
+                        "date": own[0]["date"], "amended": entry_id in amended,
                         "values": [{"value": r["value"], "sentence": r["sentence"],
                                     "correction": r["correction"]} for r in own]})
     return out
+
+
+def _times(n: int) -> str:
+    return {2: "twice", 3: "three times"}.get(n, f"{n} times")
 
 
 def _same(value) -> str:
@@ -361,24 +389,25 @@ def findings(file: PatientFile) -> list[Finding]:
     for rows in _groups(file).values():
         f = _newest(rows)
         w = twice.get((f["entry_id"], f["name"].lower()))
-        if w:  # one report, two values: neither is picked
+        if w:  # one report, two values or more: none is picked
             values = list(dict.fromkeys(v["value"] for v in w["values"]))
             text = (f"{f['name']}: stated as {' and as '.join(values)} in the "
-                    f"{_title(file, f['entry_id'])} of {show_date(file, f['date'])}; neither is "
-                    "picked.")
+                    f"{_title(file, f['entry_id'])} of {show_date(file, f['date'])}; "
+                    f"{'neither' if len(values) == 2 else 'none'} is picked.")
             value = " or ".join(values)
         else:
             quote = f' "{f["sentence"]}"' if f["sentence"] else ""
             text = (f"{f['name']}: {f['value']}, stated in the {_title(file, f['entry_id'])} of "
-                    f"{show_date(file, f['date'])}.{quote}")
+                    f"{show_date(file, f['date'])}.{quote}"
+                    + (" The report says it was amended: read it." if f["correction"] else ""))
             value = f["value"]
         out.append(Finding(f"doc:{_key(rows)}", text, OBSERVED, "documents", (f["entry_id"],),
                            {"value": value}))
     for w in within(file):
         sides = ", ".join(f"{v['value']} (\"{v['sentence']}\")" for v in w["values"])
-        text = (f"{w['name']}: stated twice with different values in this report (the "
-                f"{_title(file, w['entry_id'])} of {show_date(file, w['date'])}): {sides}; "
-                "neither is picked."
+        text = (f"{w['name']}: stated {_times(len(w['values']))} with different values in this "
+                f"report (the {_title(file, w['entry_id'])} of {show_date(file, w['date'])}): "
+                f"{sides}; {'neither' if len(w['values']) == 2 else 'none'} is picked."
                 + (" The report says it was amended: read it." if w["amended"] else ""))
         out.append(Finding(f"doc:{w['key']}:within:{w['entry_id']}", text, OBSERVED,
                            "documents", (w["entry_id"],)))

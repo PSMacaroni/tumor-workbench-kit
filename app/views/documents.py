@@ -47,9 +47,12 @@ def render(file, store) -> None:
         return
     all_facts = documents.facts(file)
     differ = {c["name"].lower() for c in documents.conflicts(file)}
+    twice = {(w["entry_id"], w["name"].lower()) for w in documents.within(file)}
     st.markdown("#### Facts stated")
     ui.table([{"Fact": ui.esc(f["name"]) + (" " + ui.chip("stated differently", "orange")
-                                             if f["name"].lower() in differ else ""),
+                                             if f["name"].lower() in differ else "")
+               + (" " + ui.chip("two values in this report", "orange")
+                  if (f["entry_id"], f["name"].lower()) in twice else ""),
                "Value": ui.esc(f["value"]),
                "Document": ui.esc(file.entry(f["entry_id"]).name),
                "Date": ui.code(show_date(file, f["date"])),
