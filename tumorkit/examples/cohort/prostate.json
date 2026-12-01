@@ -1,0 +1,24 @@
+{
+  "synthetic": "Made up for demonstrations of the kit (tumorkit.synthetic_cohort); not a statistic about real patients. Drug, gene and variant names are real words used as labels: the generator picks from each list at random, so nothing here states a frequency, an indication, a treatment sequence or an outcome. The marker's high is used only when the kit's reference table has no interval for it, as the made-up lab report's own interval.",
+  "cancer": "prostate",
+  "diagnosis": ["Adenocarcinoma of the prostate"],
+  "sex": ["male"],
+  "stage": "IV",
+  "marker": {"analyte": "PSA", "unit": "ng/mL", "high": 4.0},
+  "regimens": [["Enzalutamide"], ["Abiraterone", "Prednisone"], ["Docetaxel"], ["Cabazitaxel"]],
+  "variants": [
+    {"gene": "SPOP", "change": "p.F133V", "consequence": "missense_variant"},
+    {"gene": "AR", "change": "p.T878A", "consequence": "missense_variant"},
+    {"gene": "AR", "change": "p.L702H", "consequence": "missense_variant"},
+    {"gene": "TP53", "change": "p.R273H", "consequence": "missense_variant"},
+    {"gene": "PTEN", "change": "p.R130*", "consequence": "stop_gained"},
+    {"gene": "FOXA1", "change": "p.R219S", "consequence": "missense_variant"}
+  ],
+  "sites": [
+    {"site": "Lymph node, pelvic", "node": true, "measurable": true},
+    {"site": "Lymph node, retroperitoneal", "node": true, "measurable": true},
+    {"site": "Liver", "node": false, "measurable": true},
+    {"site": "Lung", "node": false, "measurable": true},
+    {"site": "Bone", "node": false, "measurable": false}
+  ]
+}

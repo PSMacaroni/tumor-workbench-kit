@@ -29,7 +29,8 @@ from tumorkit.store import attachment_path
 
 MAX_BYTES = 20 * 1024 * 1024
 ROUTES = ("labs_csv", "variants", "document", "imaging_report", "fhir", "form", "dicom", "image",
-          "timeline_csv", "patient_json")
+          "timeline_csv", "patient_json", "lesions_csv", "cbioportal", "copy_number",
+          "ctdna_csv", "omics_table")
 ALREADY = "already in the file"
 
 
@@ -49,6 +50,40 @@ class Result:
     new_file: PatientFile | None = None           # a whole file (the patient_json route)
 
 
+OPTION_KINDS = ("text", "number", "choice", "genes", "date")
+
+
+@dataclass(frozen=True)
+class Option:
+    """A keyword ``read`` takes, so the Import screen can draw it: text, a number (always passed
+    as a float: a route that feeds it to a whole-number key converts it), one of ``choices``,
+    genes (a comma list, passed as a list or None) or a date (the screen's date widget, or its
+    day widget for a relative file, passed as ``date`` or ``day``; so a date option is named
+    ``date``, and the route's ``read`` takes both ``date`` and ``day`` keywords, or a relative
+    file's import hits a TypeError). An option left empty is not passed, except genes, which is
+    passed as None. No other option may be named ``date``, ``day`` or ``month`` (the date
+    widgets' keywords), nor ``data``, ``file`` or ``filename`` (``read`` takes those already)."""
+    name: str
+    label: str
+    kind: str = "text"
+    choices: tuple = ()
+    help: str = ""
+
+    def __post_init__(self):
+        if self.kind not in OPTION_KINDS:
+            raise ValueError(f"option kind: {self.kind!r} is not one of {', '.join(OPTION_KINDS)}")
+        if (self.kind == "choice") != bool(self.choices):
+            raise ValueError("option choices: a choice option needs them, no other kind takes them")
+        if self.kind == "date" and self.name != "date":
+            raise ValueError(f"option name: a date option is named 'date', not {self.name!r}: "
+                             "the Import screen passes it as date or day")
+        if self.kind != "date" and self.name in ("date", "day", "month"):
+            raise ValueError(f"option name: {self.name!r} belongs to the date widgets; give this "
+                             "option another name, or the kind date")
+        if self.name in ("data", "file", "filename"):
+            raise ValueError(f"option name: {self.name!r} is passed to read already")
+
+
 @dataclass(frozen=True)
 class Adapter:
     key: str
@@ -60,6 +95,7 @@ class Adapter:
     status: str = IMPLEMENTED
     needs: str = ""                        # the optional package it needs, if any
     about: str = ""
+    options: tuple = ()                    # Option rows the Import screen draws for read()
 
 
 ADAPTERS: dict[str, Adapter] = {}

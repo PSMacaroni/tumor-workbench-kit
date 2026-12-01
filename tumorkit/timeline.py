@@ -11,9 +11,9 @@ import difflib
 import re
 
 from tumorkit import workbench
-from tumorkit.model import PatientFile, by_date, count, day_of
+from tumorkit.model import REFERENCE_KINDS, PatientFile, by_date, count, day_of
 
-TEST_KINDS = ("lab", "sequencing", "pathology", "imaging", "document")
+TEST_KINDS = ("lab", "sequencing", "pathology", "imaging", "document", "omics")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(])")
 
 
@@ -24,9 +24,11 @@ def lane(kind: str) -> str:
 
 
 def events(file: PatientFile, include_withdrawn: bool = False) -> list[dict]:
-    """One row per entry for a timeline chart, in date order."""
+    """One row per entry for a timeline chart, in date order. Reference material (saved
+    evidence) is not an event in the patient's course and is left out."""
     gone = {i for v in file.versions for i in v.withdrawn}
     rows = file.entries if include_withdrawn else file.active
+    rows = [e for e in rows if e.kind not in REFERENCE_KINDS]
     return [{"date": e.date, "day": day_of(file, e.date), "lane": lane(e.kind), "kind": e.kind,
              "name": e.name, "result": e.result, "entry_id": e.id,
              "version": file.version_of(e.id), "end_date": e.end_date, "withdrawn": e.id in gone}

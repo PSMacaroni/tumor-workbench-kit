@@ -1,0 +1,25 @@
+{
+  "synthetic": "Made up for demonstrations of the kit (tumorkit.synthetic_cohort); not a statistic about real patients. Drug, gene and variant names are real words used as labels: the generator picks from each list at random, so nothing here states a frequency, an indication, a treatment sequence or an outcome. The marker's high is used only when the kit's reference table has no interval for it, as the made-up lab report's own interval.",
+  "cancer": "ovarian",
+  "diagnosis": ["High-grade serous carcinoma of the ovary", "Clear cell carcinoma of the ovary"],
+  "sex": ["female"],
+  "stage": "IV",
+  "marker": {"analyte": "CA-125", "unit": "U/mL", "high": 35.0},
+  "regimens": [["Carboplatin", "Paclitaxel"], ["Pegylated liposomal doxorubicin"],
+               ["Gemcitabine", "Carboplatin"], ["Bevacizumab", "Paclitaxel"]],
+  "variants": [
+    {"gene": "TP53", "change": "p.R175H", "consequence": "missense_variant"},
+    {"gene": "TP53", "change": "p.R248W", "consequence": "missense_variant"},
+    {"gene": "TP53", "change": "p.Y220C", "consequence": "missense_variant"},
+    {"gene": "BRCA1", "change": "p.C61G", "consequence": "missense_variant"},
+    {"gene": "PIK3CA", "change": "p.H1047R", "consequence": "missense_variant"},
+    {"gene": "KRAS", "change": "p.G12V", "consequence": "missense_variant"},
+    {"gene": "ARID1A", "change": "p.Q563*", "consequence": "stop_gained"}
+  ],
+  "sites": [
+    {"site": "Peritoneum", "node": false, "measurable": true},
+    {"site": "Liver", "node": false, "measurable": true},
+    {"site": "Pleura", "node": false, "measurable": true},
+    {"site": "Lymph node, para-aortic", "node": true, "measurable": true}
+  ]
+}

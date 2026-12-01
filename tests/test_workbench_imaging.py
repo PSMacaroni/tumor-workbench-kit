@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from tumorkit.model import OBSERVED, Entry, add_version, new_file
 from tumorkit.workbench import imaging
 
@@ -38,6 +40,21 @@ def test_a_later_response_clears_the_progression_alert():
               ("2026-08-10", None, ()))
     assert imaging.WORKBENCH.alerts(f) == []
     assert "latest stated read: response" in imaging.WORKBENCH.summary(f)["headline"]
+
+
+def test_a_study_says_how_many_lesion_measurements_it_carries():
+    f = new_file("P-0001", "Example", "breast", now=NOW)
+    lesions = [{"id": "T1", "role": "target", "mm": 20.0}, {"id": "B1", "role": "non-target"}]
+    f = add_version(f, [Entry(kind="imaging", name="CT", date="2026-01-10", workbench="imaging",
+                              details={"lesions": lesions}),
+                        report("2026-02-10", "stable"),
+                        Entry(kind="imaging", name="CT", date="2026-03-10", workbench="imaging",
+                              details={})], "scans", now=NOW)
+    odd = replace(f.entries[2], details={"lesions": "T1"})  # a hand-edited file
+    f = replace(f, entries=(*f.entries[:2], odd))
+    assert [s["lesions"] for s in imaging.studies(f)] == [2, 0, 0]
+    assert [x.key for x in imaging.WORKBENCH.findings(f)] == ["img:e0002:read"]  # measurements
+    # alone state no read
 
 
 def test_each_stated_read_is_an_observed_finding():

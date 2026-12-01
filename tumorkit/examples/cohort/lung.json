@@ -1,0 +1,26 @@
+{
+  "synthetic": "Made up for demonstrations of the kit (tumorkit.synthetic_cohort); not a statistic about real patients. Drug, gene and variant names are real words used as labels: the generator picks from each list at random, so nothing here states a frequency, an indication, a treatment sequence or an outcome. The marker's high is used only when the kit's reference table has no interval for it, as the made-up lab report's own interval.",
+  "cancer": "lung",
+  "diagnosis": ["Adenocarcinoma of the lung", "Squamous cell carcinoma of the lung"],
+  "sex": ["female", "male"],
+  "stage": "IV",
+  "marker": {"analyte": "CEA", "unit": "ng/mL", "high": 3.0},
+  "regimens": [["Carboplatin", "Paclitaxel"], ["Docetaxel"], ["Cisplatin", "Gemcitabine"],
+               ["Cisplatin", "Vinorelbine"]],
+  "variants": [
+    {"gene": "EGFR", "change": "p.L858R", "consequence": "missense_variant"},
+    {"gene": "EGFR", "change": "p.T790M", "consequence": "missense_variant"},
+    {"gene": "KRAS", "change": "p.G12C", "consequence": "missense_variant"},
+    {"gene": "BRAF", "change": "p.V600E", "consequence": "missense_variant"},
+    {"gene": "TP53", "change": "p.R248Q", "consequence": "missense_variant"},
+    {"gene": "STK11", "change": "p.Q37*", "consequence": "stop_gained"},
+    {"gene": "PIK3CA", "change": "p.E545K", "consequence": "missense_variant"}
+  ],
+  "sites": [
+    {"site": "Lung", "node": false, "measurable": true},
+    {"site": "Adrenal", "node": false, "measurable": true},
+    {"site": "Liver", "node": false, "measurable": true},
+    {"site": "Lymph node, mediastinal", "node": true, "measurable": true},
+    {"site": "Bone", "node": false, "measurable": false}
+  ]
+}

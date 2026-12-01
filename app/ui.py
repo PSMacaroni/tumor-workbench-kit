@@ -84,21 +84,34 @@ def button(label: str, key: str, current: bool = False, where=st, **query) -> No
                  kwargs=query)
 
 
+ACROSS = ("cohort", "review", "outcomes")  # pages over every file; with a file open, its part
+LABELS = {"file": "File", "timeline": "Timeline", "import": "Import", "note": "Case note",
+          "cohort": "Similar patients", "review": "Review", "outcomes": "Outcomes",
+          "methods": "Methods and sources"}
+
+
 def views() -> tuple:
-    """A file's views: the file, one per registered workbench, the timeline and import."""
-    return ("file", *workbench.load_all(), "timeline", "import")
+    """A file's views: the file, one per registered workbench, the case note, the timeline,
+    import, and the file's part of the pages that look across files."""
+    return ("file", *workbench.load_all(), "note", "timeline", "import", *ACROSS)
 
 
 def label_of(view: str) -> str:
     wb = workbench.load_all().get(view)
-    return wb.title if wb else {"file": "File", "timeline": "Timeline", "import": "Import",
-                                "methods": "Methods and sources"}.get(view, view)
+    return wb.title if wb else LABELS.get(view, view)
 
 
 def sidebar(file, view: str) -> None:
     """The same navigation on every screen."""
     bar = st.sidebar
-    button("All patients", "nav-patients", current=file is None and view != "methods", where=bar)
+    button("All patients", "nav-patients",
+           current=file is None and view not in ("methods", *ACROSS), where=bar)
+    button("Cohort", "nav-all-cohort", current=file is None and view == "cohort", where=bar,
+           view="cohort")
+    button("Review marks", "nav-all-review", current=file is None and view == "review",
+           where=bar, view="review")
+    button("Outcomes", "nav-all-outcomes", current=file is None and view == "outcomes",
+           where=bar, view="outcomes")
     if file is not None:
         bar.markdown(f"**{code(file.id)}** {synthetic_chip(file)}")
         for v in views():
@@ -151,11 +164,16 @@ def strip(pairs) -> None:
     st.markdown(f'<div class="tk-strip">{cells}</div>', unsafe_allow_html=True)
 
 
-def alerts(file, items, open_buttons: bool = False, key: str = "alert") -> None:
+NO_ALERTS = "No alert is raised here."  # says no more than the kit knows
+
+
+def alerts(file, items, open_buttons: bool = False, key: str = "alert",
+           empty: str = NO_ALERTS) -> None:
     """Alerts as a list: what, its evidence label and trust, the rule and the threshold's
-    source."""
+    source. ``empty`` is said when there are none: a page that lists lines for review which are
+    not alerts passes its own words, so it never says nothing needs attention above them."""
     if not items:
-        st.caption("Nothing here needs attention.")
+        st.caption(empty)
         return
     for i, a in enumerate(items):
         text, side = st.columns([12, 2]) if open_buttons else (st.container(), None)
@@ -185,13 +203,13 @@ def sources(wb) -> None:
            for m in wb.methods()], empty="This workbench states no rules.")
 
 
-def top(file, key: str, about: str):
-    """Title, what this is, look here first. Returns the workbench."""
+def top(file, key: str, about: str, empty: str = NO_ALERTS):
+    """Title, what this is, look here first (``empty``: see ``alerts``). Returns the workbench."""
     wb = workbench.load_all()[key]
     header(file, wb.title)
     st.markdown(f"{esc(about)} {chip(wb.status)}")
     st.markdown("#### Look here first")
-    alerts(file, wb.alerts(file))
+    alerts(file, wb.alerts(file), empty=empty)
     return wb
 
 

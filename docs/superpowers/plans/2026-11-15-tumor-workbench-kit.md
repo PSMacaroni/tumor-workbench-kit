@@ -19,7 +19,7 @@
 - The only data files in the repo are hand-written synthetic examples, each saying so in its first line or field.
 - `ruff` line length 100. Tests are `pytest` files under `tests/`.
 - Run tests from WSL: `wsl -e bash -lc "cd ~/tumorkit && ~/tumorkit-venv/bin/python -B -m pytest <paths>"` (`~/tumorkit` links to this repo; the environment has pytest, ruff, pypdf, pydicom and streamlit 1.67).
-- MuFFLe++ is read-only at `C:\Users\Prakh\Downloads\muffle-plus-plus-main`. When a function is adapted from it, list the kit file, the MuFFLe++ file and the functions in the task report; `NOTICE.md` is written from those reports.
+- MuFFLe++ is read-only, in a local checkout of its public repository. When a function is adapted from it, list the kit file, the MuFFLe++ file and the functions in the task report; `NOTICE.md` is written from those reports.
 - Implementers do not run `git add` or `git commit` and do not use a browser tool. The session lead commits after checking each task. A task touches only the files it lists.
 
 ### Entry details by kind (the contract between routes and workbenches)

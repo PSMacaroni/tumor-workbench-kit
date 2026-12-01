@@ -30,6 +30,16 @@ def test_events_are_ordered_and_undated_come_last():                      # Revi
     assert timeline.events(f)[0]["version"] == 2
 
 
+def test_saved_evidence_is_not_an_event_on_the_timeline():
+    f = add_version(new_file("P-0001", "x", "breast", now=NOW), [
+        Entry(kind="event", name="Diagnosis", date="2026-01-05"),
+        Entry(kind="evidence", name="Synthetic evidence",
+              details={"source": "CIViC", "ref": "EID1", "statement": "Synthetic statement."})],
+        "v", now=NOW)
+    assert [e["kind"] for e in timeline.events(f)] == ["event"]
+    assert [e["kind"] for e in timeline.events(f, include_withdrawn=True)] == ["event"]
+
+
 def test_withdrawn_entries_are_left_out_unless_asked_for():
     g = add_version(breast_file([28, 44]), withdraw=["e0001"], event="wrong specimen", now=NOW)
     assert [e["entry_id"] for e in timeline.events(g)] == ["e0002"]
@@ -77,7 +87,9 @@ def test_an_alert_that_stays_raised_is_neither_raised_nor_cleared():
     g = add_version(f, [doc("2026-03-01", "3")], "a third report", now=NOW)
     d = timeline.diff(g, 2, 3)
     assert d["alerts_raised"] == [] and d["alerts_cleared"] == []
-    assert [x["after"].key for x in d["findings_changed"]] == ["doc:grade", "doc:grade:conflict"]
+    # the documents workbench's two findings, and the same disagreement read across tests
+    assert [x["after"].key for x in d["findings_changed"]] == [
+        "doc:grade", "doc:grade:conflict", "crosstest:doc-vs-doc:grade"]
 
 
 def changed(monkeypatch, before, after):

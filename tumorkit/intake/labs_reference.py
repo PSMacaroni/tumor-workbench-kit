@@ -38,6 +38,13 @@ PETRELLI_2015 = ("Petrelli et al., Acta Oncol 2015, doi:10.3109/0284186X.2015.10
 PALOMA_2 = ("Finn et al., N Engl J Med 2016 (PALOMA-2), doi:10.1056/NEJMoa1607303: grade 3-4 "
             "neutropenia in 66.4%, leukopenia in 24.8%, anemia in 5.4% with palbociclib-letrozole")
 GGT_NOTE = f"{MAYO}, test GGT (8677), interpretation"
+# the markers of the labs workbench's marker rules (labs_markers); no interval is in the table for
+# them, so a value is flagged against its own lab report's interval or not at all
+NO_INTERVAL = "no interval in the kit's table: the lab report's own interval is used when given"
+PCWG3 = "Scher et al., J Clin Oncol 2016 (PCWG3), doi:10.1200/JCO.2015.64.2702"
+GCIG = "Rustin et al., Int J Gynecol Cancer 2011 (GCIG), doi:10.1097/IGC.0b013e3182070f17"
+IMWG = "Durie et al., Leukemia 2006 (IMWG uniform response criteria)"
+ELN_2020 = "Hochhaus et al., Leukemia 2020 (ELN), doi:10.1038/s41375-020-0776-2"
 
 U_ML = {"U/mL": 1.0, "kU/L": 1.0}
 ENZYME = {"U/L": 1.0, "IU/L": 1.0, "µkat/L": 60.0}  # 1 µkat/L = 60 U/L (1 U = 1 µmol/min)
@@ -54,13 +61,15 @@ def _row(factors: dict, aliases: tuple, interval, cite: str, why: dict) -> dict:
     """One analyte; the first unit in ``factors`` is the canonical one. ``interval`` is (low,
     high), or {"female": ..., "male": ...}: a lab value carries no sex, so the wider bounds of
     the two are kept and the cite says so (nothing flagged that either interval accepts)."""
+    by_sex = {}
     if isinstance(interval, dict):
+        by_sex = dict(interval)
         (flo, fhi), (mlo, mhi) = interval["female"], interval["male"]
         interval = (min(flo, mlo), max(fhi, mhi))
         cite += (f"; sex not recorded here: the wider of the female ({flo:g}-{fhi:g}) and male "
                  f"({mlo:g}-{mhi:g}) intervals")
     return {"aliases": aliases, "unit": next(iter(factors)), "factors": factors,
-            "low": interval[0], "high": interval[1], "cite": cite, "why": why}
+            "low": interval[0], "high": interval[1], "cite": cite, "why": why, "by_sex": by_sex}
 
 
 # canonical name -> {"aliases", "unit", "factors" {unit: factor to the canonical unit}, "low",
@@ -152,6 +161,23 @@ ANALYTES: dict[str, dict] = {
                       _mayo("CBC", 9109, "≥18 years"),
                       {"breast": ("thrombocytopenia under chemotherapy, or marrow involvement",
                                   ESMO_2011)}),
+    "PSA": _row({"ng/mL": 1.0, "µg/L": 1.0},
+                ("psa", "total psa", "psa total", "prostate specific antigen",
+                 "prostate-specific antigen"), (None, None), NO_INTERVAL,
+                {"prostate": ("PSA progression and the PSA doubling time by PCWG3", PCWG3)}),
+    "CA-125": _row(U_ML, ("ca-125", "ca 125", "cancer antigen 125"),
+                   (None, None), NO_INTERVAL,
+                   {"ovarian": ("CA-125 response and progression by GCIG", GCIG)}),
+    "M-protein": _row({"g/dL": 1.0, "g/L": 0.1},
+                      ("m-protein", "m protein", "serum m-protein", "m-spike", "m spike",
+                       "m-component", "m component", "monoclonal protein", "paraprotein"),
+                      (None, None), NO_INTERVAL,
+                      {"myeloma": ("progressive disease by the serum M-component (IMWG)", IMWG)}),
+    # only the International Scale: a BCR-ABL1 percent on another scale is not comparable
+    "BCR-ABL1": _row({"% IS": 1.0}, ("bcr-abl1", "bcr-abl", "bcr::abl1", "bcr-abl1 is",
+                                    "bcr-abl1/abl1", "bcr-abl1 international scale"),
+                     (None, None), NO_INTERVAL,
+                     {"cml": ("the ELN 2020 milestones at 3, 6 and 12 months", ELN_2020)}),
 }
 
 
@@ -197,6 +223,17 @@ def reference(analyte: str) -> tuple[float | None, float | None, str] | None:
     if not row or (row.get("low") is None and row.get("high") is None):
         return None
     return row.get("low"), row.get("high"), row.get("cite", "")
+
+
+def reference_for_sex(analyte: str, sex) -> tuple[float | None, float | None] | None:
+    """(low, high) of the reference table's interval for ``sex`` ("female" or "male"), in the
+    canonical unit; None when the analyte has one interval for both sexes or is not in the
+    table, or the sex is neither. ``reference`` keeps the wider of the two, as entries store."""
+    row = ANALYTES.get(analyte) if isinstance(analyte, str) else None
+    sex = sex.strip().lower() if isinstance(sex, str) else None
+    if not row or sex not in row.get("by_sex", {}):
+        return None
+    return row["by_sex"][sex]
 
 
 def _interval(low: float | None, high: float | None) -> str:

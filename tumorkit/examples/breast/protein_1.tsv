@@ -1,0 +1,8 @@
+# Synthetic example for SYN-BREAST-001, written by hand: not a real patient's values.
+AGID	lab_id	catalog_number	set_id	peptide_target	protein_expression
+AGID-SYN-01	SYN-01	SYN-C01	SYN-SET	ER-alpha	1.3410
+AGID-SYN-02	SYN-02	SYN-C02	SYN-SET	PR	0.7920
+AGID-SYN-03	SYN-03	SYN-C03	SYN-SET	HER2	-0.2650
+AGID-SYN-04	SYN-04	SYN-C04	SYN-SET	AKT_pS473	0.2180
+AGID-SYN-05	SYN-05	SYN-C05	SYN-SET	PTEN	-0.1140
+AGID-SYN-06	SYN-06	SYN-C06	SYN-SET	GATA3	0.9030

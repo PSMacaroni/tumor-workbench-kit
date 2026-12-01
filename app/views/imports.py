@@ -5,23 +5,29 @@ refused, with the reasons."""
 from __future__ import annotations
 
 import dataclasses
+from collections import Counter
 
 import streamlit as st
 
 from app import ui
 from tumorkit import intake
-from tumorkit.intake import form, image
-from tumorkit.model import add_version, by_date, show_date
+from tumorkit.intake import Rejected, cbioportal, form, image
+from tumorkit.model import add_version, by_date, count, show_date
 
 NOTICE = "Public or synthetic data only. Text and images are stored as they are."
-DATED = ("variants", "document", "imaging_report", "image")  # routes that take a date option
+# routes that take a date option, besides any adapter that declares an Option of kind "date"
+DATED = ("variants", "document", "imaging_report", "image")
 DOC_TYPES = ("report", "pathology report", "note", "letter")
 
 
 def _options(key: str, file) -> dict:
-    """The route's own options, drawn as widgets."""
+    """The route's own options, drawn as widgets: the ones drawn here by hand, then every
+    ``Option`` its adapter declares that is not drawn yet."""
     out, relative = {}, file.dates == "relative"
-    if key in DATED or (key == "dicom" and relative):
+    adapter = intake.ADAPTERS.get(key)
+    declared = tuple(getattr(adapter, "options", ()))
+    dated = key in DATED or any(o.kind == "date" for o in declared)
+    if dated or (key == "dicom" and relative):
         if relative:
             day = st.text_input("Day (days from the file's start point)", key=f"opt-{key}-day")
             if day.strip():
@@ -42,6 +48,21 @@ def _options(key: str, file) -> dict:
         out["title"] = st.text_input("Title (empty: the file's name)", key=f"opt-{key}-title")
     if key == "image":
         out["what"] = st.selectbox("What the image shows", list(image.WHAT), key="opt-what")
+    for o in declared:  # a date option is the date or day widgets above
+        if o.kind == "date" or o.name in out:
+            continue
+        wkey, tip = f"opt-{key}-{o.name}", o.help or None
+        if o.kind == "number":
+            value = st.number_input(o.label, value=None, key=wkey, help=tip, format="%g")
+        elif o.kind == "choice":
+            value = st.selectbox(o.label, list(o.choices), index=None, key=wkey, help=tip,
+                                 placeholder="not stated")
+        else:  # text, or genes as a comma list
+            value = st.text_input(o.label, key=wkey, help=tip).strip()
+        if o.kind == "genes":
+            out[o.name] = [g.strip() for g in value.split(",") if g.strip()] or None
+        elif value not in (None, ""):
+            out[o.name] = value
     return out
 
 
@@ -193,7 +214,106 @@ def _withdraw(file, store) -> None:
     st.rerun()
 
 
+STUDY_ROWS = 200  # patients listed in a study's preview; the rest are counted
+
+
+STUDY_KINDS = {"public data": "public", "synthetic (made up)": "synthetic"}
+
+
+def _study_preview(study, kind: str, known: dict) -> None:
+    """Patients found, entries per kind, the patients that are files already, what was refused
+    and the study's notes."""
+    chip = ui.chip("Synthetic", "orange") if kind == "synthetic" else ui.chip(kind)
+    st.markdown(f"**{ui.esc(study.name or study.study_id or 'A study without meta_study.txt')}**"
+                f" · {ui.esc(study.cancer or 'cancer not stated')} {chip}")
+    if known:
+        shown = ", ".join(list(known.values())[:STUDY_ROWS])
+        st.info(ui.esc(f"{len(known)} of these patients are already files ({shown}): they are "
+                       "left out."))
+    elif study.patients and not study.study_id:
+        st.warning(ui.esc(f"{cbioportal.NO_STUDY_ID[0].upper()}{cbioportal.NO_STUDY_ID[1:]}."))
+    rows = []
+    for pid, p in list(study.patients.items())[:STUDY_ROWS]:
+        kinds = Counter(e.kind for r in p.results.values() for e in r.entries)
+        rows.append({"Study patient id": ui.esc(pid),
+                     "Entries": ui.esc(", ".join(f"{k} {n}" for k, n in kinds.items()) or "none"),
+                     "Refused": ui.esc(len(p.rejected))})
+    st.markdown(f"#### Patients found ({len(study.patients)})")
+    ui.table(rows, empty="No patient found.")
+    if len(study.patients) > STUDY_ROWS:
+        st.caption(f"and {len(study.patients) - STUDY_ROWS} more")
+    refused = study.rejected + [Rejected(f"{pid}: {r.what}", r.reason)
+                                for pid, p in study.patients.items() for r in p.rejected]
+    st.markdown(f"#### Refused ({len(refused)})")
+    ui.refused(refused[:STUDY_ROWS])
+    for note in study.notes:
+        st.caption(ui.esc(note))
+
+
+def _study(store) -> None:
+    """A cBioPortal study: every file at once, its license stated, then one new file per
+    patient. Nothing is saved before the person has seen the preview."""
+    st.markdown("#### A cBioPortal study")
+    st.caption("Choose all of a study's files together: meta_study.txt, the clinical, timeline "
+               "and mutation files and their meta files. Each patient becomes a new file, its "
+               "dates counted in days from diagnosis.")
+    n = st.session_state.get("study-n", 0)
+    ups = st.file_uploader("Choose the study's files", accept_multiple_files=True,
+                           key=f"study-upload-{n}")
+    if st.button("Try the synthetic example study", key="study-try"):
+        st.session_state["study-example"] = True
+    terms = st.text_input("The study's license or terms (required)", key="study-license",
+                          help="Each public study carries its own terms, and some forbid "
+                               "redistribution: copy them from the study's page.")
+    cancer = st.text_input("Cancer (empty: the study's type_of_cancer)", key="study-cancer")
+    example = not ups and st.session_state.get("study-example", False)
+    if ups:
+        files = {u.name: u.getvalue() for u in ups}
+        kind = STUDY_KINDS[st.radio("This study is", list(STUDY_KINDS), key="study-kind",
+                                    horizontal=True)]
+    elif example:
+        files, kind = dict(cbioportal.EXAMPLE), "synthetic"
+        st.caption("The example is written by hand: it is saved as synthetic files.")
+    else:
+        st.caption("Choose the files to see what would be saved.")
+        return
+    study = cbioportal.read_study(files, license=terms, cancer=cancer.strip() or None)
+    known = cbioportal.already(study, store) if study.patients else {}
+    if study.patients or not study.unusable.startswith("no license"):
+        _study_preview(study, kind, known)
+    if study.unusable:
+        st.error(ui.esc(f"Nothing can be saved: {study.unusable}."))
+        return
+    fresh = len(study.patients) - len(known)
+    if not fresh:
+        st.info("Every patient of this study is a file already: there is nothing to save.")
+        return
+    label = f"Save {count(fresh, 'patient', 'patients')} as new files"
+    if not st.button(label, key="study-save", type="primary"):
+        return
+    ids = cbioportal.save(study, store, author=ui.AUTHOR, kind=kind)
+    said = " ".join(f"{line[0].upper()}{line[1:]}." for line in study.saved)
+    if any(line.startswith("saved ") for line in study.saved):  # stopped part-way
+        st.error(ui.esc(said))
+        return
+    if not ids:
+        st.error(ui.esc(f"Nothing was saved: {study.unusable or said}."))
+        return
+    ui.flash((f"Saved {count(len(ids), 'new patient file', 'new patient files')}, "
+              f"{ids[0]} to {ids[-1]}." if len(ids) > 1 else
+              f"Saved a new patient file, {ids[0]}.") + (f" {said}" if said else ""))
+    st.session_state.pop("study-example", None)
+    st.session_state["study-n"] = n + 1
+    ui.go()
+    st.rerun()
+
+
 def render(file, store) -> None:
+    if file is None:  # from the patient list: a study makes new files, so no file is open
+        st.header("Import")
+        st.info(NOTICE)
+        _study(store)
+        return
     ui.header(file, "Import")
     st.info(NOTICE)
     if file.kind == "synthetic":

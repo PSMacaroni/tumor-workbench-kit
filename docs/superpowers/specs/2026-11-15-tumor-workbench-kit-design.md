@@ -1,15 +1,14 @@
 # Tumor Workbench Kit: design (2026-11-15)
 
 ## Intent
-Prakhar's hackathon entry MuFFLe++ (breast cancer, submitted 2026-10-29) proved an idea he wants to
-reuse at future hackathons: a cancer app made of several workbenches, each a deep analysis of one
-kind of tumor data, useful for one test in the moment and for following one patient over time. He
-wants more ways to put patient information in, and code that a future Claude session can find in
-his notes vault and start from instead of rebuilding.
+The hackathon entry MuFFLe++ (breast cancer, submitted 2026-10-29) proved an idea worth reusing at
+future hackathons: a cancer app made of several workbenches, each a deep analysis of one kind of
+tumor data, useful for one test in the moment and for following one patient over time. Its author
+wants more ways to put patient information in, and code that a later session can find and start
+from instead of rebuilding.
 
 This kit is that starting point: a small, general Python library plus a demo app. A future project
-installs or copies it, adds its own cancer-specific content, and has a working patient-file app on
-day one.
+installs it, adds its own cancer-specific content, and has a working patient-file app on day one.
 
 Words in this document that are the user's: the idea above, "more ways to add patient
 information", and the choice of one general kit over separate repos or a guide only. Everything

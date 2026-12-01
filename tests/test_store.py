@@ -20,6 +20,36 @@ def test_new_save_load_and_ids(tmp_path):
         s.load("P-0404")
 
 
+def test_an_id_is_never_given_twice(tmp_path):
+    s = Store(tmp_path)
+    s.new("Synthetic A", "breast")
+    s.new("Synthetic B", "breast")
+    s.delete("P-0002")
+    # not P-0002 again: review marks and attachments kept by id must not pass to a new patient
+    assert s.next_id() == "P-0003"
+    assert Store(tmp_path).new("Synthetic C", "breast").id == "P-0003"
+    s.delete("P-0003")
+    s.delete("P-0001")
+    assert s.ids() == [] and s.next_id() == "P-0004"
+
+
+def test_a_store_written_before_the_counter_still_never_reuses_an_id(tmp_path):
+    s = Store(tmp_path)
+    s.new("Synthetic A", "breast")
+    s.new("Synthetic B", "breast")
+    (tmp_path / ".last_id").unlink()            # as a store written by version 0.1 looks
+    s.delete("P-0002")
+    assert s.next_id() == "P-0003"
+    (tmp_path / ".last_id").write_text("not a number")   # a damaged counter: the files decide
+    assert s.next_id() == "P-0002" and ".last_id" not in s.ids()
+
+
+def test_a_deeply_nested_file_is_reported_not_raised(tmp_path):
+    s = Store(tmp_path)
+    (tmp_path / "P-0001.json").write_text("[" * 100_000)
+    assert "nested too deeply" in s.problems()["P-0001"]
+
+
 def test_a_bad_id_and_a_broken_file_do_not_break_the_store(tmp_path):
     s = Store(tmp_path)
     s.new("First", "breast")

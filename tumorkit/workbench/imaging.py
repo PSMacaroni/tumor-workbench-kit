@@ -20,13 +20,16 @@ READ = {"progression": "progression", "response": "response", "stable": "stable 
 
 
 def studies(file: PatientFile) -> list[dict]:
-    """Every imaging study in date order, with the read its report states, if any."""
+    """Every imaging study in date order, with the read its report states, if any, and how many
+    lesion measurements it carries (the response workbench reads those)."""
     out = []
     for e in by_date(x for x in file.active if x.kind == "imaging"):
         d, read = e.details, e.details.get("read") or {}
+        lesions = d.get("lesions")
         out.append({"entry_id": e.id, "date": e.date, "modality": d.get("modality"),
                     "body_part": d.get("body_part"), "description": d.get("description"),
-                    "status": read.get("status"), "new_sites": list(read.get("new_sites") or [])})
+                    "status": read.get("status"), "new_sites": list(read.get("new_sites") or []),
+                    "lesions": len(lesions) if isinstance(lesions, (list, tuple)) else 0})
     return out
 
 

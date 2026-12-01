@@ -1,0 +1,18 @@
+# gene-model: GENCODE v36
+# Synthetic example for SYN-BREAST-001, written by hand: not a real patient's values; gene ids are placeholders.
+gene_id	gene_name	gene_type	unstranded	stranded_first	stranded_second	tpm_unstranded	fpkm_unstranded	fpkm_uq_unstranded
+N_unmapped			2104331	2104331	2104331			
+N_multimapping			1873402	1873402	1873402			
+N_noFeature			903114	4511870	4498215			
+N_ambiguous			1622087	560112	561340			
+SYN-0001	ESR1	protein_coding	18240	9110	9130	52.4100	21.8300	26.1900
+SYN-0002	PGR	protein_coding	6120	3050	3070	19.8700	8.2800	9.9300
+SYN-0003	ERBB2	protein_coding	9870	4920	4950	33.1200	13.8000	16.5500
+SYN-0004	GATA3	protein_coding	21450	10700	10750	88.6000	36.9200	44.2900
+SYN-0005	FOXA1	protein_coding	11230	5600	5630	41.0700	17.1100	20.5300
+SYN-0006	MKI67	protein_coding	2310	1150	1160	4.2200	1.7600	2.1100
+SYN-0007	KRT5	protein_coding	410	200	210	2.9800	1.2400	1.4900
+SYN-0008	GZMA	protein_coding	980	490	490	7.6100	3.1700	3.8000
+SYN-0009	PRF1	protein_coding	720	360	360	4.9500	2.0600	2.4700
+SYN-0010	CD8A	protein_coding	860	430	430	6.3000	2.6300	3.1500
+SYN-0011	ACTB	protein_coding	152300	76100	76200	1210.4000	504.3300	605.2000

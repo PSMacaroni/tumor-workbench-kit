@@ -10,14 +10,14 @@ import pandas as pd
 import streamlit as st
 
 from app import ui
-from tumorkit import model, timeline
+from tumorkit import compare, model, timeline
 from tumorkit.model import day_of, show_date
 
 LANES = ("Tests", "Treatment", "Events")
 # entry kinds in calm blues, greens, purples and greys, in the order of model.KINDS: red and
 # orange are kept for flags. A kind beyond the palette is drawn in NEUTRAL.
 PALETTE = ("#4e79a7", "#59a14f", "#8e6bb1", "#2f9e9e", "#b07aa1", "#3b5b8c", "#7f8c99",
-           "#3f4650", "#a0a7b1")
+           "#3f4650", "#a0a7b1", "#5d7a6b", "#6c7fb8")
 NEUTRAL = "#c4c9d0"
 COLORS = dict(zip(model.KINDS, PALETTE, strict=False))
 
@@ -51,15 +51,39 @@ def _chart(file, rows: list[dict]):
             .configure_view(stroke="#e6e9ee"))
 
 
-def inline_diff(before: str, after: str, label: str = "", note: str = "") -> None:
-    """A finding's old and new text as one line: removed words struck, added ones marked."""
+def _marked(segments) -> str:
+    """Segments of ``timeline.inline`` as HTML: removed words struck, added ones marked."""
     out = []
-    for kind, text in timeline.inline(before, after):
+    for kind, text in segments:
         t = re.sub(r"([\\`*_\[\]~$])", r"\\\1", html.escape(text))  # HTML, then Markdown
         out.append(f"<ins>{t}</ins>" if kind == "added" else f"<del>{t}</del>"
                    if kind == "removed" else t)
-    st.markdown(f'{label} <span class="tk-diff">{"".join(out)}</span>{html.escape(note)}',
-                unsafe_allow_html=True)
+    return f'<span class="tk-diff">{"".join(out)}</span>'
+
+
+def inline_diff(before: str, after: str, label: str = "", note: str = "",
+                whole: bool = False) -> None:
+    """An old and a new text as one line, removed words struck and added ones marked; with
+    ``whole`` (they share too little for that to read well) both texts in full."""
+    if whole:
+        body = (_marked([("removed", before)]) + "<br>" + _marked([("added", after)]))
+    else:
+        body = _marked(timeline.inline(before, after))
+    st.markdown(f"{label} {body}{html.escape(note)}", unsafe_allow_html=True)
+
+
+def _alerts(file, title: str, items) -> None:
+    if items:
+        st.markdown(title)
+        ui.table([{"Alert": ui.esc(x.what), "Evidence": ui.evidence(x.evidence),
+                   "Consequence": ui.esc(ui.CONSEQUENCE[x.consequence]),
+                   "Threshold": ui.source(x.threshold)} for x in items])
+
+
+def _then(x: dict, part: str, say=str) -> str:
+    """An alert's part as it is now, or "before → now" when it changed."""
+    before, after = say(getattr(x["before"], part)), say(getattr(x["after"], part))
+    return f"{before} → {after}" if part in x["changed"] else after
 
 
 def _compare(file) -> None:
@@ -74,8 +98,12 @@ def _compare(file) -> None:
     if older == newer:
         st.caption("Choose two different versions.")
         return
-    d = timeline.diff(file, older, newer)
-    st.markdown(f"**{ui.esc(timeline.summary_line(d))}**")
+    d = compare.compare(file, older, newer)
+    if d["problem"]:
+        st.caption(ui.esc(compare.summary_line(d)))
+        return
+    st.markdown(f"**{ui.esc(compare.summary_line(d))}**")
+    st.caption(ui.esc(d["snapshot"]))
     if d["entries_added"]:
         st.markdown("Entries added")
         ui.entries(file, d["entries_added"])
@@ -90,16 +118,30 @@ def _compare(file) -> None:
         st.markdown("Findings changed")
         for c in d["findings_changed"]:
             before, after = c["before"], c["after"]
-            note = ""
+            note = f" Changed: {', '.join(c['changed'])}."
+            if "evidence" in c["changed"]:
+                note += f" Evidence: {before.evidence} → {after.evidence}."
             if c["beyond_uncertainty"] is not None:
-                note = (" Beyond its stated uncertainty." if c["beyond_uncertainty"]
-                        else " Within its stated uncertainty.")
-            inline_diff(before.text, after.text, ui.evidence(after.evidence), note)
-    for key, title in (("alerts_raised", "Alerts raised"), ("alerts_cleared", "Alerts cleared")):
-        if d[key]:
-            st.markdown(title)
-            ui.table([{"Alert": ui.esc(x.what), "Evidence": ui.evidence(x.evidence),
-                       "Threshold": ui.source(x.threshold)} for x in d[key]])
+                note += (" Beyond its stated uncertainty." if c["beyond_uncertainty"]
+                         else " Within its stated uncertainty.")
+            inline_diff(before.text, after.text, ui.evidence(after.evidence), note, c["whole"])
+    _alerts(file, "Alerts raised", d["alerts_raised"])
+    if d["alerts_changed"]:
+        st.markdown("Alerts changed (still raised)")
+        for x in d["alerts_changed"]:
+            if "words" in x["changed"]:
+                inline_diff(x["before"].what, x["after"].what, ui.evidence(x["after"].evidence),
+                            whole=x["whole"])
+        ui.table([{"Alert": ui.esc(x["after"].what),
+                   "What changed": ui.esc(", ".join(x["changed"])),
+                   "Consequence": ui.esc(_then(x, "consequence", ui.CONSEQUENCE.get)),
+                   "Evidence": ui.esc(_then(x, "evidence")),
+                   "Trust": ui.esc(_then(x, "trust"))} for x in d["alerts_changed"]])
+    _alerts(file, "Alerts cleared", d["alerts_cleared"])
+    if d["cards_changed"]:
+        st.markdown("Workbench summaries changed")
+        for c in d["cards_changed"]:
+            inline_diff(c["before"], c["after"], f"**{ui.esc(c['title'])}**", whole=c["whole"])
     if d["profile_changed"]:
         st.markdown("Profile fields changed")
         ui.table([{"Field": ui.esc(k), "Before": ui.esc(v["before"] or ""),

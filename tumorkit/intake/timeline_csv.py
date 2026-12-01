@@ -1,7 +1,12 @@
 """Timeline CSV: treatment lines, procedures and events, one per row.
 
 Columns: ``date`` or ``day`` or ``month``; ``kind`` (treatment, procedure, event); ``name``;
-optional ``end date`` or ``end day`` or ``end month``, ``intent``, ``note``. Lines starting with
+optional ``end date`` or ``end day`` or ``end month``, ``intent``, ``note``. Optional for an event:
+``type`` (one of ``model.EVENT_TYPES``, which ``tumorkit.outcomes`` reads). Optional for a
+treatment: ``drugs`` (names separated by ``;``), ``line`` (a whole number from 1) and
+``stopped for`` (one of ``model.STOP_REASONS``). A bad value, or one of these on a row of another
+kind, refuses the row with the reason. A row with more filled cells than the header has columns
+is refused: in a file split by semicolons, a drugs cell must be in quotes. Lines starting with
 ``#`` before the header are skipped. A spreadsheet export reads as well: a byte-order mark,
 semicolons or tabs, CRLF and blank lines.
 """
@@ -12,6 +17,8 @@ import codecs
 import csv
 import io
 import os
+import re
+from dataclasses import replace
 
 from tumorkit.intake import (
     Adapter,
@@ -23,11 +30,13 @@ from tumorkit.intake import (
     register,
     resolve_when,
 )
-from tumorkit.model import Entry
+from tumorkit.model import EVENT_TYPES, STOP_REASONS, Entry
 
 KINDS = ("treatment", "procedure", "event")
 COLUMNS = ("date", "day", "month", "kind", "name", "end date", "end day", "end month", "intent",
-           "note")
+           "note", "type", "drugs", "line", "stopped for")
+FOR_KIND = {"type": "event", "drugs": "treatment", "line": "treatment",
+            "stopped for": "treatment"}  # the optional columns read for one kind only
 EXAMPLE = (b"# Synthetic example, written by hand; not a real patient's record\n"
            b"date,kind,name,end date,intent,note\n"
            b"2025-11-20,procedure,Surgery,,,synthetic example written by hand\n"
@@ -51,6 +60,37 @@ def _number(text) -> str:
     return str(text or "").replace(",", ".")  # a decimal comma from a spreadsheet
 
 
+def _one_of(value: str, allowed: tuple, column: str) -> str:
+    """``value`` in lower case with single spaces, or ValueError when it is not in ``allowed``."""
+    word = " ".join(value.lower().split())
+    if word not in allowed:
+        raise ValueError(f"{column} {value[:40]!r} is not one of {', '.join(allowed)}")
+    return word
+
+
+def _extra(row: dict, kind: str) -> dict:
+    """The optional details from ``type``, ``drugs``, ``line`` and ``stopped for``; only the
+    columns given, so a file without them reads as before."""
+    for column, wanted in FOR_KIND.items():
+        if row.get(column) and kind != wanted:
+            raise ValueError(f"{column} is read only on a row of kind {wanted}")
+    out: dict = {}
+    if row.get("type"):
+        out["type"] = _one_of(row["type"], EVENT_TYPES, "type")
+    if row.get("drugs"):
+        drugs = [d.strip() for d in row["drugs"].split(";") if d.strip()]
+        if not drugs:
+            raise ValueError("drugs names no drug (names are separated by ;)")
+        out["drugs"] = drugs
+    if row.get("line"):
+        if not re.fullmatch(r"[0-9]{1,3}", row["line"]) or int(row["line"]) < 1:
+            raise ValueError(f"line {row['line'][:40]!r} is not a whole number from 1 to 999")
+        out["line"] = int(row["line"])
+    if row.get("stopped for"):
+        out["stopped_for"] = _one_of(row["stopped for"], STOP_REASONS, "stopped for")
+    return out
+
+
 def _entry(row: dict, file, source: str) -> Entry:
     kind = row.get("kind", "").lower()
     if kind not in KINDS:
@@ -58,15 +98,17 @@ def _entry(row: dict, file, source: str) -> Entry:
     name, note = row.get("name", ""), row.get("note", "")
     if not name:
         raise ValueError("no name")
+    extra = _extra(row, kind)
     when = resolve_when(file, date=row.get("date"), day=_number(row.get("day")),
                         month=_number(row.get("month")))
     if kind == "treatment":
         end = resolve_when(file, date=row.get("end date"), day=_number(row.get("end day")),
                            month=_number(row.get("end month")))
-        return treatment_entry(name, when, end, intent=row.get("intent", ""), note=note,
-                               source=source)
+        entry = treatment_entry(name, when, end, intent=row.get("intent", ""), note=note,
+                                source=source)
+        return replace(entry, details={**entry.details, **extra})
     return Entry(kind=kind, name=name, result=note, date=when, source=source,
-                 details={"note": note})
+                 details={"note": note, **extra})
 
 
 def read(data, *, filename="", file=None) -> Result:
@@ -97,6 +139,12 @@ def read(data, *, filename="", file=None) -> Result:
     for n, cells in enumerate(rows[1:], start=2):  # the header is row 1
         if not any(c.strip() for c in cells):
             continue
+        if any(c.strip() and (i >= len(header) or not header[i]) for i, c in enumerate(cells)):
+            named = sum(bool(h) for h in header)
+            out.rejected.append(Rejected(f"row {n}", f"a value under no named column ({named} "
+                                         "named columns; a value holding the delimiter, such as "
+                                         "drugs in a file split by ;, must be in quotes)"))
+            continue
         row = {h: c.strip() for h, c in zip(header, cells, strict=False)}
         try:
             out.entries.append(_entry(row, file, source))
@@ -115,4 +163,5 @@ def _accepts(name: str, head: bytes) -> bool:
 
 ADAPTER = register(Adapter(
     "timeline_csv", "Timeline CSV", _accepts, read, EXAMPLE, "timeline_example.csv",
-    about="Treatment lines, procedures and events: date, kind, name, end date, intent, note."))
+    about="Treatment lines, procedures and events: date, kind, name, end date, intent, note; "
+          "optionally an event's type and a treatment's drugs, line and reason it stopped."))
