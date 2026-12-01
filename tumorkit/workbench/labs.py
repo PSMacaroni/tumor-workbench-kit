@@ -203,11 +203,12 @@ def _window_of(windows: list[dict], d: str | None) -> dict | None:
     return w if w["end"] == "ongoing" or d <= w["end"] else None
 
 
-def _limits(file: PatientFile, analyte: str, p: dict) -> tuple:
+def limits(file: PatientFile, analyte: str, p: dict) -> tuple:
     """(low, high, note) to grade ``p`` against: the entry's own interval, except that an
     interval from the reference table becomes the one for the profile's sex; with no sex it
     stays the wider of both. ``note`` says which, since the value's Reference column shows the
-    wider one."""
+    wider one. Any page that divides a value by its upper limit uses this one (the organ
+    workbench does), so two pages never grade one value against two limits."""
     row = labs_reference.ANALYTES.get(analyte, {})
     if p["ref_source"] != "reference table" or not row.get("by_sex") or p["unit"] != row["unit"]:
         return p["low"], p["high"], ""
@@ -236,7 +237,7 @@ def grades(file: PatientFile) -> list[dict]:
             base = w["analytes"].get(analyte, {}).get("baseline") if w else None
             if base and base["unit"] != p["unit"]:
                 base = None
-            low, high, note = _limits(file, analyte, p)
+            low, high, note = limits(file, analyte, p)
             g = labs_grades.grade(analyte, p["value"], p["unit"], low, high,
                                   base["value"] if base else None)
             if g and note:  # graded or not, the grade says which limits it used

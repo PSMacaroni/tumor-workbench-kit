@@ -50,5 +50,8 @@ def load_all() -> dict[str, Workbench]:
 
 
 def for_kind(kind: str) -> Workbench | None:
-    """The workbench that opens entries of this kind."""
-    return next((wb for wb in REGISTRY.values() if kind in wb.kinds), None)
+    """The workbench that opens entries of this kind: when two list it, the first in
+    ``WORKBENCHES`` (not whichever module happened to be imported first), then any other
+    registered one."""
+    order = [*WORKBENCHES, *(k for k in REGISTRY if k not in WORKBENCHES)]
+    return next((REGISTRY[k] for k in order if k in REGISTRY and kind in REGISTRY[k].kinds), None)
